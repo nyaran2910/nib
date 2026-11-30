@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   listTags,
   searchNotes,
@@ -22,44 +22,74 @@ export function SearchModal(props: { store: WindowStore }) {
   const [results, setResults] = createSignal<SearchHit[]>([]);
   const [tags, setTags] = createSignal<TagCount[]>([]);
   const [activeIndex, setActiveIndex] = createSignal(0);
+  const [resultsStale, setResultsStale] = createSignal(false);
 
   let requestSeq = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let wasOpen = false;
 
-  const runQuery = async () => {
+  const clearDebounce = () => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer);
+      debounceTimer = undefined;
+    }
+  };
+
+  onCleanup(clearDebounce);
+
+  const runQuery = async (
+    q: string,
+    mode: SearchMode,
+    tf: string | null,
+  ) => {
     const seq = ++requestSeq;
-    const mode = props.store.searchMode();
-    const q = query();
-    const tf = selectedTag();
+    const root = props.store.rootDir();
     const [hits, tagList] = await Promise.all([
-      searchNotes(q, mode, tf, 35),
-      mode === "tags" || q.includes("#") ? listTags(q.replace(/^#/, "")) : Promise.resolve([]),
+      searchNotes(q, mode, tf, 35, root),
+      mode === "tags" || q.includes("#") ? listTags(q.replace(/^#/, ""), root) : Promise.resolve([]),
     ]);
     // Ignore stale responses from slower earlier IPC calls
     if (seq !== requestSeq) return;
     setResults(hits);
     setTags(tagList);
     setActiveIndex(0);
+    setResultsStale(false);
   };
 
+  // Only clear query/tag when modal transitions from closed -> open (NOT when switching mode tabs!)
   createEffect(() => {
-    if (props.store.searchModalOpen()) {
+    const isOpen = props.store.searchModalOpen();
+    if (isOpen && !wasOpen) {
+      clearDebounce();
       setQuery("");
       setSelectedTag(null);
       setActiveIndex(0);
+      setResultsStale(true);
       queueMicrotask(() => {
         inputRef?.focus();
-        void runQuery();
       });
+    } else if (!isOpen && wasOpen) {
+      clearDebounce();
     }
+    wasOpen = isOpen;
   });
 
   createEffect(() => {
     if (!props.store.searchModalOpen()) return;
-    // Track reactive dependencies
-    props.store.searchMode();
-    query();
-    selectedTag();
-    void runQuery();
+    const mode = props.store.searchMode();
+    const q = query();
+    const tf = selectedTag();
+    clearDebounce();
+    setResultsStale(true);
+    const delayMs = q.trim().length > 0 && (mode === "omni" || mode === "content") ? 65 : 0;
+    if (delayMs === 0) {
+      void runQuery(q, mode, tf);
+    } else {
+      debounceTimer = setTimeout(() => {
+        debounceTimer = undefined;
+        void runQuery(q, mode, tf);
+      }, delayMs);
+    }
   });
 
   const openHit = async (hit: SearchHit) => {
@@ -95,6 +125,7 @@ export function SearchModal(props: { store: WindowStore }) {
     }
     if (e.key === "Enter") {
       e.preventDefault();
+      if (resultsStale()) return;
       const chosen = list[activeIndex()];
       if (chosen) {
         void openHit(chosen);
@@ -117,6 +148,7 @@ export function SearchModal(props: { store: WindowStore }) {
         }}
       >
         <div class="nib-palette" role="dialog" aria-label="Fuzzy Search" onKeyDown={handleKeyDown}>
+          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-search-tabs">
             <For each={MODES}>
               {(m) => (
@@ -151,6 +183,15 @@ export function SearchModal(props: { store: WindowStore }) {
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
+            <button
+              type="button"
+              class="nib-mobile-cancel-btn nib-mobile-only"
+              onClick={() => {
+                props.store.setSearchModalOpen(false);
+              }}
+            >
+              Cancel
+            </button>
           </div>
 
           <Show when={props.store.searchMode() === "tags" && tags().length > 0}>

@@ -46,6 +46,8 @@ pub struct SessionRecord {
     pub left_width: u16,
     pub right_width: u16,
     pub bottom_height: u16,
+    #[serde(default)]
+    pub center_layout: Option<serde_json::Value>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -229,6 +231,7 @@ mod tests {
             left_width: 248,
             right_width: 248,
             bottom_height: 220,
+            center_layout: None,
             created_at: "2026-11-22T00:00:00Z".into(),
             updated_at: "2026-11-22T00:00:00Z".into(),
         }

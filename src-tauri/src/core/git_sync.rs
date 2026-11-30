@@ -1,0 +1,1426 @@
+use base64::Engine;
+use chrono::{Local, Utc};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncResult {
+    pub pulled: usize,
+    pub pushed: usize,
+    pub deleted_local: usize,
+    pub deleted_remote: usize,
+    pub conflicts: Vec<String>,
+    pub head_sha: Option<String>,
+    pub synced_at: String,
+    pub message: String,
+    pub updated_blobs: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPlan {
+    pub pull_from_remote: Vec<String>,
+    pub delete_local: Vec<String>,
+    pub push_to_remote: Vec<String>,
+    pub delete_remote: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+const IGNORED_SYNC_SEGMENTS: &[&str] = &[".git", ".DS_Store", "node_modules", "target"];
+
+pub fn device_label() -> &'static str {
+    #[cfg(target_os = "ios")]
+    {
+        "iOS"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macOS"
+    }
+    #[cfg(all(not(target_os = "ios"), not(target_os = "macos")))]
+    {
+        "Desktop"
+    }
+}
+
+pub fn platform_kind() -> &'static str {
+    #[cfg(mobile)]
+    {
+        "mobile"
+    }
+    #[cfg(not(mobile))]
+    {
+        "desktop"
+    }
+}
+
+/// Parses a GitHub repository URL or shorthand (`owner/repo`, HTTPS, or SSH) into `(owner, repo)`.
+pub fn parse_github_repo(input: &str) -> Result<(String, String), String> {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("GitHub repository URL is required.".to_string());
+    }
+
+    let path_part = if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("http://github.com/") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("github.com/") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://git@github.com/") {
+        rest
+    } else if !trimmed.contains("://") && !trimmed.contains(':') {
+        trimmed
+    } else {
+        return Err(
+            "Unsupported repository URL. Use a GitHub URL (e.g. https://github.com/owner/repo) or owner/repo."
+                .to_string(),
+        );
+    };
+
+    let mut parts = path_part.split('/').filter(|s| !s.is_empty());
+    let owner = parts
+        .next()
+        .ok_or_else(|| "Missing repository owner in GitHub URL.".to_string())?;
+    let raw_repo = parts
+        .next()
+        .ok_or_else(|| "Missing repository name in GitHub URL.".to_string())?;
+    let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+
+    if owner.is_empty()
+        || repo.is_empty()
+        || owner.contains("..")
+        || repo.contains("..")
+        || owner.chars().any(|c| c.is_whitespace())
+        || repo.chars().any(|c| c.is_whitespace())
+    {
+        return Err("Invalid GitHub repository format. Expected owner/repo.".to_string());
+    }
+
+    Ok((owner.to_string(), repo.to_string()))
+}
+
+#[cfg(desktop)]
+pub fn github_https_url(owner: &str, repo: &str) -> String {
+    format!("https://github.com/{owner}/{repo}.git")
+}
+
+/// Expands `{{date}}` and `{{device}}` placeholders in user-configured commit message templates.
+pub fn format_commit_message(template: &str, device: &str) -> String {
+    let base = if template.trim().is_empty() {
+        "sync: {{date}} ({{device}})"
+    } else {
+        template.trim()
+    };
+    let now = Local::now().format("%Y-%m-%d %H:%M").to_string();
+    base.replace("{{date}}", &now)
+        .replace("{{device}}", device)
+}
+
+/// Computes the exact Git blob SHA-1 hash: `sha1("blob <len>\0<bytes>")`.
+pub fn git_blob_sha1(bytes: &[u8]) -> String {
+    let mut hasher = Sha1::new();
+    let header = format!("blob {}\0", bytes.len());
+    hasher.update(header.as_bytes());
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// Builds a non-destructive conflict copy filename next to the original relative path.
+pub fn make_conflict_path(rel_path: &str, device: &str, stamp: &str) -> String {
+    let path = Path::new(rel_path);
+    let parent = path
+        .parent()
+        .and_then(|p| p.to_str())
+        .filter(|s| !s.is_empty());
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("note");
+    let ext = path.extension().and_then(|e| e.to_str());
+
+    let file_name = match ext {
+        Some(e) if !e.is_empty() => format!("{stem} (conflict-{device}-{stamp}).{e}"),
+        _ => format!("{stem} (conflict-{device}-{stamp})"),
+    };
+
+    match parent {
+        Some(dir) => format!("{dir}/{file_name}"),
+        None => file_name,
+    }
+}
+
+pub fn default_local_vault_dir() -> PathBuf {
+    #[cfg(target_os = "ios")]
+    {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Documents")
+            .join("Nib")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        dirs::document_dir()
+            .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Nib")
+    }
+}
+
+pub fn default_icloud_vault_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let cloud_docs = dirs::home_dir()?
+            .join("Library")
+            .join("Mobile Documents")
+            .join("com~apple~CloudDocs");
+        if cloud_docs.exists() {
+            return Some(cloud_docs.join("Nib"));
+        }
+        None
+    }
+    #[cfg(target_os = "ios")]
+    {
+        // On iOS, iCloud Ubiquity Containers only exist when signed with an iCloud-capable team.
+        let mobile_docs = dirs::home_dir()?.join("Library").join("Mobile Documents");
+        if mobile_docs.exists() {
+            let dedicated = mobile_docs.join("iCloud~dev~nib~notes").join("Documents");
+            if dedicated.parent().map(|p| p.exists()).unwrap_or(false) {
+                return Some(dedicated);
+            }
+        }
+        None
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "ios")))]
+    {
+        None
+    }
+}
+
+fn should_skip_rel_path(rel_path: &str) -> bool {
+    if rel_path.is_empty() {
+        return true;
+    }
+    if rel_path == ".nib/cache" || rel_path.starts_with(".nib/cache/") {
+        return true;
+    }
+    for seg in rel_path.split('/') {
+        if IGNORED_SYNC_SEGMENTS.contains(&seg) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans a vault directory into a map of normalized relative path -> git blob SHA-1.
+pub fn scan_local_blobs(root: &Path) -> Result<HashMap<String, String>, String> {
+    let mut map = HashMap::new();
+    if !root.exists() {
+        return Ok(map);
+    }
+    fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) -> Result<(), String> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read {}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| format!("Path prefix error: {e}"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if should_skip_rel_path(&rel) {
+                continue;
+            }
+            if path.is_dir() {
+                walk(root, &path, out)?;
+            } else if path.is_file() {
+                let bytes = fs::read(&path)
+                    .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+                out.insert(rel, git_blob_sha1(&bytes));
+            }
+        }
+        Ok(())
+    }
+    walk(root, root, &mut map)?;
+    Ok(map)
+}
+
+/// Pure 3-way diff planner comparing `base` (last synced blobs), `local`, and `remote`.
+pub fn compute_sync_plan(
+    base: &HashMap<String, String>,
+    local: &HashMap<String, String>,
+    remote: &HashMap<String, String>,
+) -> SyncPlan {
+    let mut all_paths: BTreeSet<&String> = BTreeSet::new();
+    all_paths.extend(base.keys());
+    all_paths.extend(local.keys());
+    all_paths.extend(remote.keys());
+
+    let mut pull_from_remote = Vec::new();
+    let mut delete_local = Vec::new();
+    let mut push_to_remote = Vec::new();
+    let mut delete_remote = Vec::new();
+    let mut conflicts = Vec::new();
+
+    for path in all_paths {
+        let b = base.get(path).map(String::as_str);
+        let l = local.get(path).map(String::as_str);
+        let r = remote.get(path).map(String::as_str);
+
+        if l == r {
+            continue;
+        }
+
+        match (b, l, r) {
+            // Remote added a new file
+            (None, None, Some(_)) => pull_from_remote.push(path.clone()),
+            // Local added a new file
+            (None, Some(_), None) => push_to_remote.push(path.clone()),
+            // Both added the same path with different contents -> conflict
+            (None, Some(_), Some(_)) => conflicts.push(path.clone()),
+            // Remote deleted, local unchanged -> delete local
+            (Some(base_sha), Some(local_sha), None) if local_sha == base_sha => {
+                delete_local.push(path.clone())
+            }
+            // Remote deleted, local modified -> keep local & push back
+            (Some(_), Some(_), None) => push_to_remote.push(path.clone()),
+            // Local deleted, remote unchanged -> delete remote
+            (Some(base_sha), None, Some(remote_sha)) if remote_sha == base_sha => {
+                delete_remote.push(path.clone())
+            }
+            // Local deleted, remote modified -> restore remote version
+            (Some(_), None, Some(_)) => pull_from_remote.push(path.clone()),
+            // Both exist and differ: check which side changed relative to base
+            (Some(base_sha), Some(local_sha), Some(remote_sha)) => {
+                if local_sha == base_sha {
+                    pull_from_remote.push(path.clone());
+                } else if remote_sha == base_sha {
+                    push_to_remote.push(path.clone());
+                } else {
+                    conflicts.push(path.clone());
+                }
+            }
+            // Both deleted -> nothing to do
+            (Some(_), None, None) | (None, None, None) => {}
+        }
+    }
+
+    SyncPlan {
+        pull_from_remote,
+        delete_local,
+        push_to_remote,
+        delete_remote,
+        conflicts,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop real `.git` engine (`#[cfg(desktop)]`)
+// ---------------------------------------------------------------------------
+
+#[cfg(desktop)]
+fn build_git_auth_header(token: Option<&str>) -> Option<String> {
+    let tok = token?.trim();
+    if tok.is_empty() {
+        return None;
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{tok}"));
+    Some(format!(
+        "http.https://github.com/.extraHeader=Authorization: Basic {b64}"
+    ))
+}
+
+#[cfg(desktop)]
+fn run_git(
+    cwd: Option<&Path>,
+    args: &[&str],
+    token: Option<&str>,
+) -> Result<std::process::Output, String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    if let Some(header_cfg) = build_git_auth_header(token) {
+        // Clear inherited credential helpers (e.g. macOS osxkeychain) so they never conflict
+        // or send duplicate/stale Authorization headers alongside the user-provided PAT.
+        cmd.arg("-c").arg("credential.helper=");
+        cmd.arg("-c").arg(header_cfg);
+    }
+    cmd.args(args);
+    cmd.output()
+        .map_err(|e| format!("Failed to invoke git CLI (is git installed?): {e}"))
+}
+
+#[cfg(desktop)]
+fn format_git_auth_error(action: &str, stderr: &str, has_token: bool) -> String {
+    let lower = stderr.to_lowercase();
+    if lower.contains("403")
+        || lower.contains("write access to repository not granted")
+        || lower.contains("authentication failed")
+        || lower.contains("401")
+    {
+        if has_token {
+            return format!(
+                "{action} failed: {stderr}\nHint: Verify your GitHub PAT has \"Contents: Read and write\" permission for this repository (or clear the PAT field to use your system git credentials)."
+            );
+        }
+        return format!(
+            "{action} failed: {stderr}\nHint: Enter a GitHub Personal Access Token with \"Contents: Read and write\" access to this repository."
+        );
+    }
+    format!("{action} failed: {stderr}")
+}
+
+#[cfg(desktop)]
+fn git_stdout(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[cfg(desktop)]
+fn git_stderr(output: &std::process::Output) -> String {
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if err.is_empty() {
+        git_stdout(output)
+    } else {
+        err
+    }
+}
+
+#[cfg(desktop)]
+fn ensure_gitignore(vault_dir: &Path) {
+    let gi_path = vault_dir.join(".gitignore");
+    let existing = fs::read_to_string(&gi_path).unwrap_or_default();
+    let mut additions = Vec::new();
+    for entry in [".DS_Store", ".nib/cache/"] {
+        if !existing.lines().any(|l| l.trim() == entry) {
+            additions.push(entry);
+        }
+    }
+    if !additions.is_empty() {
+        let mut next = existing;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        for entry in additions {
+            next.push_str(entry);
+            next.push('\n');
+        }
+        let _ = fs::write(gi_path, next);
+    }
+}
+
+#[cfg(desktop)]
+fn ensure_git_identity(vault_dir: &Path) {
+    let name_ok = run_git(Some(vault_dir), &["config", "user.name"], None)
+        .map(|o| o.status.success() && !git_stdout(&o).is_empty())
+        .unwrap_or(false);
+    if !name_ok {
+        let _ = run_git(Some(vault_dir), &["config", "user.name", "Nib"], None);
+    }
+    let email_ok = run_git(Some(vault_dir), &["config", "user.email"], None)
+        .map(|o| o.status.success() && !git_stdout(&o).is_empty())
+        .unwrap_or(false);
+    if !email_ok {
+        let _ = run_git(
+            Some(vault_dir),
+            &["config", "user.email", "nib@local"],
+            None,
+        );
+    }
+}
+
+#[cfg(desktop)]
+pub fn setup_desktop_github_vault(
+    owner: &str,
+    repo: &str,
+    vault_dir: &Path,
+    branch: &str,
+    token: Option<&str>,
+    commit_msg: &str,
+) -> Result<SyncResult, String> {
+    let remote_url = github_https_url(owner, repo);
+    let has_git = vault_dir.join(".git").exists();
+    let is_empty_dir = !vault_dir.exists()
+        || fs::read_dir(vault_dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+
+    if !has_git && is_empty_dir {
+        if let Some(parent) = vault_dir.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent folder: {e}"))?;
+        }
+        let target_str = vault_dir.to_string_lossy().to_string();
+        // Fast shallow single-branch clone avoids downloading full git history during setup
+        let mut clone_out = run_git(
+            None,
+            &[
+                "clone",
+                "--depth",
+                "1",
+                "--single-branch",
+                "--branch",
+                branch,
+                &remote_url,
+                &target_str,
+            ],
+            token,
+        )?;
+        if !clone_out.status.success() {
+            let first_err = git_stderr(&clone_out).to_lowercase();
+            let is_auth = first_err.contains("403")
+                || first_err.contains("401")
+                || first_err.contains("authentication failed")
+                || first_err.contains("not granted")
+                || first_err.contains("not found");
+            if !is_auth {
+                clone_out = run_git(None, &["clone", "--depth", "1", &remote_url, &target_str], token)?;
+            }
+        }
+        if clone_out.status.success() {
+            ensure_git_identity(vault_dir);
+            ensure_gitignore(vault_dir);
+            let head_sha = run_git(Some(vault_dir), &["rev-parse", "HEAD"], None)
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| git_stdout(&o));
+            let dirty = run_git(Some(vault_dir), &["status", "--porcelain"], None)
+                .ok()
+                .map(|o| !git_stdout(&o).is_empty())
+                .unwrap_or(false);
+            if !dirty {
+                return Ok(SyncResult {
+                    pulled: 0,
+                    pushed: 0,
+                    deleted_local: 0,
+                    deleted_remote: 0,
+                    conflicts: Vec::new(),
+                    head_sha,
+                    synced_at: Utc::now().to_rfc3339(),
+                    message: "Connected".to_string(),
+                    updated_blobs: None,
+                });
+            }
+        } else {
+            let err_text = git_stderr(&clone_out);
+            let lower = err_text.to_lowercase();
+            // Do not mask auth / permission / not-found errors by running `git init`
+            if lower.contains("403")
+                || lower.contains("401")
+                || lower.contains("authentication failed")
+                || lower.contains("not granted")
+                || lower.contains("not found")
+            {
+                return Err(format_git_auth_error(
+                    "git clone",
+                    &err_text,
+                    token.map(|t| !t.trim().is_empty()).unwrap_or(false),
+                ));
+            }
+            // Fallback for genuinely empty repositories or non-default branch setups
+            fs::create_dir_all(vault_dir)
+                .map_err(|e| format!("Failed to create vault folder: {e}"))?;
+            let init_out = run_git(Some(vault_dir), &["init", "-b", branch], None)?;
+            if !init_out.status.success() {
+                return Err(format!("git clone failed: {err_text}"));
+            }
+            let _ = run_git(
+                Some(vault_dir),
+                &["remote", "add", "origin", &remote_url],
+                None,
+            );
+            ensure_git_identity(vault_dir);
+            ensure_gitignore(vault_dir);
+        }
+    } else if !has_git {
+        fs::create_dir_all(vault_dir)
+            .map_err(|e| format!("Failed to create vault folder: {e}"))?;
+        let init_out = run_git(Some(vault_dir), &["init", "-b", branch], None)?;
+        if !init_out.status.success() {
+            return Err(format!("git init failed: {}", git_stderr(&init_out)));
+        }
+        ensure_git_identity(vault_dir);
+        ensure_gitignore(vault_dir);
+        let _ = run_git(
+            Some(vault_dir),
+            &["remote", "add", "origin", &remote_url],
+            None,
+        );
+    } else {
+        ensure_git_identity(vault_dir);
+        let set_url = run_git(
+            Some(vault_dir),
+            &["remote", "set-url", "origin", &remote_url],
+            None,
+        )?;
+        if !set_url.status.success() {
+            let _ = run_git(
+                Some(vault_dir),
+                &["remote", "add", "origin", &remote_url],
+                None,
+            );
+        }
+    }
+
+    sync_desktop_git_vault(vault_dir, branch, token, commit_msg)
+}
+
+#[cfg(desktop)]
+pub fn sync_desktop_git_vault(
+    vault_dir: &Path,
+    branch: &str,
+    token: Option<&str>,
+    commit_msg: &str,
+) -> Result<SyncResult, String> {
+    if !vault_dir.join(".git").exists() {
+        return Err(format!(
+            "Not a Git repository: {}",
+            vault_dir.display()
+        ));
+    }
+
+    ensure_git_identity(vault_dir);
+
+    let mut pushed = 0usize;
+    let mut pulled = 0usize;
+    let mut conflicts = Vec::new();
+
+    // 1. Check current branch name (fallback to configured branch)
+    let cur_branch = run_git(Some(vault_dir), &["rev-parse", "--abbrev-ref", "HEAD"], None)
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| git_stdout(&o))
+        .filter(|b| !b.is_empty() && b != "HEAD")
+        .unwrap_or_else(|| branch.to_string());
+
+    // 2. Stage & commit local changes if any
+    let status_out = run_git(Some(vault_dir), &["status", "--porcelain"], None)?;
+    let dirty_lines: Vec<String> = git_stdout(&status_out)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(String::from)
+        .collect();
+    if !dirty_lines.is_empty() {
+        let add_out = run_git(Some(vault_dir), &["add", "-A"], None)?;
+        if !add_out.status.success() {
+            return Err(format!("git add failed: {}", git_stderr(&add_out)));
+        }
+        let commit_out = run_git(Some(vault_dir), &["commit", "-m", commit_msg], None)?;
+        if commit_out.status.success() {
+            pushed += dirty_lines.len();
+        }
+    }
+
+    let has_local_head = run_git(Some(vault_dir), &["rev-parse", "--verify", "HEAD"], None)
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    // 3. Fetch remote branch
+    let fetch_out = run_git(Some(vault_dir), &["fetch", "origin", &cur_branch], token)?;
+    let remote_ref = format!("origin/{cur_branch}");
+    let has_remote_ref = fetch_out.status.success()
+        && run_git(Some(vault_dir), &["rev-parse", "--verify", &remote_ref], None)
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+    if !fetch_out.status.success() {
+        let stderr = git_stderr(&fetch_out);
+        // Ignore "couldn't find remote ref" for brand-new empty repositories
+        if !stderr.contains("couldn't find remote ref") && !stderr.contains("Couldn't find remote ref") {
+            return Err(format_git_auth_error(
+                "git fetch",
+                &stderr,
+                token.map(|t| !t.trim().is_empty()).unwrap_or(false),
+            ));
+        }
+    }
+
+    // 4. Integrate remote changes if remote branch exists
+    if has_remote_ref {
+        if !has_local_head {
+            let checkout = run_git(
+                Some(vault_dir),
+                &["checkout", "-B", &cur_branch, &remote_ref],
+                None,
+            )?;
+            if !checkout.status.success() {
+                return Err(format!("git checkout failed: {}", git_stderr(&checkout)));
+            }
+            pulled += 1;
+        } else {
+            let local_sha = git_stdout(&run_git(Some(vault_dir), &["rev-parse", "HEAD"], None)?);
+            let remote_sha =
+                git_stdout(&run_git(Some(vault_dir), &["rev-parse", &remote_ref], None)?);
+
+            if local_sha != remote_sha {
+                let remote_is_ancestor = run_git(
+                    Some(vault_dir),
+                    &["merge-base", "--is-ancestor", &remote_ref, "HEAD"],
+                    None,
+                )
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+
+                if !remote_is_ancestor {
+                    let count_out = run_git(
+                        Some(vault_dir),
+                        &["diff", "--name-only", "HEAD", &remote_ref],
+                        None,
+                    );
+                    let remote_changed_count = count_out
+                        .ok()
+                        .map(|o| git_stdout(&o).lines().filter(|l| !l.trim().is_empty()).count())
+                        .unwrap_or(1);
+
+                    let merge_out = run_git(
+                        Some(vault_dir),
+                        &[
+                            "merge",
+                            "--no-edit",
+                            "--allow-unrelated-histories",
+                            &remote_ref,
+                        ],
+                        None,
+                    )?;
+
+                    if merge_out.status.success() {
+                        pulled += remote_changed_count.max(1);
+                    } else {
+                        // Resolve conflicts non-destructively: preserve local copy alongside remote
+                        let unmerged_out = run_git(
+                            Some(vault_dir),
+                            &["diff", "--name-only", "--diff-filter=U"],
+                            None,
+                        )?;
+                        let unmerged_files: Vec<String> = git_stdout(&unmerged_out)
+                            .lines()
+                            .map(|l| l.trim().to_string())
+                            .filter(|l| !l.is_empty())
+                            .collect();
+
+                        if unmerged_files.is_empty() {
+                            let _ = run_git(Some(vault_dir), &["merge", "--abort"], None);
+                            return Err(format!("git merge failed: {}", git_stderr(&merge_out)));
+                        }
+
+                        let stamp = Local::now().format("%Y%m%d-%H%M").to_string();
+                        for rel in &unmerged_files {
+                            let spec = format!("HEAD:{rel}");
+                            if let Ok(ours) = run_git(Some(vault_dir), &["show", &spec], None) {
+                                if ours.status.success() {
+                                    let conflict_rel =
+                                        make_conflict_path(rel, device_label(), &stamp);
+                                    let conflict_full = vault_dir.join(&conflict_rel);
+                                    if let Some(parent) = conflict_full.parent() {
+                                        let _ = fs::create_dir_all(parent);
+                                    }
+                                    let _ = fs::write(&conflict_full, &ours.stdout);
+                                    let _ = run_git(
+                                        Some(vault_dir),
+                                        &["add", "--", &conflict_rel],
+                                        None,
+                                    );
+                                    conflicts.push(conflict_rel);
+                                }
+                            }
+                            let _ = run_git(
+                                Some(vault_dir),
+                                &["checkout", "--theirs", "--", rel],
+                                None,
+                            );
+                            let _ = run_git(Some(vault_dir), &["add", "--", rel], None);
+                        }
+
+                        let resolve_msg = format!("{commit_msg} (conflict copies saved)");
+                        let commit_merge =
+                            run_git(Some(vault_dir), &["commit", "-m", &resolve_msg], None)?;
+                        if !commit_merge.status.success() {
+                            let _ = run_git(Some(vault_dir), &["merge", "--abort"], None);
+                            return Err(format!(
+                                "Failed to finalize conflict merge: {}",
+                                git_stderr(&commit_merge)
+                            ));
+                        }
+                        pulled += unmerged_files.len();
+                        pushed += conflicts.len();
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Push if local HEAD exists and differs from remote
+    let head_sha = run_git(Some(vault_dir), &["rev-parse", "HEAD"], None)
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| git_stdout(&o));
+
+    if let Some(ref local_sha) = head_sha {
+        let remote_sha = run_git(Some(vault_dir), &["rev-parse", &remote_ref], None)
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| git_stdout(&o));
+        if remote_sha.as_deref() != Some(local_sha.as_str()) {
+            let push_out = run_git(
+                Some(vault_dir),
+                &["push", "-u", "origin", &cur_branch],
+                token,
+            )?;
+            if !push_out.status.success() {
+                return Err(format_git_auth_error(
+                    "git push",
+                    &git_stderr(&push_out),
+                    token.map(|t| !t.trim().is_empty()).unwrap_or(false),
+                ));
+            }
+            if pushed == 0 {
+                pushed = 1;
+            }
+        }
+    }
+
+    let message = if !conflicts.is_empty() {
+        format!(
+            "Synced ({} conflict copy saved)",
+            conflicts.len()
+        )
+    } else if pulled > 0 && pushed > 0 {
+        format!("Synced (↓{pulled} ↑{pushed})")
+    } else if pulled > 0 {
+        format!("Pulled {pulled} changes")
+    } else if pushed > 0 {
+        format!("Pushed {pushed} changes")
+    } else {
+        "Up to date".to_string()
+    };
+
+    Ok(SyncResult {
+        pulled,
+        pushed,
+        deleted_local: 0,
+        deleted_remote: 0,
+        conflicts,
+        head_sha,
+        synced_at: Utc::now().to_rfc3339(),
+        message,
+        updated_blobs: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust GitHub Git Data API Delta Sync Engine (used on iOS / mobile)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct GhRefResponse {
+    object: GhRefObject,
+}
+
+#[derive(Deserialize)]
+struct GhRefObject {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct GhCommitResponse {
+    tree: GhShaObj,
+}
+
+#[derive(Deserialize)]
+struct GhShaObj {
+    sha: String,
+}
+
+#[derive(Deserialize)]
+struct GhTreeResponse {
+    tree: Vec<GhTreeEntry>,
+}
+
+#[derive(Deserialize)]
+struct GhTreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    entry_type: String,
+    sha: String,
+}
+
+#[derive(Serialize)]
+struct GhCreateBlobReq {
+    content: String,
+    encoding: &'static str,
+}
+
+#[derive(Serialize)]
+struct GhCreateTreeEntry {
+    path: String,
+    mode: &'static str,
+    #[serde(rename = "type")]
+    entry_type: &'static str,
+    sha: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GhCreateTreeReq {
+    base_tree: String,
+    tree: Vec<GhCreateTreeEntry>,
+}
+
+#[derive(Serialize)]
+struct GhCreateCommitReq {
+    message: String,
+    tree: String,
+    parents: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct GhUpdateRefReq {
+    sha: String,
+    force: bool,
+}
+
+#[derive(Serialize)]
+struct GhPutContentsReq {
+    message: String,
+    content: String,
+    branch: String,
+}
+
+fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static("Nib-Notes/0.1"),
+    );
+    headers.insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
+    if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+        let val = reqwest::header::HeaderValue::from_str(&format!("Bearer {tok}"))
+            .map_err(|e| format!("Invalid GitHub token format: {e}"))?;
+        headers.insert(reqwest::header::AUTHORIZATION, val);
+    }
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+async fn gh_get_json<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<(u16, Option<T>, String), String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub network error: {e}"))?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read GitHub response: {e}"))?;
+    if (200..300).contains(&status) {
+        let parsed = serde_json::from_slice::<T>(&bytes)
+            .map_err(|e| format!("Failed to parse GitHub JSON: {e}"))?;
+        Ok((status, Some(parsed), String::new()))
+    } else {
+        Ok((status, None, String::from_utf8_lossy(&bytes).to_string()))
+    }
+}
+
+async fn gh_post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: &str,
+    body: &B,
+) -> Result<T, String> {
+    let payload = serde_json::to_vec(body).map_err(|e| format!("JSON encode error: {e}"))?;
+    let resp = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub network error: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read GitHub response: {e}"))?;
+    if !status.is_success() {
+        return Err(format!(
+            "GitHub API error ({status}): {}",
+            String::from_utf8_lossy(&bytes)
+        ));
+    }
+    serde_json::from_slice::<T>(&bytes)
+        .map_err(|e| format!("Failed to parse GitHub JSON: {e}"))
+}
+
+async fn download_gh_blob(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<u8>, String> {
+    let url = format!("https://api.github.com/repos/{owner}/{repo}/git/blobs/{sha}");
+    let resp = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+        .send()
+        .await
+        .map_err(|e| format!("GitHub network error: {e}"))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read GitHub blob: {e}"))?;
+    if !status.is_success() {
+        return Err(format!(
+            "Failed to download blob ({status}): {}",
+            String::from_utf8_lossy(&bytes)
+        ));
+    }
+    Ok(bytes.to_vec())
+}
+
+async fn download_blobs_concurrent(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    items: Vec<(String, String)>,
+    vault_dir: &Path,
+) -> Result<usize, String> {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+    use tokio::task::JoinSet;
+
+    if items.is_empty() {
+        return Ok(0);
+    }
+
+    let sem = Arc::new(Semaphore::new(16));
+    let mut set = JoinSet::new();
+
+    for (rel, sha) in items {
+        let client = client.clone();
+        let owner = owner.to_string();
+        let repo = repo.to_string();
+        let full = vault_dir.join(&rel);
+        let sem = Arc::clone(&sem);
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("Download semaphore error: {e}"))?;
+            let data = download_gh_blob(&client, &owner, &repo, &sha).await?;
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create folder for {rel}: {e}"))?;
+            }
+            fs::write(&full, data).map_err(|e| format!("Failed to write {rel}: {e}"))?;
+            Ok::<(), String>(())
+        });
+    }
+
+    let mut count = 0usize;
+    while let Some(res) = set.join_next().await {
+        res.map_err(|e| format!("Download task failed: {e}"))??;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[allow(dead_code)]
+pub async fn sync_github_api_vault(
+    vault_dir: &Path,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    token: Option<&str>,
+    commit_msg: &str,
+    base_blobs: &HashMap<String, String>,
+) -> Result<SyncResult, String> {
+    fs::create_dir_all(vault_dir)
+        .map_err(|e| format!("Failed to create vault directory: {e}"))?;
+
+    let client = gh_client(token)?;
+    let ref_url = format!("https://api.github.com/repos/{owner}/{repo}/git/ref/heads/{branch}");
+    let (ref_status, ref_opt, ref_err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+
+    let local_blobs = scan_local_blobs(vault_dir)?;
+
+    // Handle brand-new empty repository (404 / 409)
+    if ref_status == 404 || ref_status == 409 {
+        if local_blobs.is_empty() {
+            return Ok(SyncResult {
+                pulled: 0,
+                pushed: 0,
+                deleted_local: 0,
+                deleted_remote: 0,
+                conflicts: Vec::new(),
+                head_sha: None,
+                synced_at: Utc::now().to_rfc3339(),
+                message: "Connected (empty repository)".to_string(),
+                updated_blobs: Some(HashMap::new()),
+            });
+        }
+        if token.map(str::trim).unwrap_or("").is_empty() {
+            return Err("GitHub Personal Access Token is required to push to this repository.".to_string());
+        }
+        // Seed first file via Contents API so branch ref is created
+        let mut paths: Vec<String> = local_blobs.keys().cloned().collect();
+        paths.sort();
+        let first = &paths[0];
+        let bytes = fs::read(vault_dir.join(first))
+            .map_err(|e| format!("Failed to read {first}: {e}"))?;
+        let put_url = format!("https://api.github.com/repos/{owner}/{repo}/contents/{first}");
+        let req = GhPutContentsReq {
+            message: commit_msg.to_string(),
+            content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            branch: branch.to_string(),
+        };
+        let payload = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
+        let resp = client
+            .put(&put_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("GitHub network error: {e}"))?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Failed to initialize repository branch: {txt}"));
+        }
+        // Re-fetch ref and continue for remaining files
+        let (_, seeded_ref, err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+        if seeded_ref.is_none() {
+            return Err(format!("Repository initialized, but ref fetch failed: {err}"));
+        }
+        let mut seeded_base = HashMap::new();
+        seeded_base.insert(first.clone(), local_blobs[first].clone());
+        return Box::pin(sync_github_api_vault(
+            vault_dir,
+            owner,
+            repo,
+            branch,
+            token,
+            commit_msg,
+            &seeded_base,
+        ))
+        .await;
+    }
+
+    let remote_commit_sha = ref_opt
+        .ok_or_else(|| format!("Failed to access {owner}/{repo} ({ref_status}): {ref_err}"))?
+        .object
+        .sha;
+
+    let commit_url =
+        format!("https://api.github.com/repos/{owner}/{repo}/git/commits/{remote_commit_sha}");
+    let (c_status, commit_opt, c_err) = gh_get_json::<GhCommitResponse>(&client, &commit_url).await?;
+    let base_tree_sha = commit_opt
+        .ok_or_else(|| format!("Failed to read commit ({c_status}): {c_err}"))?
+        .tree
+        .sha;
+
+    let tree_url =
+        format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{base_tree_sha}?recursive=1");
+    let (t_status, tree_opt, t_err) = gh_get_json::<GhTreeResponse>(&client, &tree_url).await?;
+    let tree_resp = tree_opt.ok_or_else(|| format!("Failed to read tree ({t_status}): {t_err}"))?;
+
+    let mut remote_blobs = HashMap::new();
+    for entry in tree_resp.tree {
+        if entry.entry_type == "blob" && !should_skip_rel_path(&entry.path) {
+            remote_blobs.insert(entry.path, entry.sha);
+        }
+    }
+
+    let plan = compute_sync_plan(base_blobs, &local_blobs, &remote_blobs);
+
+    let mut next_blobs = local_blobs;
+    let mut pulled = 0usize;
+    let mut deleted_local = 0usize;
+    let mut conflicts = Vec::new();
+    let mut upload_paths = plan.push_to_remote.clone();
+
+    // 1. Pull non-conflicting remote files concurrently (16 in flight over HTTP/2)
+    let pull_items: Vec<(String, String)> = plan
+        .pull_from_remote
+        .iter()
+        .filter_map(|rel| remote_blobs.get(rel).map(|sha| (rel.clone(), sha.clone())))
+        .collect();
+    pulled += download_blobs_concurrent(&client, owner, repo, pull_items.clone(), vault_dir).await?;
+    for (rel, sha) in pull_items {
+        next_blobs.insert(rel, sha);
+    }
+
+    // 2. Delete files removed remotely (only unmodified local files reach here)
+    for rel in &plan.delete_local {
+        let full = vault_dir.join(rel);
+        if full.exists() {
+            let _ = fs::remove_file(&full);
+            deleted_local += 1;
+        }
+        next_blobs.remove(rel);
+    }
+
+    // 3. Handle conflicts non-destructively: preserve local copy + pull remote
+    let stamp = Local::now().format("%Y%m%d-%H%M").to_string();
+    let mut conflict_pull_items = Vec::new();
+    for rel in &plan.conflicts {
+        let orig_full = vault_dir.join(rel);
+        if orig_full.exists() {
+            let conflict_rel = make_conflict_path(rel, device_label(), &stamp);
+            let conflict_full = vault_dir.join(&conflict_rel);
+            if let Some(parent) = conflict_full.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::copy(&orig_full, &conflict_full)
+                .map_err(|e| format!("Failed to write conflict copy {conflict_rel}: {e}"))?;
+            if let Some(local_sha) = next_blobs.get(rel).cloned() {
+                next_blobs.insert(conflict_rel.clone(), local_sha);
+            }
+            conflicts.push(conflict_rel.clone());
+            upload_paths.push(conflict_rel);
+        }
+        if let Some(sha) = remote_blobs.get(rel) {
+            conflict_pull_items.push((rel.clone(), sha.clone()));
+        }
+    }
+    pulled +=
+        download_blobs_concurrent(&client, owner, repo, conflict_pull_items.clone(), vault_dir)
+            .await?;
+    for (rel, sha) in conflict_pull_items {
+        next_blobs.insert(rel, sha);
+    }
+
+    // 4. Push local additions / edits / conflict copies / deletions as one atomic commit
+    let mut final_sha = remote_commit_sha.clone();
+    let mut pushed = 0usize;
+    let mut deleted_remote = 0usize;
+
+    if !upload_paths.is_empty() || !plan.delete_remote.is_empty() {
+        if token.map(str::trim).unwrap_or("").is_empty() {
+            return Err("GitHub Personal Access Token is required to push local changes.".to_string());
+        }
+
+        use std::sync::Arc;
+        use tokio::sync::Semaphore;
+        use tokio::task::JoinSet;
+
+        let sem = Arc::new(Semaphore::new(12));
+        let mut upload_set = JoinSet::new();
+        let blob_url = format!("https://api.github.com/repos/{owner}/{repo}/git/blobs");
+
+        for rel in &upload_paths {
+            let client = client.clone();
+            let blob_url = blob_url.clone();
+            let rel = rel.clone();
+            let full = vault_dir.join(&rel);
+            let sem = Arc::clone(&sem);
+            upload_set.spawn(async move {
+                let _permit = sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| format!("Upload semaphore error: {e}"))?;
+                let bytes =
+                    fs::read(&full).map_err(|e| format!("Failed to read {rel} for upload: {e}"))?;
+                let created: GhShaObj = gh_post_json(
+                    &client,
+                    &blob_url,
+                    &GhCreateBlobReq {
+                        content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        encoding: "base64",
+                    },
+                )
+                .await?;
+                Ok::<(String, String), String>((rel, created.sha))
+            });
+        }
+
+        let mut tree_entries = Vec::with_capacity(upload_paths.len() + plan.delete_remote.len());
+        while let Some(res) = upload_set.join_next().await {
+            let (rel, sha) = res.map_err(|e| format!("Upload task failed: {e}"))??;
+            next_blobs.insert(rel.clone(), sha.clone());
+            tree_entries.push(GhCreateTreeEntry {
+                path: rel,
+                mode: "100644",
+                entry_type: "blob",
+                sha: Some(sha),
+            });
+            pushed += 1;
+        }
+
+        for rel in &plan.delete_remote {
+            next_blobs.remove(rel);
+            tree_entries.push(GhCreateTreeEntry {
+                path: rel.clone(),
+                mode: "100644",
+                entry_type: "blob",
+                sha: None,
+            });
+            deleted_remote += 1;
+        }
+
+        let create_tree_url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees");
+        let new_tree: GhShaObj = gh_post_json(
+            &client,
+            &create_tree_url,
+            &GhCreateTreeReq {
+                base_tree: base_tree_sha,
+                tree: tree_entries,
+            },
+        )
+        .await?;
+
+        let create_commit_url = format!("https://api.github.com/repos/{owner}/{repo}/git/commits");
+        let new_commit: GhShaObj = gh_post_json(
+            &client,
+            &create_commit_url,
+            &GhCreateCommitReq {
+                message: commit_msg.to_string(),
+                tree: new_tree.sha,
+                parents: vec![remote_commit_sha],
+            },
+        )
+        .await?;
+
+        let update_ref_url =
+            format!("https://api.github.com/repos/{owner}/{repo}/git/refs/heads/{branch}");
+        let payload = serde_json::to_vec(&GhUpdateRefReq {
+            sha: new_commit.sha.clone(),
+            force: false,
+        })
+        .map_err(|e| e.to_string())?;
+        let patch_resp = client
+            .patch(&update_ref_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("GitHub ref update failed: {e}"))?;
+        if !patch_resp.status().is_success() {
+            let txt = patch_resp.text().await.unwrap_or_default();
+            return Err(format!("Failed to update remote branch ref: {txt}"));
+        }
+        final_sha = new_commit.sha;
+    }
+
+    let updated_blobs = next_blobs;
+    let message = if !conflicts.is_empty() {
+        format!("Synced ({} conflict copy saved)", conflicts.len())
+    } else if pulled > 0 && pushed > 0 {
+        format!("Synced (↓{pulled} ↑{pushed})")
+    } else if pulled > 0 || deleted_local > 0 {
+        format!("Pulled {} changes", pulled + deleted_local)
+    } else if pushed > 0 || deleted_remote > 0 {
+        format!("Pushed {} changes", pushed + deleted_remote)
+    } else {
+        "Up to date".to_string()
+    };
+
+    Ok(SyncResult {
+        pulled,
+        pushed,
+        deleted_local,
+        deleted_remote,
+        conflicts,
+        head_sha: Some(final_sha),
+        synced_at: Utc::now().to_rfc3339(),
+        message,
+        updated_blobs: Some(updated_blobs),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_github_url_formats() {
+        assert_eq!(
+            parse_github_repo("https://github.com/nyaran2910/notes").unwrap(),
+            ("nyaran2910".into(), "notes".into())
+        );
+        assert_eq!(
+            parse_github_repo("https://github.com/nyaran2910/notes.git/").unwrap(),
+            ("nyaran2910".into(), "notes".into())
+        );
+        assert_eq!(
+            parse_github_repo("git@github.com:nyaran2910/notes.git").unwrap(),
+            ("nyaran2910".into(), "notes".into())
+        );
+        assert_eq!(
+            parse_github_repo("nyaran2910/notes").unwrap(),
+            ("nyaran2910".into(), "notes".into())
+        );
+        assert!(parse_github_repo("").is_err());
+        assert!(parse_github_repo("https://gitlab.com/a/b").is_err());
+    }
+
+    #[test]
+    fn computes_exact_git_blob_sha1() {
+        // Known git hash-object vector: printf "hello\n" | git hash-object --stdin
+        assert_eq!(
+            git_blob_sha1(b"hello\n"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+    }
+
+    #[test]
+    fn expands_commit_message_placeholders() {
+        let msg = format_commit_message("backup ({{device}}) @ {{date}}", "iOS");
+        assert!(msg.starts_with("backup (iOS) @ 20"));
+    }
+
+    #[test]
+    fn formats_conflict_paths_cleanly() {
+        assert_eq!(
+            make_conflict_path("daily/note.md", "iOS", "20261122-1645"),
+            "daily/note (conflict-iOS-20261122-1645).md"
+        );
+        assert_eq!(
+            make_conflict_path("README", "macOS", "20261122-1645"),
+            "README (conflict-macOS-20261122-1645)"
+        );
+    }
+
+    #[test]
+    fn three_way_sync_plan_handles_pull_push_delete_and_conflict() {
+        let mut base = HashMap::new();
+        base.insert("unchanged.md".into(), "aaa".into());
+        base.insert("remote_edit.md".into(), "bbb".into());
+        base.insert("local_edit.md".into(), "ccc".into());
+        base.insert("conflict.md".into(), "ddd".into());
+        base.insert("remote_del.md".into(), "eee".into());
+        base.insert("local_del.md".into(), "fff".into());
+
+        let mut local = HashMap::new();
+        local.insert("unchanged.md".into(), "aaa".into());
+        local.insert("remote_edit.md".into(), "bbb".into());
+        local.insert("local_edit.md".into(), "ccc_new".into());
+        local.insert("conflict.md".into(), "ddd_local".into());
+        local.insert("remote_del.md".into(), "eee".into());
+        local.insert("local_new.md".into(), "111".into());
+
+        let mut remote = HashMap::new();
+        remote.insert("unchanged.md".into(), "aaa".into());
+        remote.insert("remote_edit.md".into(), "bbb_new".into());
+        remote.insert("local_edit.md".into(), "ccc".into());
+        remote.insert("conflict.md".into(), "ddd_remote".into());
+        remote.insert("local_del.md".into(), "fff".into());
+        remote.insert("remote_new.md".into(), "222".into());
+
+        let plan = compute_sync_plan(&base, &local, &remote);
+        assert_eq!(plan.pull_from_remote, vec!["remote_edit.md", "remote_new.md"]);
+        assert_eq!(plan.push_to_remote, vec!["local_edit.md", "local_new.md"]);
+        assert_eq!(plan.delete_local, vec!["remote_del.md"]);
+        assert_eq!(plan.delete_remote, vec!["local_del.md"]);
+        assert_eq!(plan.conflicts, vec!["conflict.md"]);
+    }
+}

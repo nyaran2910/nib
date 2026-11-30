@@ -1,6 +1,7 @@
-import { Plus, Trash2 } from "lucide-solid";
+import { Copy, Pencil, Plus, Trash2 } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { WindowStore } from "../state/store";
+import type { ContextMenuItem } from "./ContextMenu";
 
 interface FrontmatterEntry {
   key: string;
@@ -67,8 +68,9 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
     return props.store.activeContainerInPane(props.paneId)?.kind === "properties";
   };
 
+  const isBlankActive = () => Boolean(props.store.activeEditorContainer()?.isBlank);
   const parsed = createMemo(() => parseFrontmatter(props.store.content()));
-  const totalRows = () => 1 + parsed().entries.length;
+  const totalRows = () => (isBlankActive() ? 0 : 1 + parsed().entries.length);
 
   createEffect(() => {
     const max = Math.max(0, totalRows() - 1);
@@ -97,6 +99,7 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
   });
 
   const commitEntries = (nextEntries: FrontmatterEntry[]) => {
+    if (isBlankActive()) return;
     const updated = serializeFrontmatter(nextEntries, parsed().body);
     props.store.onEditorContentChange(updated);
   };
@@ -246,11 +249,86 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
     }
   };
 
+  const openPropBackgroundMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const items: ContextMenuItem[] = [
+      {
+        label: "Add Property",
+        shortcut: "o",
+        icon: () => <Plus size={13} />,
+        onSelect: () => focusField(0, "key"),
+      },
+      { type: "separator" },
+      {
+        label: "Vim Keymap",
+        checked: isVimMode(),
+        onSelect: () => {
+          const cur = props.store.config();
+          void props.store.updateConfig({
+            ...cur,
+            properties: {
+              ...cur.properties,
+              keymap_mode: isVimMode() ? "standard" : "vim",
+            },
+          });
+        },
+      },
+    ];
+    props.store.openContextMenu(e.clientX, e.clientY, items);
+  };
+
+  const openPropRowMenu = (e: MouseEvent, entry: FrontmatterEntry, idx: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rowNum = idx + 1;
+    setCursorRow(rowNum);
+    const items: ContextMenuItem[] = [
+      {
+        label: "Edit Key",
+        icon: () => <Pencil size={13} />,
+        onSelect: () => focusField(rowNum, "key"),
+      },
+      {
+        label: "Edit Value",
+        icon: () => <Pencil size={13} />,
+        onSelect: () => focusField(rowNum, "value"),
+      },
+      { type: "separator" },
+      {
+        label: "Copy Value",
+        icon: () => <Copy size={13} />,
+        onSelect: () => void props.store.copyToClipboard(entry.value, "Copied value"),
+      },
+      {
+        label: "Copy Property",
+        onSelect: () =>
+          void props.store.copyToClipboard(`${entry.key}: ${entry.value}`, "Copied property"),
+      },
+      { type: "separator" },
+      {
+        label: "Add Property",
+        shortcut: "o",
+        icon: () => <Plus size={13} />,
+        onSelect: () => focusField(0, "key"),
+      },
+      {
+        label: "Delete Property",
+        shortcut: "d",
+        danger: true,
+        icon: () => <Trash2 size={13} />,
+        onSelect: () => removeEntry(idx),
+      },
+    ];
+    props.store.openContextMenu(e.clientX, e.clientY, items);
+  };
+
   return (
     <div
       ref={containerRef}
       class="nib-properties-panel"
       tabIndex={0}
+      onContextMenu={openPropBackgroundMenu}
       onFocus={(e) => {
         if (e.target === containerRef) setEditingInput(false);
         if (props.store.activePaneId() !== props.paneId) {
@@ -259,6 +337,14 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
       }}
       onKeyDown={handleKeyDown}
     >
+      <Show
+        when={!isBlankActive()}
+        fallback={
+          <div class="nib-prop-empty">
+            <span>Open a note to view or edit properties.</span>
+          </div>
+        }
+      >
       {/* Top Add Key/Value Form (Row 0) */}
       <div
         data-prop-row="0"
@@ -342,6 +428,7 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
                 data-prop-row={rowNum()}
                 class={`nib-prop-row ${isRowActive() ? "is-cursor" : ""}`}
                 onClick={() => setCursorRow(rowNum())}
+                onContextMenu={(e) => openPropRowMenu(e, entry, idx())}
               >
                 <div class="nib-prop-key-row">
                   <input
@@ -393,6 +480,7 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
           }}
         </For>
       </div>
+      </Show>
     </div>
   );
 }

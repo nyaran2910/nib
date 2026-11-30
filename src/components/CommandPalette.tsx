@@ -85,6 +85,7 @@ export function CommandPalette(props: { store: WindowStore }) {
           aria-label="Command Palette"
           onKeyDown={handleKeyDown}
         >
+          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-palette-input-row">
             <span class="nib-palette-prompt">&gt;</span>
             <input
@@ -95,6 +96,15 @@ export function CommandPalette(props: { store: WindowStore }) {
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
+            <button
+              type="button"
+              class="nib-mobile-cancel-btn nib-mobile-only"
+              onClick={() => {
+                props.store.setCommandPaletteOpen(false);
+              }}
+            >
+              Cancel
+            </button>
           </div>
 
           <div class="nib-palette-list">

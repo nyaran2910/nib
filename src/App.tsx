@@ -1,105 +1,64 @@
 import {
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Code2,
+  ExternalLink,
+  Eye,
+  FilePlus,
+  FileText,
+  Files,
   Menu,
   MoreHorizontal,
+  PanelBottom,
   PanelLeft,
+  PanelRight,
   Plus,
+  Puzzle,
+  RefreshCw,
   Search,
   Settings,
+  SlidersHorizontal,
+  Trash2,
   X,
 } from "lucide-solid";
-import { For, Show, createEffect, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { AddContainerModal } from "./components/AddContainerModal";
+import { ChangeDirModal } from "./components/ChangeDirModal";
 import { CommandPalette } from "./components/CommandPalette";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DockPanel } from "./components/DockPanel";
 import { SearchModal } from "./components/SearchModal";
 import { SessionModal } from "./components/SessionModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
+import { VaultSetupModal } from "./components/VaultSetupModal";
 import { pluginRegistry } from "./plugins/registry";
 import {
+  confirmDialog,
   getConfig,
   listenEvent,
   unwatchDirectory,
   type AppConfig,
   type SessionStoreData,
+  type VaultInfo,
 } from "./state/ipc";
 import { createWindowStore, type PanelId } from "./state/store";
+import { createBottomSheetDrag } from "./utils/bottomSheetDrag";
+import { matchesKeybinding } from "./utils/keybinds";
+import { areAnimationsEnabled } from "./utils/longPress";
 
-const PUNCT_CODE_MAP: Record<string, { code: string; shifted?: string }> = {
-  ".": { code: "Period", shifted: ">" },
-  ",": { code: "Comma", shifted: "<" },
-  "[": { code: "BracketLeft", shifted: "{" },
-  "]": { code: "BracketRight", shifted: "}" },
-  "/": { code: "Slash", shifted: "?" },
-  ";": { code: "Semicolon", shifted: ":" },
-  "'": { code: "Quote", shifted: '"' },
-  "-": { code: "Minus", shifted: "_" },
-  "=": { code: "Equal", shifted: "+" },
-  "\\": { code: "Backslash", shifted: "|" },
-};
-
-const SPECIAL_CODE_MAP: Record<string, string> = {
-  left: "ArrowLeft",
-  arrowleft: "ArrowLeft",
-  right: "ArrowRight",
-  arrowright: "ArrowRight",
-  up: "ArrowUp",
-  arrowup: "ArrowUp",
-  down: "ArrowDown",
-  arrowdown: "ArrowDown",
-};
-
-function matchesKeyToken(e: KeyboardEvent, key: string): boolean {
-  if (e.key.toLowerCase() === key) return true;
-  const special = SPECIAL_CODE_MAP[key];
-  if (special) return e.code === special || e.key === special;
-  const punct = PUNCT_CODE_MAP[key];
-  if (punct) {
-    return e.code === punct.code || (punct.shifted !== undefined && e.key === punct.shifted);
-  }
-  if (key.length === 1 && key >= "a" && key <= "z") {
-    return e.code === `Key${key.toUpperCase()}`;
-  }
-  if (key.length === 1 && key >= "0" && key <= "9") {
-    return e.code === `Digit${key}`;
-  }
-  return false;
-}
-
-function matchesKeybinding(e: KeyboardEvent, binding: string): boolean {
-  const trimmed = binding.trim();
-  if (!trimmed) return false;
-  const parts = trimmed.split("-").map((p) => p.trim().toLowerCase());
-  const key = parts[parts.length - 1];
-  if (!key) return false;
-  const mods = parts.slice(0, -1);
-  const needMod = mods.includes("mod");
-  const needCtrl = mods.includes("ctrl");
-  const needShift = mods.includes("shift");
-  const needAlt = mods.includes("alt");
-
-  const isMac = navigator.platform.toUpperCase().includes("MAC");
-  const hasMod = isMac ? e.metaKey : e.ctrlKey;
-  const hasCtrl = isMac ? e.ctrlKey : e.ctrlKey && !needMod;
-
-  if (needMod && needCtrl) {
-    return (
-      e.metaKey &&
-      e.ctrlKey &&
-      e.shiftKey === needShift &&
-      e.altKey === needAlt &&
-      matchesKeyToken(e, key)
-    );
-  }
-  return (
-    hasMod === needMod &&
-    hasCtrl === needCtrl &&
-    e.shiftKey === needShift &&
-    e.altKey === needAlt &&
-    matchesKeyToken(e, key)
-  );
+function formatTabPreview(raw: string | undefined): string {
+  if (!raw) return "Empty note";
+  const withoutFm = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const clean = withoutFm
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_`~>\[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean ? clean.slice(0, 140) : "Empty note";
 }
 
 export function App() {
@@ -132,6 +91,19 @@ export function App() {
     onCleanup(() => window.clearInterval(timer));
   });
 
+  // Periodic GitHub vault auto-sync while app is open (default: every 5 minutes)
+  createEffect(() => {
+    const v = store.vaultInfo().state;
+    if (!v.initialized || v.mode !== "github") return;
+    const minutes = v.sync_interval_min ?? 5;
+    if (minutes <= 0) return;
+    const ms = Math.max(1, minutes) * 60_000;
+    const timer = window.setInterval(() => {
+      void store.syncNow(true);
+    }, ms);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
   onMount(async () => {
     const disposeCommands = store.registerBuiltinCommands();
     const disposeHost = store.attachPluginHost();
@@ -144,7 +116,11 @@ export function App() {
           store.settingsOpen() ||
           store.searchModalOpen() ||
           store.commandPaletteOpen() ||
-          store.sessionModalOpen()
+          store.sessionModalOpen() ||
+          store.vaultSetupOpen() ||
+          store.shortcutsOpen() ||
+          Boolean(store.addContainerPaneId()) ||
+          store.changeDirModalOpen()
         ) {
           return;
         }
@@ -156,13 +132,33 @@ export function App() {
       }
 
       if (!e.metaKey && !e.ctrlKey) return;
-      if (store.settingsOpen()) return;
+      if (
+        store.settingsOpen() ||
+        store.vaultSetupOpen() ||
+        store.shortcutsOpen() ||
+        Boolean(store.addContainerPaneId()) ||
+        store.changeDirModalOpen()
+      ) {
+        return;
+      }
+
+      const NO_REPEAT_COMMANDS = new Set([
+        "nib:new-tab",
+        "nib:new-note",
+        "nib:new-window",
+        "nib:split-pane",
+        "nib:split-pane-vertical",
+        "nib:close-pane",
+        "nib:close-window-session",
+        "nib:open-folder",
+      ]);
 
       const bindings = store.config().keybindings;
       for (const [cmdId, shortcut] of Object.entries(bindings)) {
         if (shortcut && matchesKeybinding(e, shortcut)) {
           e.preventDefault();
           e.stopPropagation();
+          if (e.repeat && NO_REPEAT_COMMANDS.has(cmdId)) return;
           void pluginRegistry.runCommand(cmdId, {
             getEditorView: () => null,
             getActiveFilePath: () => store.activeFilePath(),
@@ -172,6 +168,17 @@ export function App() {
       }
     };
     window.addEventListener("keydown", handleGlobalKeyDown, true);
+
+    let lastResumeSyncAt = 0;
+    const handleVisibilityResume = () => {
+      if (document.visibilityState !== "visible") return;
+      const v = store.vaultInfo().state;
+      if (!v.initialized || v.mode !== "github" || !v.sync_on_startup) return;
+      if (Date.now() - lastResumeSyncAt < 60_000) return;
+      lastResumeSyncAt = Date.now();
+      void store.syncNow(true);
+    };
+    document.addEventListener("visibilitychange", handleVisibilityResume);
 
     let fsRefreshTimer: number | undefined;
 
@@ -186,6 +193,9 @@ export function App() {
       }),
       listenEvent<SessionStoreData>("sessions:updated", (data) => {
         store.setSessionStore(data);
+      }),
+      listenEvent<VaultInfo>("vault:updated", (info) => {
+        store.setVaultInfo(info);
       }),
       listenEvent<{ root: string }>("fs:changed", (payload) => {
         if (payload.root === store.rootDir()) {
@@ -211,6 +221,7 @@ export function App() {
 
     onCleanup(() => {
       window.removeEventListener("keydown", handleGlobalKeyDown, true);
+      document.removeEventListener("visibilitychange", handleVisibilityResume);
       if (fsRefreshTimer !== undefined) window.clearTimeout(fsRefreshTimer);
       const dir = store.rootDir();
       if (dir) void unwatchDirectory(dir);
@@ -222,17 +233,285 @@ export function App() {
     });
   });
 
-  const makeDropEdge = (panel: PanelId, label: string) => (
+  const renderDragKindIcon = (kind: string) => {
+    if (kind === "editor") return <FileText size={13} />;
+    if (kind === "explorer") return <Files size={13} />;
+    if (kind === "properties") return <SlidersHorizontal size={13} />;
+    return <Puzzle size={13} />;
+  };
+
+  const makeDropEdge = (panel: PanelId) => (
     <div
       data-drop-panel={panel}
       class={`nib-drop-edge nib-drop-edge-${panel} ${store.dragState()?.hoverPanel === panel ? "is-hover" : ""}`}
     >
-      {label}
+      <div class="nib-drop-edge-pill">
+        {panel === "left" ? (
+          <PanelLeft size={16} />
+        ) : panel === "right" ? (
+          <PanelRight size={16} />
+        ) : (
+          <PanelBottom size={16} />
+        )}
+      </div>
     </div>
   );
 
+  const openMobileMoreMenu = () => {
+    const active = store.activeEditorContainer();
+    const renderMode = store.config().editor.render_mode;
+    const items: ContextMenuItem[] = [
+      {
+        label: "New Note",
+        icon: () => <FilePlus size={15} />,
+        onSelect: () => void store.createNewNote(),
+      },
+      {
+        label: `Render Mode: ${renderMode}`,
+        icon: () => <BookOpen size={15} />,
+        onSelect: () => void store.cycleRenderMode(),
+      },
+      {
+        label: "Properties",
+        icon: () => <SlidersHorizontal size={15} />,
+        onSelect: () => {
+          store.focusKind("properties");
+          store.setLeftVisible(true);
+        },
+      },
+    ];
+    if (store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized) {
+      items.push({
+        label: "Sync Now",
+        icon: () => <RefreshCw size={15} />,
+        onSelect: () => void store.syncNow(false),
+      });
+    }
+    if (active?.path) {
+      const p = active.path;
+      items.push(
+        { type: "separator" },
+        {
+          label: "Copy Note Path",
+          onSelect: () => void store.copyToClipboard(store.toRelativePath(p), "Copied path"),
+        },
+        {
+          label: "Delete Note",
+          danger: true,
+          icon: () => <Trash2 size={15} />,
+          onSelect: () => {
+            void (async () => {
+              const ok = await confirmDialog(`Delete "${active.title}"?`, "Delete");
+              if (ok) await store.deleteItem(p);
+            })();
+          },
+        },
+      );
+    }
+    items.push(
+      { type: "separator" },
+      {
+        label: "Settings",
+        icon: () => <Settings size={15} />,
+        onSelect: () => store.openSettings(),
+      },
+    );
+    store.openContextMenu(window.innerWidth - 20, 64, items);
+  };
+
+  // Obsidian iOS-style interactive finger-tracking swipe drawer (swipe right from anywhere, swipe left to close)
+  let drawerWrapRef: HTMLDivElement | undefined;
+  let drawerBackdropRef: HTMLDivElement | undefined;
+  let centerColRef: HTMLDivElement | undefined;
+  let tabsSheetRef: HTMLDivElement | undefined;
+  let tabsBackdropRef: HTMLDivElement | undefined;
+  let tabsGridRef: HTMLDivElement | undefined;
+  const [tabsSheetExpanded, setTabsSheetExpanded] = createSignal(false);
+
+  const tabsSheetDrag = createBottomSheetDrag(() => tabsSheetRef, {
+    onDismiss: () => {
+      setTabsSheetExpanded(false);
+      store.setMobileTabsOpen(false);
+    },
+    expandable: true,
+    onExpandChange: (exp) => setTabsSheetExpanded(exp),
+    getScrollEl: () => tabsGridRef,
+    getBackdropEl: () => tabsBackdropRef,
+    isDisabled: () => !store.isMobile(),
+  });
+
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+  let swipeLastX = 0;
+  let swipeLastTime = 0;
+  let swipeVelX = 0;
+  let swipeActive = false;
+  let swipeLocked = false;
+  let swipeInitialOpen = false;
+  let swipeProgress = 0;
+
+  const getDrawerWidth = () =>
+    drawerWrapRef?.offsetWidth || Math.min(window.innerWidth * 0.84, 330);
+
+  const hasAnyModalOpen = () =>
+    store.mobileTabsOpen() ||
+    store.settingsOpen() ||
+    store.searchModalOpen() ||
+    store.commandPaletteOpen() ||
+    store.vaultSetupOpen() ||
+    store.changeDirModalOpen() ||
+    Boolean(store.contextMenu());
+
+  const applyDrawerProgress = (progress: number, animate: boolean) => {
+    const p = Math.max(0, Math.min(1, progress));
+    const shouldAnimate = animate && areAnimationsEnabled();
+    const ease = "260ms cubic-bezier(0.32, 0.72, 0, 1)";
+    if (drawerWrapRef) {
+      drawerWrapRef.style.transition = shouldAnimate ? `transform ${ease}` : "none";
+      drawerWrapRef.style.transform = `translate3d(${(p - 1) * 100}%, 0, 0)`;
+    }
+    if (drawerBackdropRef) {
+      drawerBackdropRef.style.transition = shouldAnimate ? "opacity 240ms ease" : "none";
+      drawerBackdropRef.style.opacity = String(p);
+    }
+    if (centerColRef) {
+      centerColRef.style.transition = shouldAnimate ? `transform ${ease}` : "none";
+      centerColRef.style.transform = p > 0 ? `translate3d(${Math.round(p * 54)}px, 0, 0)` : "";
+    }
+  };
+
+  // Sync drawer transform smoothly whenever leftVisible toggles via button or tap
+  createEffect(() => {
+    const mobile = store.isMobile();
+    const open = store.leftVisible();
+    if (!mobile) {
+      if (drawerWrapRef) {
+        drawerWrapRef.style.transition = "";
+        drawerWrapRef.style.transform = "";
+      }
+      if (drawerBackdropRef) {
+        drawerBackdropRef.style.transition = "";
+        drawerBackdropRef.style.opacity = "";
+      }
+      if (centerColRef) {
+        centerColRef.style.transition = "";
+        centerColRef.style.transform = "";
+      }
+      return;
+    }
+    if (!swipeActive) {
+      applyDrawerProgress(open ? 1 : 0, true);
+    }
+  });
+
+  const handleShellTouchStart = (e: TouchEvent) => {
+    if (!store.isMobile() || hasAnyModalOpen() || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    // Do not hijack gestures on interactive inputs or sliders
+    if (target?.closest("input, textarea, select")) return;
+    const t = e.touches[0];
+    swipeStartX = t.clientX;
+    swipeStartY = t.clientY;
+    swipeLastX = t.clientX;
+    swipeLastTime = performance.now();
+    swipeVelX = 0;
+    swipeActive = false;
+    swipeLocked = false;
+    swipeInitialOpen = store.leftVisible();
+    swipeProgress = swipeInitialOpen ? 1 : 0;
+  };
+
+  const handleShellTouchMove = (e: TouchEvent) => {
+    if (!store.isMobile() || hasAnyModalOpen() || swipeLocked || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - swipeStartX;
+    const dy = t.clientY - swipeStartY;
+
+    if (!swipeActive) {
+      // Wait for clear directional intent
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if (Math.abs(dy) >= Math.abs(dx) * 0.85) {
+        swipeLocked = true;
+        return;
+      }
+      // Closed -> only swipe RIGHT opens; Open -> only swipe LEFT closes
+      if (!swipeInitialOpen && dx <= 0) {
+        swipeLocked = true;
+        return;
+      }
+      if (swipeInitialOpen && dx >= 0) {
+        swipeLocked = true;
+        return;
+      }
+      // Don't hijack horizontal scrolling inside code blocks / tables when closed
+      if (!swipeInitialOpen) {
+        let el = e.target as HTMLElement | null;
+        while (el && el !== document.body) {
+          if (el.scrollWidth > el.clientWidth + 4) {
+            const ov = getComputedStyle(el).overflowX;
+            if ((ov === "auto" || ov === "scroll") && el.scrollLeft > 0) {
+              swipeLocked = true;
+              return;
+            }
+          }
+          el = el.parentElement;
+        }
+      }
+      swipeActive = true;
+      // Dismiss iOS keyboard smoothly when pulling out the sidebar
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && activeEl !== document.body) activeEl.blur();
+      if (drawerWrapRef) drawerWrapRef.classList.add("is-swiping");
+      if (drawerBackdropRef) drawerBackdropRef.classList.add("is-swiping");
+    }
+
+    if (e.cancelable) e.preventDefault();
+
+    const now = performance.now();
+    const dt = Math.max(1, now - swipeLastTime);
+    swipeVelX = (t.clientX - swipeLastX) / dt;
+    swipeLastX = t.clientX;
+    swipeLastTime = now;
+
+    const w = getDrawerWidth();
+    swipeProgress = swipeInitialOpen
+      ? Math.max(0, Math.min(1, 1 + dx / w))
+      : Math.max(0, Math.min(1, dx / w));
+    applyDrawerProgress(swipeProgress, false);
+  };
+
+  const finishSwipe = () => {
+    if (!swipeActive) {
+      swipeLocked = false;
+      return;
+    }
+    swipeActive = false;
+    swipeLocked = false;
+    if (drawerWrapRef) drawerWrapRef.classList.remove("is-swiping");
+    if (drawerBackdropRef) drawerBackdropRef.classList.remove("is-swiping");
+
+    let shouldOpen = swipeInitialOpen;
+    if (swipeVelX > 0.32) shouldOpen = true;
+    else if (swipeVelX < -0.32) shouldOpen = false;
+    else shouldOpen = swipeProgress >= 0.36;
+
+    store.setLeftVisible(shouldOpen);
+    applyDrawerProgress(shouldOpen ? 1 : 0, true);
+  };
+
   return (
-    <div class="nib-shell">
+    <div
+      class="nib-shell"
+      onTouchStart={handleShellTouchStart}
+      onTouchMove={handleShellTouchMove}
+      onTouchEnd={finishSwipe}
+      onTouchCancel={finishSwipe}
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+        e.preventDefault();
+      }}
+    >
       {/* Obsidian iOS Liquid Glass Floating Top Pills */}
       <header class="nib-ios-navbar">
         <button
@@ -245,16 +524,50 @@ export function App() {
 
         <div class="nib-ios-glass-capsule">
           <button
+            class="nib-ios-nav-btn nib-ios-kbd-done-btn"
+            aria-label="Done"
+            onClick={() => {
+              const el = document.activeElement as HTMLElement | null;
+              el?.blur();
+            }}
+          >
+            <Check size={18} />
+          </button>
+          <Show when={store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized}>
+            <button
+              class="nib-ios-nav-btn"
+              aria-label="Sync"
+              onClick={() => void store.syncNow(false)}
+            >
+              <RefreshCw
+                size={17}
+                class={store.syncStatus() === "syncing" ? "nib-spin" : ""}
+              />
+            </button>
+          </Show>
+          <button
             class="nib-ios-nav-btn"
-            aria-label="Render Mode"
+            aria-label={`Render Mode: ${store.config().editor.render_mode}`}
             onClick={() => void store.cycleRenderMode()}
           >
-            <BookOpen size={18} />
+            <Show
+              when={store.config().editor.render_mode === "rich"}
+              fallback={
+                <Show
+                  when={store.config().editor.render_mode === "minimal"}
+                  fallback={<Code2 size={18} />}
+                >
+                  <Eye size={18} />
+                </Show>
+              }
+            >
+              <BookOpen size={18} />
+            </Show>
           </button>
           <button
             class="nib-ios-nav-btn"
-            aria-label="Settings"
-            onClick={() => store.openSettings()}
+            aria-label="More Actions"
+            onClick={openMobileMoreMenu}
           >
             <MoreHorizontal size={19} />
           </button>
@@ -262,56 +575,87 @@ export function App() {
       </header>
 
       <div class="nib-dock-layout">
-        {/* Left Side Panel (Drawer on Mobile) */}
-        <Show when={store.isPanelVisible("left")}>
+        {/* Left Side Panel (always mounted on both desktop & mobile for smooth slide animations) */}
+        <Show
+          when={store.isMobile()}
+          fallback={<DockPanel store={store} panel="left" />}
+        >
           <div
-            class="nib-mobile-drawer-backdrop"
+            ref={drawerBackdropRef}
+            class={`nib-mobile-drawer-backdrop ${store.leftVisible() ? "is-open" : ""}`}
             onClick={() => store.setLeftVisible(false)}
           />
-          <DockPanel store={store} panel="left" />
+          <div
+            ref={drawerWrapRef}
+            class={`nib-mobile-drawer-wrap ${store.leftVisible() ? "is-open" : ""}`}
+          >
+            <DockPanel store={store} panel="left" />
+          </div>
         </Show>
 
         {/* Main Panel + Bottom Panel Column */}
-        <div class="nib-center-col">
+        <div class="nib-center-col" ref={centerColRef}>
           <div class="nib-center-main">
             <DockPanel store={store} panel="center" />
           </div>
 
-          <Show when={store.isPanelVisible("bottom")}>
+          <Show when={!store.isMobile()}>
             <DockPanel store={store} panel="bottom" />
-          </Show>
-
-          <Show when={store.config().ui.show_statusbar}>
-            <StatusBar store={store} />
           </Show>
         </div>
 
         {/* Right Side Panel */}
-        <Show when={store.isPanelVisible("right")}>
+        <Show when={!store.isMobile()}>
           <DockPanel store={store} panel="right" />
         </Show>
 
-        {/* Drag-to-dock edges when dragging any Container tab */}
+        {/* Sleek frosted drag-to-dock zones when dragging any Container tab */}
         <Show when={store.dragState()}>
-          <Show when={!store.isPanelVisible("left")}>{makeDropEdge("left", "Left")}</Show>
-          <Show when={!store.isPanelVisible("right")}>{makeDropEdge("right", "Right")}</Show>
-          <Show when={!store.isPanelVisible("bottom")}>{makeDropEdge("bottom", "Bottom")}</Show>
+          <Show when={!store.isPanelVisible("left")}>{makeDropEdge("left")}</Show>
+          <Show when={!store.isPanelVisible("right")}>{makeDropEdge("right")}</Show>
+          <Show when={!store.isPanelVisible("bottom")}>{makeDropEdge("bottom")}</Show>
         </Show>
       </div>
 
-      {/* Floating drag ghost pill */}
+      {/* Full-width flexible StatusBar at bottom of shell (desktop only) */}
+      <Show when={!store.isMobile()}>
+        <StatusBar store={store} />
+      </Show>
+
+      {/* Sleek frosted floating drag chip */}
       <Show when={store.dragState()}>
-        {(drag) => (
-          <div
-            class="nib-drag-ghost"
-            style={{
-              left: `${drag().x + 12}px`,
-              top: `${drag().y + 12}px`,
-            }}
-          >
-            {drag().title}
-          </div>
-        )}
+        {(drag) => {
+          const clampX = () =>
+            drag().outsideWindow
+              ? Math.max(10, Math.min(window.innerWidth - 170, drag().x))
+              : drag().x + 14;
+          const clampY = () =>
+            drag().outsideWindow
+              ? Math.max(10, Math.min(window.innerHeight - 44, drag().y))
+              : drag().y + 14;
+          return (
+            <div
+              class={`nib-drag-ghost ${drag().outsideWindow ? "is-detach" : ""}`}
+              style={{
+                left: `${clampX()}px`,
+                top: `${clampY()}px`,
+              }}
+            >
+              <Show
+                when={drag().outsideWindow}
+                fallback={
+                  <>
+                    {renderDragKindIcon(drag().kind)}
+                    <span>{drag().title}</span>
+                  </>
+                }
+              >
+                <ExternalLink size={13} />
+                <span>{drag().title} · New Window</span>
+              </Show>
+            </div>
+          );
+        }}
       </Show>
 
       {/* Obsidian iOS Liquid Glass Floating Bottom Pill Bar */}
@@ -360,16 +704,31 @@ export function App() {
         </button>
       </nav>
 
-      {/* iOS SwiftUI-style Tab Overview Sheet */}
+      {/* iOS SwiftUI-style Tab Overview Sheet (draggable handle: pull up to expand, pull down to dismiss) */}
       <Show when={store.mobileTabsOpen()}>
         <div
+          ref={tabsBackdropRef}
           class="nib-modal-backdrop nib-ios-sheet-backdrop"
           onClick={(e) => {
-            if (e.target === e.currentTarget) store.setMobileTabsOpen(false);
+            if (e.target === e.currentTarget) {
+              setTabsSheetExpanded(false);
+              store.setMobileTabsOpen(false);
+            }
           }}
         >
-          <div class="nib-ios-sheet" role="dialog" aria-label="Tabs">
-            <div class="nib-ios-sheet-handle" />
+          <div
+            ref={tabsSheetRef}
+            class={`nib-ios-sheet ${tabsSheetExpanded() ? "is-expanded" : ""}`}
+            role="dialog"
+            aria-label="Tabs"
+            onTouchStart={tabsSheetDrag.onTouchStart}
+            onTouchMove={tabsSheetDrag.onTouchMove}
+            onTouchEnd={tabsSheetDrag.onTouchEnd}
+            onTouchCancel={tabsSheetDrag.onTouchCancel}
+          >
+            <div class="nib-ios-sheet-handle-zone">
+              <div class="nib-ios-sheet-handle" />
+            </div>
             <div class="nib-ios-sheet-header">
               <span>Tabs</span>
               <div style={{ display: "flex", gap: "6px" }}>
@@ -377,33 +736,52 @@ export function App() {
                   class="nib-icon-btn"
                   onClick={() => {
                     store.openEmptyTab();
+                    setTabsSheetExpanded(false);
                     store.setMobileTabsOpen(false);
                   }}
                 >
                   <Plus size={18} />
                 </button>
-                <button class="nib-icon-btn" onClick={() => store.openSettings()}>
+                <button
+                  class="nib-icon-btn"
+                  aria-label="Settings"
+                  onClick={() => {
+                    setTabsSheetExpanded(false);
+                    store.setMobileTabsOpen(false);
+                    store.openSettings();
+                  }}
+                >
                   <Settings size={17} />
                 </button>
-                <button class="nib-icon-btn" onClick={() => store.setMobileTabsOpen(false)}>
+                <button
+                  class="nib-icon-btn"
+                  aria-label="Close"
+                  onClick={() => {
+                    setTabsSheetExpanded(false);
+                    store.setMobileTabsOpen(false);
+                  }}
+                >
                   <X size={18} />
                 </button>
               </div>
             </div>
-            <div class="nib-ios-sheet-grid">
+            <div class="nib-ios-sheet-grid" ref={tabsGridRef}>
               <For each={store.editorContainers()}>
                 {(tab) => (
                   <div
+                    role="button"
+                    tabIndex={0}
                     class={`nib-ios-tab-card ${tab.id === store.activeEditorId() ? "is-active" : ""}`}
                     onClick={() => {
-                      void store.selectContainer(tab.id, true);
+                      void store.selectContainer(tab.id, false);
                       store.setMobileTabsOpen(false);
                     }}
                   >
                     <div class="nib-ios-tab-card-top">
                       <span class="nib-ios-tab-card-title">{tab.title}</span>
                       <button
-                        class="nib-icon-btn"
+                        class="nib-ios-card-close"
+                        aria-label="Close tab"
                         onClick={(e) => {
                           e.stopPropagation();
                           void store.closeTab(tab.id);
@@ -413,7 +791,7 @@ export function App() {
                       </button>
                     </div>
                     <div class="nib-ios-tab-card-preview">
-                      {(tab.content ?? "").slice(0, 120)}
+                      {formatTabPreview(tab.content)}
                     </div>
                   </div>
                 )}
@@ -431,8 +809,13 @@ export function App() {
 
       <SearchModal store={store} />
       <CommandPalette store={store} />
+      <AddContainerModal store={store} />
+      <ChangeDirModal store={store} />
       <SessionModal store={store} />
       <SettingsModal store={store} />
+      <ShortcutsModal store={store} />
+      <VaultSetupModal store={store} />
+      <ContextMenu store={store} />
     </div>
   );
 }

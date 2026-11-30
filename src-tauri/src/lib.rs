@@ -21,6 +21,7 @@ fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
         Some(WindowLaunchTarget {
             root_dir: Some(resolved.to_string_lossy().to_string()),
             file_path: None,
+            ..Default::default()
         })
     } else if resolved.is_file() {
         let root_dir = resolved
@@ -29,6 +30,7 @@ fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
         Some(WindowLaunchTarget {
             root_dir,
             file_path: Some(resolved.to_string_lossy().to_string()),
+            ..Default::default()
         })
     } else {
         None
@@ -215,6 +217,7 @@ pub fn run() {
             commands::fs::move_paths,
             commands::fs::copy_paths,
             commands::fs::open_in_default_app,
+            commands::fs::reveal_in_file_manager,
             commands::fs::delete_note,
             commands::fs::search_notes,
             commands::fs::list_tags,
@@ -235,6 +238,11 @@ pub fn run() {
             commands::storage::read_image_data_url,
             commands::storage::list_trashed_images,
             commands::storage::purge_expired_trash,
+            commands::sync::get_vault_info,
+            commands::sync::setup_vault,
+            commands::sync::update_vault_sync_settings,
+            commands::sync::clear_github_token,
+            commands::sync::sync_vault_now,
             commands::window::open_new_window,
             commands::window::get_window_launch_target,
         ])

@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import katex from "katex";
 import { readImageDataUrl, resolveImageSrc, type RenderMode } from "../state/ipc";
 
 function getActiveLines(state: EditorState): Set<number> {
@@ -22,247 +23,29 @@ function getActiveLines(state: EditorState): Set<number> {
   return active;
 }
 
-const LATEX_SYMBOLS: Record<string, string> = {
-  alpha: "α",
-  beta: "β",
-  gamma: "γ",
-  delta: "δ",
-  epsilon: "ε",
-  varepsilon: "ε",
-  zeta: "ζ",
-  eta: "η",
-  theta: "θ",
-  vartheta: "ϑ",
-  iota: "ι",
-  kappa: "κ",
-  lambda: "λ",
-  mu: "μ",
-  nu: "ν",
-  xi: "ξ",
-  pi: "π",
-  rho: "ρ",
-  sigma: "σ",
-  tau: "τ",
-  upsilon: "υ",
-  phi: "φ",
-  varphi: "φ",
-  chi: "χ",
-  psi: "ψ",
-  omega: "ω",
-  Gamma: "Γ",
-  Delta: "Δ",
-  Theta: "Θ",
-  Lambda: "Λ",
-  Xi: "Ξ",
-  Pi: "Π",
-  Sigma: "Σ",
-  Phi: "Φ",
-  Psi: "Ψ",
-  Omega: "Ω",
-  pm: "±",
-  mp: "∓",
-  times: "×",
-  div: "÷",
-  cdot: "·",
-  ast: "∗",
-  star: "⋆",
-  le: "≤",
-  leq: "≤",
-  ge: "≥",
-  geq: "≥",
-  ne: "≠",
-  neq: "≠",
-  approx: "≈",
-  equiv: "≡",
-  sim: "∼",
-  propto: "∝",
-  to: "→",
-  rightarrow: "→",
-  leftarrow: "←",
-  leftrightarrow: "↔",
-  Rightarrow: "⇒",
-  Leftarrow: "⇐",
-  Leftrightarrow: "⇔",
-  iff: "⇔",
-  mapsto: "↦",
-  in: "∈",
-  notin: "∉",
-  ni: "∋",
-  subset: "⊂",
-  subseteq: "⊆",
-  supset: "⊃",
-  supseteq: "⊇",
-  cup: "∪",
-  cap: "∩",
-  emptyset: "∅",
-  varnothing: "∅",
-  forall: "∀",
-  exists: "∃",
-  neg: "¬",
-  land: "∧",
-  lor: "∨",
-  nabla: "∇",
-  partial: "∂",
-  infty: "∞",
-  sum: "∑",
-  prod: "∏",
-  int: "∫",
-  iint: "∬",
-  oint: "∮",
-  ldots: "…",
-  cdots: "⋯",
-  dots: "…",
-  degree: "°",
-  circ: "∘",
-  angle: "∠",
-  perp: "⊥",
-  parallel: "∥",
-  prime: "′",
+const KATEX_MACROS: Record<string, string> = {
+  "\\R": "\\mathbb{R}",
+  "\\N": "\\mathbb{N}",
+  "\\Z": "\\mathbb{Z}",
+  "\\Q": "\\mathbb{Q}",
+  "\\C": "\\mathbb{C}",
 };
 
-function readBracedGroup(src: string, start: number): { content: string; next: number } {
-  let i = start;
-  while (i < src.length && src[i] === " ") i++;
-  if (i >= src.length) return { content: "", next: i };
-  if (src[i] !== "{") {
-    if (src[i] === "\\") {
-      const m = src.slice(i).match(/^\\[A-Za-z]+/);
-      if (m) return { content: m[0], next: i + m[0].length };
-    }
-    return { content: src[i], next: i + 1 };
+function renderKatexInto(target: HTMLElement, tex: string, displayMode: boolean): void {
+  const cleaned = tex.trim();
+  if (!cleaned) return;
+  try {
+    katex.render(cleaned, target, {
+      displayMode,
+      throwOnError: false,
+      strict: "ignore",
+      trust: false,
+      output: "htmlAndMathml",
+      macros: KATEX_MACROS,
+    });
+  } catch {
+    target.textContent = cleaned;
   }
-  let depth = 0;
-  let j = i;
-  while (j < src.length) {
-    if (src[j] === "{") depth++;
-    else if (src[j] === "}") {
-      depth--;
-      if (depth === 0) {
-        return { content: src.slice(i + 1, j), next: j + 1 };
-      }
-    }
-    j++;
-  }
-  return { content: src.slice(i + 1), next: src.length };
-}
-
-function appendLatexNodes(parent: HTMLElement, tex: string): void {
-  let i = 0;
-  let textBuf = "";
-  const flush = () => {
-    if (textBuf) {
-      parent.appendChild(document.createTextNode(textBuf));
-      textBuf = "";
-    }
-  };
-
-  while (i < tex.length) {
-    const ch = tex[i];
-    if (ch === "\\") {
-      const cmdMatch = tex.slice(i + 1).match(/^([A-Za-z]+|[^A-Za-z\s])/);
-      if (!cmdMatch) {
-        textBuf += ch;
-        i++;
-        continue;
-      }
-      const cmd = cmdMatch[1];
-      i += 1 + cmd.length;
-
-      if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
-        flush();
-        const num = readBracedGroup(tex, i);
-        const den = readBracedGroup(tex, num.next);
-        i = den.next;
-        const frac = document.createElement("span");
-        frac.className = "cm-rm-math-frac";
-        const numEl = document.createElement("span");
-        numEl.className = "cm-rm-math-num";
-        appendLatexNodes(numEl, num.content);
-        const denEl = document.createElement("span");
-        denEl.className = "cm-rm-math-den";
-        appendLatexNodes(denEl, den.content);
-        frac.append(numEl, denEl);
-        parent.appendChild(frac);
-        continue;
-      }
-
-      if (cmd === "sqrt") {
-        flush();
-        const arg = readBracedGroup(tex, i);
-        i = arg.next;
-        const wrap = document.createElement("span");
-        wrap.className = "cm-rm-math-sqrt";
-        const rad = document.createElement("span");
-        rad.textContent = "√";
-        const body = document.createElement("span");
-        body.className = "cm-rm-math-sqrt-body";
-        appendLatexNodes(body, arg.content);
-        wrap.append(rad, body);
-        parent.appendChild(wrap);
-        continue;
-      }
-
-      if (cmd === "text" || cmd === "mathrm" || cmd === "operatorname") {
-        flush();
-        const arg = readBracedGroup(tex, i);
-        i = arg.next;
-        const span = document.createElement("span");
-        span.className = "cm-rm-math-rm";
-        span.textContent = arg.content;
-        parent.appendChild(span);
-        continue;
-      }
-
-      if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "mathbb") {
-        flush();
-        const arg = readBracedGroup(tex, i);
-        i = arg.next;
-        const span = document.createElement("span");
-        span.className = "cm-rm-math-bf";
-        appendLatexNodes(span, arg.content);
-        parent.appendChild(span);
-        continue;
-      }
-
-      if (cmd === "left" || cmd === "right") {
-        continue;
-      }
-      if (cmd === "," || cmd === ";" || cmd === ":" || cmd === "quad" || cmd === "qquad") {
-        textBuf += " ";
-        continue;
-      }
-      if (cmd === "{" || cmd === "}" || cmd === "%" || cmd === "_") {
-        textBuf += cmd;
-        continue;
-      }
-      if (cmd in LATEX_SYMBOLS) {
-        textBuf += LATEX_SYMBOLS[cmd];
-        continue;
-      }
-      textBuf += cmd;
-      continue;
-    }
-
-    if (ch === "^" || ch === "_") {
-      flush();
-      const grp = readBracedGroup(tex, i + 1);
-      i = grp.next;
-      const el = document.createElement(ch === "^" ? "sup" : "sub");
-      el.className = ch === "^" ? "cm-rm-math-sup" : "cm-rm-math-sub";
-      appendLatexNodes(el, grp.content);
-      parent.appendChild(el);
-      continue;
-    }
-
-    if (ch === "{" || ch === "}") {
-      i++;
-      continue;
-    }
-
-    textBuf += ch;
-    i++;
-  }
-  flush();
 }
 
 const CIRCLED_LEVELS = ["", "①", "②", "③", "④", "⑤", "⑥"];
@@ -353,37 +136,53 @@ class InlineMathWidget extends WidgetType {
   constructor(
     readonly tex: string,
     readonly displayMode = false,
+    readonly editPos = 0,
   ) {
     super();
   }
   eq(other: InlineMathWidget): boolean {
-    return this.tex === other.tex && this.displayMode === other.displayMode;
+    return (
+      this.tex === other.tex &&
+      this.displayMode === other.displayMode &&
+      this.editPos === other.editPos
+    );
   }
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const el = document.createElement("span");
     el.className = this.displayMode ? "cm-rm-math-inline is-display" : "cm-rm-math-inline";
-    appendLatexNodes(el, this.tex.trim());
+    renderKatexInto(el, this.tex, this.displayMode);
+    el.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (!view.state.selection.main.empty) return;
+      const pos = Math.min(this.editPos, view.state.doc.length);
+      view.dispatch({ selection: { anchor: pos } });
+      view.focus();
+    });
     return el;
   }
 }
 
 class BlockMathWidget extends WidgetType {
-  constructor(readonly tex: string) {
+  constructor(
+    readonly tex: string,
+    readonly editPos = 0,
+  ) {
     super();
   }
   eq(other: BlockMathWidget): boolean {
-    return this.tex === other.tex;
+    return this.tex === other.tex && this.editPos === other.editPos;
   }
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const wrap = document.createElement("div");
     wrap.className = "cm-rm-math-block";
-    const lines = this.tex.trim().split(/\r?\n/);
-    for (const line of lines) {
-      const row = document.createElement("div");
-      row.className = "cm-rm-math-block-row";
-      appendLatexNodes(row, line.trim());
-      wrap.appendChild(row);
-    }
+    renderKatexInto(wrap, this.tex, true);
+    wrap.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (!view.state.selection.main.empty) return;
+      const pos = Math.min(this.editPos, view.state.doc.length);
+      view.dispatch({ selection: { anchor: pos } });
+      view.focus();
+    });
     return wrap;
   }
 }
@@ -463,9 +262,68 @@ class ImagePreviewWidget extends WidgetType {
 
 const IMAGE_REGEX = /!\[([^\]]*)\]\(([^)"\n]+?)(?:\s+"[^"]*")?\)/g;
 const INLINE_TAG_REGEX = /(^|\s)(#[A-Za-z0-9_\-/]+)/g;
+const STANDALONE_BLOCK_MATH_REGEX = /^\$\$(.+?)\$\$$/;
 const DISPLAY_INLINE_MATH_REGEX = /\$\$([^$\n]+?)\$\$/g;
-const INLINE_MATH_REGEX = /(?<!\$)\$(?!\$|\s)([^$\n]+?)(?<!\s)\$(?!\$)/g;
+const INLINE_MATH_REGEX = /(?<![A-Za-z0-9\\$])\$(?!\$|\s)([^$\n]+?)(?<!\s|\\)\$(?![A-Za-z0-9$])/g;
 const HR_LINE_REGEX = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
+
+function getBlockMathLines(state: EditorState, maxLine: number, fmEndLine: number): Set<number> {
+  const out = new Set<number>();
+  let inCode = false;
+  let mathStartLine = -1;
+  const limit = Math.min(state.doc.lines, maxLine);
+
+  for (let ln = Math.max(1, fmEndLine + 1); ln <= limit; ln++) {
+    const trimmed = state.doc.line(ln).text.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      if (mathStartLine === -1) inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+
+    if (mathStartLine === -1) {
+      if (STANDALONE_BLOCK_MATH_REGEX.test(trimmed)) {
+        out.add(ln);
+      } else if (trimmed === "$$" || (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$"))) {
+        mathStartLine = ln;
+        out.add(ln);
+      }
+    } else {
+      out.add(ln);
+      if (trimmed === "$$" || trimmed.endsWith("$$")) {
+        mathStartLine = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function getFencedCodeLines(state: EditorState, maxLine: number, fmEndLine: number): Set<number> {
+  const out = new Set<number>();
+  let fenceChar: string | null = null;
+  let fenceLen = 0;
+  const limit = Math.min(state.doc.lines, maxLine);
+  for (let ln = Math.max(1, fmEndLine + 1); ln <= limit; ln++) {
+    const trimmed = state.doc.line(ln).text.trimStart();
+    if (!fenceChar) {
+      const m = trimmed.match(/^(`{3,}|~{3,})/);
+      if (m) {
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        out.add(ln);
+      }
+    } else {
+      out.add(ln);
+      const closeRe = fenceChar === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+      const cm = trimmed.match(closeRe);
+      if (cm && cm[1].length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  return out;
+}
 
 function createImagePreviewField(
   getActiveFilePath: () => string | null,
@@ -475,8 +333,11 @@ function createImagePreviewField(
     const builder = new RangeSetBuilder<Decoration>();
     const activeFile = getActiveFilePath();
     const rootDir = getRootDir();
+    const fmEnd = getFrontmatterEndLine(state);
+    const fencedLines = getFencedCodeLines(state, state.doc.lines, fmEnd);
 
-    for (let lineNo = 1; lineNo <= state.doc.lines; lineNo++) {
+    for (let lineNo = Math.max(1, fmEnd + 1); lineNo <= state.doc.lines; lineNo++) {
+      if (fencedLines.has(lineNo)) continue;
       const line = state.doc.line(lineNo);
       IMAGE_REGEX.lastIndex = 0;
       let match: RegExpExecArray | null;
@@ -542,8 +403,8 @@ function createHideFrontmatterField(): StateField<DecorationSet> {
 }
 
 /**
- * Multi-line block math `$$\n...\n$$` rendered via a StateField (required for multi-line block replacements).
- * Reveals raw LaTeX immediately when cursor enters any line inside the block.
+ * Block display math (`$$\n...\n$$` and standalone single-line `$$...$$`) rendered via a StateField
+ * (required for block replacements). Reveals raw LaTeX immediately when cursor enters any line inside.
  */
 function createBlockMathField(): StateField<DecorationSet> {
   const build = (state: EditorState): DecorationSet => {
@@ -565,11 +426,35 @@ function createBlockMathField(): StateField<DecorationSet> {
       }
       if (inCode) continue;
 
-      if (trimmed === "$$") {
-        if (mathStartLine === -1) {
+      if (mathStartLine === -1) {
+        const singleMatch = trimmed.match(STANDALONE_BLOCK_MATH_REGEX);
+        if (singleMatch && singleMatch[1].trim().length > 0) {
+          if (!activeLines.has(ln)) {
+            builder.add(
+              line.from,
+              line.to,
+              Decoration.replace({
+                widget: new BlockMathWidget(singleMatch[1].trim(), line.from + 2),
+                block: true,
+              }),
+            );
+          }
+          continue;
+        }
+
+        if (trimmed === "$$" || (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$"))) {
           mathStartLine = ln;
           mathLines = [];
-        } else {
+          const firstBody = trimmed.slice(2).trim();
+          if (firstBody) mathLines.push(firstBody);
+        }
+      } else {
+        const isClosing = trimmed === "$$" || trimmed.endsWith("$$");
+        if (isClosing) {
+          if (trimmed !== "$$") {
+            const lastBody = trimmed.slice(0, -2).trim();
+            if (lastBody) mathLines.push(lastBody);
+          }
           let isActive = false;
           for (let k = mathStartLine; k <= ln; k++) {
             if (activeLines.has(k)) {
@@ -577,23 +462,25 @@ function createBlockMathField(): StateField<DecorationSet> {
               break;
             }
           }
-          if (!isActive && mathLines.length > 0) {
-            const from = state.doc.line(mathStartLine).from;
-            const to = line.to;
+          const tex = mathLines.join("\n").trim();
+          if (!isActive && tex.length > 0) {
+            const startLineObj = state.doc.line(mathStartLine);
+            const editPos =
+              mathStartLine + 1 <= ln ? state.doc.line(mathStartLine + 1).from : startLineObj.from + 2;
             builder.add(
-              from,
-              to,
+              startLineObj.from,
+              line.to,
               Decoration.replace({
-                widget: new BlockMathWidget(mathLines.join("\n")),
+                widget: new BlockMathWidget(tex, editPos),
                 block: true,
               }),
             );
           }
           mathStartLine = -1;
           mathLines = [];
+        } else {
+          mathLines.push(line.text);
         }
-      } else if (mathStartLine !== -1) {
-        mathLines.push(line.text);
       }
     }
 
@@ -615,9 +502,17 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
   const { state } = view;
   const activeLines = getActiveLines(state);
   const fmEndLine = getFrontmatterEndLine(state);
-  const items: Array<{ from: number; to: number; deco: Decoration }> = [];
+  const items: Array<{ from: number; to: number; deco: Decoration; isMath?: boolean }> = [];
+  const allInlineMathSpans: Array<[number, number]> = [];
   const styledLines = new Set<string>();
-  const codeBlockLines = new Set<number>();
+  const maxVisibleLine = view.visibleRanges.reduce(
+    (max, r) => Math.max(max, state.doc.lineAt(r.to).number),
+    1,
+  );
+  // Deterministically compute all fenced code & block math lines from line 1 so partial viewports never leak math/links
+  const codeBlockLines = getFencedCodeLines(state, maxVisibleLine, fmEndLine);
+  const blockMathLines = getBlockMathLines(state, maxVisibleLine, fmEndLine);
+  const inlineCodeSpans: Array<[number, number]> = [];
   const minimal = mode === "minimal";
 
   const addLineClass = (lineFrom: number, cls: string) => {
@@ -656,8 +551,23 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
         const startLine = state.doc.lineAt(node.from);
         const endLine = state.doc.lineAt(node.to);
 
-        // Never apply Markdown decorations inside YAML frontmatter
+        // Never apply Markdown decorations inside YAML frontmatter or display math blocks
         if (fmEndLine > 0 && startLine.number <= fmEndLine) {
+          return false;
+        }
+        if (blockMathLines.has(startLine.number)) {
+          return false;
+        }
+
+        // Indented 4-space CodeBlock: never apply inline math/tags/links inside
+        if (node.name === "CodeBlock") {
+          for (let ln = startLine.number; ln <= endLine.number; ln++) {
+            codeBlockLines.add(ln);
+            if (!minimal) {
+              const line = state.doc.line(ln);
+              addLineClass(line.from, "cm-rm-codeblock-line");
+            }
+          }
           return false;
         }
 
@@ -807,6 +717,7 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
 
         // Inline code `code`
         if (node.name === "InlineCode") {
+          inlineCodeSpans.push([node.from, node.to]);
           const raw = state.doc.sliceString(node.from, node.to);
           const ticks = raw.match(/^`+/)?.[0].length ?? 1;
           if (node.to - node.from > ticks * 2) {
@@ -871,8 +782,8 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
       if (activeLines.has(ln) || codeBlockLines.has(ln)) continue;
       const line = state.doc.line(ln);
 
-      // Skip fenced math delimiters `$$` (handled by BlockMathField)
-      if (line.text.trim() === "$$") continue;
+      // Skip block math lines (handled by BlockMathField)
+      if (blockMathLines.has(ln)) continue;
 
       // Render standalone horizontal rule lines (`---`, `***`, `___`) even when text is directly above/below
       if (HR_LINE_REGEX.test(line.text)) {
@@ -885,16 +796,22 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
       }
 
       const mathSpans: Array<[number, number]> = [];
+      const overlapsInlineCode = (a: number, b: number) =>
+        inlineCodeSpans.some(([cFrom, cTo]) => a < cTo && b > cFrom);
+
       DISPLAY_INLINE_MATH_REGEX.lastIndex = 0;
       let dm: RegExpExecArray | null;
       while ((dm = DISPLAY_INLINE_MATH_REGEX.exec(line.text)) !== null) {
         const mFrom = line.from + dm.index;
         const mTo = mFrom + dm[0].length;
+        if (overlapsInlineCode(mFrom, mTo)) continue;
         mathSpans.push([mFrom, mTo]);
+        allInlineMathSpans.push([mFrom, mTo]);
         items.push({
           from: mFrom,
           to: mTo,
-          deco: Decoration.replace({ widget: new InlineMathWidget(dm[1] ?? "", true) }),
+          deco: Decoration.replace({ widget: new InlineMathWidget(dm[1] ?? "", true, mFrom + 2) }),
+          isMath: true,
         });
       }
 
@@ -903,12 +820,15 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
       while ((im = INLINE_MATH_REGEX.exec(line.text)) !== null) {
         const mFrom = line.from + im.index;
         const mTo = mFrom + im[0].length;
+        if (overlapsInlineCode(mFrom, mTo)) continue;
         if (mathSpans.some(([a, b]) => mFrom < b && mTo > a)) continue;
         mathSpans.push([mFrom, mTo]);
+        allInlineMathSpans.push([mFrom, mTo]);
         items.push({
           from: mFrom,
           to: mTo,
-          deco: Decoration.replace({ widget: new InlineMathWidget(im[1] ?? "", false) }),
+          deco: Decoration.replace({ widget: new InlineMathWidget(im[1] ?? "", false, mFrom + 1) }),
+          isMath: true,
         });
       }
 
@@ -922,6 +842,7 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
           if ((raw.length === 3 || raw.length === 6) && /^[0-9a-fA-F]+$/.test(raw)) continue;
           const tagFrom = line.from + m.index + prefixLen;
           const tagTo = tagFrom + tagText.length;
+          if (overlapsInlineCode(tagFrom, tagTo)) continue;
           if (mathSpans.some(([a, b]) => tagFrom < b && tagTo > a)) continue;
           items.push({
             from: tagFrom,
@@ -933,9 +854,20 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
     }
   }
 
-  items.sort((a, b) => a.from - b.from || a.to - b.to);
+  // Drop any inline Markdown decorations (e.g. `_` Emphasis or `*` Strong) that overlap KaTeX math spans
+  const filteredItems =
+    allInlineMathSpans.length === 0
+      ? items
+      : items.filter(
+          (item) =>
+            item.isMath ||
+            item.from === item.to ||
+            !allInlineMathSpans.some(([mFrom, mTo]) => item.from < mTo && item.to > mFrom),
+        );
+
+  filteredItems.sort((a, b) => a.from - b.from || a.to - b.to);
   const builder = new RangeSetBuilder<Decoration>();
-  for (const item of items) {
+  for (const item of filteredItems) {
     builder.add(item.from, item.to, item.deco);
   }
   return builder.finish();

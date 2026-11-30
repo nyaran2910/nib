@@ -203,9 +203,16 @@ impl SearchIndex {
         tags
     }
 
-    pub fn list_tags(&self, query: Option<&str>) -> Vec<TagCount> {
+    pub fn list_tags(&self, query: Option<&str>, root_dir: Option<&Path>) -> Vec<TagCount> {
+        let canonical_root = root_dir.map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()));
         let mut counts: HashMap<String, usize> = HashMap::new();
-        for doc in self.docs.values() {
+        for (path, doc) in &self.docs {
+            if let Some(ref root) = canonical_root {
+                let p = path.canonicalize().unwrap_or_else(|_| path.clone());
+                if !p.starts_with(root) {
+                    continue;
+                }
+            }
             for tag in &doc.tags {
                 *counts.entry(tag.clone()).or_insert(0) += 1;
             }
@@ -231,9 +238,13 @@ impl SearchIndex {
         query: &str,
         mode: SearchMode,
         tag_filter: Option<&str>,
+        root_dir: Option<&Path>,
         limit: usize,
     ) -> Vec<SearchHit> {
+        let canonical_root = root_dir.map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()));
         let q = query.trim();
+        let q_chars = prepare_query_chars(q);
+        let q_lower = q.to_lowercase();
         let active_tag = tag_filter
             .map(|t| t.trim().trim_start_matches('#').to_lowercase())
             .filter(|t| !t.is_empty());
@@ -241,6 +252,12 @@ impl SearchIndex {
         let mut hits = Vec::new();
 
         for (path, doc) in &self.docs {
+            if let Some(ref root) = canonical_root {
+                let p = path.canonicalize().unwrap_or_else(|_| path.clone());
+                if !p.starts_with(root) {
+                    continue;
+                }
+            }
             // Optional tag filter (matches exact or nested prefix like #work -> #work/nib)
             if let Some(ref tf) = active_tag {
                 let has_tag = doc
@@ -252,13 +269,17 @@ impl SearchIndex {
                 }
             }
 
+            if q.is_empty() && hits.len() >= limit {
+                continue;
+            }
+
             match mode {
                 SearchMode::Files => {
-                    let score = if q.is_empty() {
+                    let score = if q_chars.is_empty() {
                         Some(1)
                     } else {
-                        let s_title = fuzzy_score(q, &doc.title).map(|s| s * 3);
-                        let s_rel = fuzzy_score(q, &doc.relative_path).map(|s| s * 2);
+                        let s_title = fuzzy_score_prepared(&q_chars, &doc.title).map(|s| s * 3);
+                        let s_rel = fuzzy_score_prepared(&q_chars, &doc.relative_path).map(|s| s * 2);
                         s_title.max(s_rel)
                     };
                     if let Some(s) = score {
@@ -286,7 +307,9 @@ impl SearchIndex {
                             score: 1,
                             matched_by: vec!["content".into()],
                         });
-                    } else if let Some((best_score, line_no, snippet)) = best_content_match(q, &doc.lines) {
+                    } else if let Some((best_score, line_no, snippet)) =
+                        best_content_match(&q_chars, &q_lower, &doc.lines)
+                    {
                         hits.push(SearchHit {
                             path: path.to_string_lossy().to_string(),
                             relative_path: doc.relative_path.clone(),
@@ -304,12 +327,13 @@ impl SearchIndex {
                         continue;
                     }
                     let tag_q = q.trim_start_matches('#');
-                    let score = if tag_q.is_empty() {
+                    let tag_q_chars = prepare_query_chars(tag_q);
+                    let score = if tag_q_chars.is_empty() {
                         Some(doc.tags.len() as i64)
                     } else {
                         doc.tags
                             .iter()
-                            .filter_map(|t| fuzzy_score(tag_q, t))
+                            .filter_map(|t| fuzzy_score_prepared(&tag_q_chars, t))
                             .max()
                     };
                     if let Some(s) = score {
@@ -364,7 +388,13 @@ impl SearchIndex {
                     let mut matched_by = Vec::new();
                     let mut tag_ok = true;
                     for tt in &tag_tokens {
-                        if let Some(ts) = doc.tags.iter().filter_map(|t| fuzzy_score(tt, t)).max() {
+                        let tt_chars = prepare_query_chars(tt);
+                        if let Some(ts) = doc
+                            .tags
+                            .iter()
+                            .filter_map(|t| fuzzy_score_prepared(&tt_chars, t))
+                            .max()
+                        {
                             total_score += ts * 4;
                         } else {
                             tag_ok = false;
@@ -380,13 +410,17 @@ impl SearchIndex {
 
                     let text_q = text_tokens.join(" ");
                     let mut matched_line: Option<usize> = None;
-                    let mut snippet = first_preview_line(&doc.raw_content);
+                    let mut snippet = String::new();
 
                     if !text_q.is_empty() {
-                        if let Some(fs) = fuzzy_score(&text_q, &doc.title) {
+                        let text_q_chars = prepare_query_chars(&text_q);
+                        let text_q_lower = text_q.to_lowercase();
+                        if let Some(fs) = fuzzy_score_prepared(&text_q_chars, &doc.title) {
                             total_score += fs * 5;
                             matched_by.push("file".into());
-                        } else if let Some(ps) = fuzzy_score(&text_q, &doc.relative_path) {
+                        } else if let Some(ps) =
+                            fuzzy_score_prepared(&text_q_chars, &doc.relative_path)
+                        {
                             total_score += ps * 3;
                             matched_by.push("file".into());
                         }
@@ -394,7 +428,7 @@ impl SearchIndex {
                         if let Some(ts) = doc
                             .tags
                             .iter()
-                            .filter_map(|t| fuzzy_score(&text_q, t))
+                            .filter_map(|t| fuzzy_score_prepared(&text_q_chars, t))
                             .max()
                         {
                             total_score += ts * 4;
@@ -403,7 +437,9 @@ impl SearchIndex {
                             }
                         }
 
-                        if let Some((cs, ln, sn)) = best_content_match(&text_q, &doc.lines) {
+                        if let Some((cs, ln, sn)) =
+                            best_content_match(&text_q_chars, &text_q_lower, &doc.lines)
+                        {
                             total_score += cs * 2;
                             matched_line = Some(ln);
                             snippet = sn;
@@ -412,6 +448,9 @@ impl SearchIndex {
                     }
 
                     if total_score > 0 {
+                        if snippet.is_empty() {
+                            snippet = first_preview_line(&doc.raw_content);
+                        }
                         hits.push(SearchHit {
                             path: path.to_string_lossy().to_string(),
                             relative_path: doc.relative_path.clone(),
@@ -433,22 +472,41 @@ impl SearchIndex {
     }
 }
 
+fn prepare_query_chars(query: &str) -> Vec<char> {
+    query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
 /// fzf-inspired subsequence fuzzy matcher with bonuses for consecutive chars,
 /// word boundaries (`-`, `_`, `/`, ` `, camelCase), and start-of-string matches.
 pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
-    let q_chars: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    let q_chars = prepare_query_chars(query);
+    fuzzy_score_prepared(&q_chars, target)
+}
+
+fn fuzzy_score_prepared(q_chars: &[char], target: &str) -> Option<i64> {
     if q_chars.is_empty() {
         return Some(1);
     }
-    let t_chars: Vec<char> = target.chars().collect();
-    let t_lower: Vec<char> = target.to_lowercase().chars().collect();
 
-    let mut qi = 0;
+    let mut qi = 0usize;
     let mut score: i64 = 0;
     let mut consecutive: i64 = 0;
     let mut prev_match_idx: Option<usize> = None;
+    let mut prev_raw: Option<char> = None;
+    let mut target_len: usize = 0;
 
-    for (ti, &tc) in t_lower.iter().enumerate() {
+    for (ti, tc_raw) in target.chars().enumerate() {
+        target_len = ti + 1;
+        let tc = if tc_raw.is_ascii() {
+            tc_raw.to_ascii_lowercase()
+        } else {
+            tc_raw.to_lowercase().next().unwrap_or(tc_raw)
+        };
+
         if qi < q_chars.len() && tc == q_chars[qi] {
             score += 16;
             if prev_match_idx.map(|p| p + 1 == ti).unwrap_or(false) {
@@ -459,10 +517,9 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
             }
             if ti == 0 {
                 score += 24;
-            } else {
-                let prev = t_chars[ti - 1];
+            } else if let Some(prev) = prev_raw {
                 if matches!(prev, '/' | '\\' | '-' | '_' | ' ' | '.')
-                    || (prev.is_lowercase() && t_chars[ti].is_uppercase())
+                    || (prev.is_lowercase() && tc_raw.is_uppercase())
                 {
                     score += 18;
                 }
@@ -470,20 +527,39 @@ pub fn fuzzy_score(query: &str, target: &str) -> Option<i64> {
             prev_match_idx = Some(ti);
             qi += 1;
         }
+        prev_raw = Some(tc_raw);
     }
 
     if qi == q_chars.len() {
         // Prefer shorter, tighter matches
-        let length_penalty = (t_chars.len() as i64 - q_chars.len() as i64).max(0);
+        let length_penalty = (target_len as i64 - q_chars.len() as i64).max(0);
         Some((score - length_penalty).max(1))
     } else {
         None
     }
 }
 
-fn best_content_match(query: &str, lines: &[String]) -> Option<(i64, usize, String)> {
-    let q_lower = query.to_lowercase();
-    let mut best: Option<(i64, usize, String)> = None;
+fn contains_ignore_ascii_case(haystack: &str, needle_lower_ascii: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    if needle_lower_ascii.is_empty() {
+        return true;
+    }
+    if h.len() < needle_lower_ascii.len() {
+        return false;
+    }
+    h.windows(needle_lower_ascii.len())
+        .any(|w| w.eq_ignore_ascii_case(needle_lower_ascii))
+}
+
+fn best_content_match(
+    q_chars: &[char],
+    q_lower: &str,
+    lines: &[String],
+) -> Option<(i64, usize, String)> {
+    let q_is_ascii = q_lower.is_ascii();
+    let q_ascii_bytes = q_lower.as_bytes();
+    let exact_bonus = 120 + (q_lower.len() as i64 * 12);
+    let mut best: Option<(i64, usize)> = None;
 
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -491,21 +567,28 @@ fn best_content_match(query: &str, lines: &[String]) -> Option<(i64, usize, Stri
             continue;
         }
         // Fast exact substring bonus + fzf subsequence fallback
-        let score = if trimmed.to_lowercase().contains(&q_lower) {
-            Some(120 + (q_lower.len() as i64 * 12))
+        let has_exact = if q_is_ascii && trimmed.is_ascii() {
+            contains_ignore_ascii_case(trimmed, q_ascii_bytes)
         } else {
-            fuzzy_score(query, trimmed)
+            trimmed.to_lowercase().contains(q_lower)
+        };
+        let score = if has_exact {
+            Some(exact_bonus)
+        } else {
+            fuzzy_score_prepared(q_chars, trimmed)
         };
 
         if let Some(s) = score {
-            if best.as_ref().map(|b| s > b.0).unwrap_or(true) {
-                let snippet: String = trimmed.chars().take(120).collect();
-                best = Some((s, idx + 1, snippet));
+            if best.map(|b| s > b.0).unwrap_or(true) {
+                best = Some((s, idx));
             }
         }
     }
 
-    best
+    best.map(|(s, idx)| {
+        let snippet: String = lines[idx].trim().chars().take(120).collect();
+        (s, idx + 1, snippet)
+    })
 }
 
 fn first_preview_line(content: &str) -> String {
@@ -548,7 +631,7 @@ mod tests {
     #[test]
     fn extracts_frontmatter_and_inline_tags_excluding_hex_and_code() {
         let idx = sample_index();
-        let tags = idx.list_tags(None);
+        let tags = idx.list_tags(None, None);
         let names: Vec<&str> = tags.iter().map(|t| t.tag.as_str()).collect();
         assert!(names.contains(&"rust"));
         assert!(names.contains(&"project/nib"));
@@ -563,24 +646,28 @@ mod tests {
         let idx = sample_index();
 
         // 1. Files mode
-        let files = idx.search("nibarch", SearchMode::Files, None, 10);
+        let files = idx.search("nibarch", SearchMode::Files, None, None, 10);
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].title, "nib-architecture");
 
         // 2. Content mode (returns exact matched line)
-        let content = idx.search("Cloudflare R2", SearchMode::Content, None, 10);
+        let content = idx.search("Cloudflare R2", SearchMode::Content, None, None, 10);
         assert_eq!(content.len(), 1);
         assert_eq!(content[0].title, "2026-11-21");
         assert_eq!(content[0].line, Some(2));
 
         // 3. Tags mode (nested prefix filter #project -> #project/nib)
-        let tagged = idx.search("", SearchMode::Tags, Some("project"), 10);
+        let tagged = idx.search("", SearchMode::Tags, Some("project"), None, 10);
         assert_eq!(tagged.len(), 1);
         assert_eq!(tagged[0].title, "nib-architecture");
 
         // 4. Omni mode with inline #tag + text
-        let omni = idx.search("#work webp", SearchMode::Omni, None, 10);
+        let omni = idx.search("#work webp", SearchMode::Omni, None, None, 10);
         assert_eq!(omni.len(), 1);
         assert_eq!(omni[0].title, "2026-11-21");
+
+        // 5. Root dir scoping isolates unrelated vaults
+        let other_vault = idx.search("nibarch", SearchMode::Files, None, Some(Path::new("/other")), 10);
+        assert!(other_vault.is_empty());
     }
 }

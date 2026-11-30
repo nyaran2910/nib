@@ -13,6 +13,7 @@ pub struct AppConfig {
     pub editor: EditorConfig,
     pub appearance: AppearanceConfig,
     pub ui: UiVisibilityConfig,
+    pub statusbar: StatusBarConfig,
     pub explorer: ExplorerConfig,
     pub properties: PropertiesConfig,
     pub session: SessionConfig,
@@ -51,6 +52,70 @@ pub struct AppearanceConfig {
     pub sidebar_width: u16,
     /// Pixel delta per panel resize step (e.g. 5px)
     pub panel_resize_step: u16,
+    /// Enable UI transitions and animations across desktop & mobile
+    pub animations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBarItemConfig {
+    pub id: String,
+    pub visible: bool,
+    /// "left" | "center" | "right"
+    pub align: String,
+}
+
+impl Default for StatusBarItemConfig {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            visible: true,
+            align: "left".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBarConfig {
+    /// "always" | "hover" | "command" | "hidden"
+    pub visibility: String,
+    pub items: Vec<StatusBarItemConfig>,
+}
+
+pub fn default_statusbar_items() -> Vec<StatusBarItemConfig> {
+    let mk = |id: &str, align: &str| StatusBarItemConfig {
+        id: id.to_string(),
+        visible: true,
+        align: align.to_string(),
+    };
+    vec![
+        mk("session", "left"),
+        mk("folder", "left"),
+        mk("sync", "left"),
+        mk("vim_mode", "left"),
+        mk("cursor", "left"),
+        mk("word_count", "right"),
+        mk("search", "right"),
+        mk("command_palette", "right"),
+        mk("new_window", "right"),
+        mk("render_mode", "right"),
+        mk("vim_toggle", "right"),
+        mk("shortcuts", "right"),
+        mk("panel_left", "right"),
+        mk("panel_bottom", "right"),
+        mk("panel_right", "right"),
+        mk("settings", "right"),
+    ]
+}
+
+impl Default for StatusBarConfig {
+    fn default() -> Self {
+        Self {
+            visibility: "always".to_string(),
+            items: default_statusbar_items(),
+        }
+    }
 }
 
 /// Fine-grained visibility toggles for every UI chrome element.
@@ -73,6 +138,14 @@ pub struct UiVisibilityConfig {
 pub struct ExplorerConfig {
     /// "vim" | "emacs" | "standard"
     pub keymap_mode: String,
+    /// Show dotfiles (.config, .env, etc.) and manually hidden files/types (snacks.nvim `H`)
+    pub show_hidden: bool,
+    /// Show .gitignore-matched files & directories (snacks.nvim `I`)
+    pub show_ignored: bool,
+    /// File extensions hidden by default (lowercase without leading dot, e.g. ["png", "pdf"])
+    pub hidden_extensions: Vec<String>,
+    /// Specific file/folder paths (relative to vault root or absolute) hidden from Explorer
+    pub hidden_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,6 +193,7 @@ pub struct StorageConfig {
 pub struct StorageCredentials {
     pub r2_access_key_id: Option<String>,
     pub r2_secret_access_key: Option<String>,
+    pub github_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +201,8 @@ pub struct StorageCredentialsStatus {
     pub has_access_key_id: bool,
     pub access_key_id_preview: Option<String>,
     pub has_secret_access_key: bool,
+    pub has_github_token: bool,
+    pub github_token_preview: Option<String>,
 }
 
 /// Optional folder-level override stored at `<folder>/.nib/config.toml`.
@@ -157,6 +233,53 @@ pub struct AppearanceConfigOverride {
     pub sidebar_width: Option<u16>,
 }
 
+/// Device-local Vault & Sync configuration stored strictly in `~/.local/state/nib/state.json`
+/// (intentionally kept out of `~/.config/nib/config.toml`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VaultSyncState {
+    /// Whether initial vault setup has been completed on this device (used by mobile onboarding)
+    pub initialized: bool,
+    /// "local" | "icloud" | "github"
+    pub mode: String,
+    /// Base vault folder path on this device
+    pub vault_path: Option<String>,
+    /// Normalized GitHub repository ("owner/repo") when mode == "github"
+    pub github_repo: Option<String>,
+    /// Branch used for Git sync (default: "main")
+    pub github_branch: String,
+    /// Auto-sync interval in minutes while app is open (default: 5; 0 disables timer)
+    pub sync_interval_min: u32,
+    /// Automatically sync on app launch / foreground return (default: true)
+    pub sync_on_startup: bool,
+    /// Commit message template supporting `{{date}}` and `{{device}}`
+    pub commit_message_template: String,
+    /// Last synced commit SHA (for status display & iOS GitHub API delta sync)
+    pub last_sync_sha: Option<String>,
+    /// Last synced RFC3339 timestamp
+    pub last_synced_at: Option<String>,
+    /// Last synced blob SHAs (relative path -> git blob sha1) for 3-way conflict detection
+    pub synced_blobs: HashMap<String, String>,
+}
+
+impl Default for VaultSyncState {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            mode: "local".to_string(),
+            vault_path: None,
+            github_repo: None,
+            github_branch: "main".to_string(),
+            sync_interval_min: 5,
+            sync_on_startup: true,
+            commit_message_template: "sync: {{date}} ({{device}})".to_string(),
+            last_sync_sha: None,
+            last_synced_at: None,
+            synced_blobs: HashMap::new(),
+        }
+    }
+}
+
 /// Device-local state stored strictly at `~/.local/state/nib/state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -164,6 +287,7 @@ pub struct LocalState {
     pub recent_paths: Vec<String>,
     pub sidebar_visible: bool,
     pub last_opened_file: Option<String>,
+    pub vault: VaultSyncState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,15 +305,17 @@ impl Default for EditorConfig {
             line_number_mode: "relative".to_string(),
             editor_width: "centered".to_string(),
             font_family:
-                "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
+                "ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', Roboto, 'Inter', sans-serif"
                     .to_string(),
-            mono_font_family: "'SF Mono', ui-monospace, Menlo, Monaco, monospace".to_string(),
+            mono_font_family:
+                "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace"
+                    .to_string(),
             font_size: 16,
             line_height: 1.7,
             tab_size: 2,
             yank_highlight_ms: 220,
             auto_save_ms: 1200,
-            show_frontmatter_in_editor: true,
+            show_frontmatter_in_editor: false,
         }
     }
 }
@@ -200,6 +326,7 @@ impl Default for AppearanceConfig {
             theme: "system".to_string(),
             sidebar_width: 248,
             panel_resize_step: 5,
+            animations: true,
         }
     }
 }
@@ -224,6 +351,10 @@ impl Default for ExplorerConfig {
     fn default() -> Self {
         Self {
             keymap_mode: "vim".to_string(),
+            show_hidden: false,
+            show_ignored: false,
+            hidden_extensions: Vec::new(),
+            hidden_paths: Vec::new(),
         }
     }
 }
@@ -273,6 +404,11 @@ impl Default for AppConfig {
         keybindings.insert("nib:sessions".into(), "Mod-Shift-l".into());
         keybindings.insert("nib:next-tab".into(), "Mod-Shift-]".into());
         keybindings.insert("nib:prev-tab".into(), "Mod-Shift-[".into());
+        keybindings.insert("nib:split-pane".into(), "Mod-\\".into());
+        keybindings.insert("nib:split-pane-vertical".into(), "Mod-Alt-\\".into());
+        keybindings.insert("nib:close-pane".into(), "Mod-Shift-\\".into());
+        keybindings.insert("nib:focus-next-pane".into(), "Mod-Alt-Right".into());
+        keybindings.insert("nib:focus-prev-pane".into(), "Mod-Alt-Left".into());
         keybindings.insert("nib:new-window".into(), "Mod-Shift-n".into());
         keybindings.insert("nib:open-folder".into(), "Mod-o".into());
         keybindings.insert("nib:toggle-left-panel".into(), "Mod-Shift-s".into());
@@ -290,6 +426,8 @@ impl Default for AppConfig {
         keybindings.insert("nib:search-files".into(), "Mod-Shift-o".into());
         keybindings.insert("nib:search-content".into(), "Mod-Shift-f".into());
         keybindings.insert("nib:search-tags".into(), "Mod-Shift-t".into());
+        keybindings.insert("nib:sync-now".into(), "Mod-Shift-g".into());
+        keybindings.insert("nib:shortcuts".into(), "Mod-/".into());
 
         Self {
             default_directory: None,
@@ -297,6 +435,7 @@ impl Default for AppConfig {
             editor: EditorConfig::default(),
             appearance: AppearanceConfig::default(),
             ui: UiVisibilityConfig::default(),
+            statusbar: StatusBarConfig::default(),
             explorer: ExplorerConfig::default(),
             properties: PropertiesConfig::default(),
             session: SessionConfig::default(),
@@ -312,6 +451,7 @@ impl Default for LocalState {
             recent_paths: Vec::new(),
             sidebar_visible: true,
             last_opened_file: None,
+            vault: VaultSyncState::default(),
         }
     }
 }
@@ -330,10 +470,22 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 pub fn global_config_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".config")
-        .join("nib")
+    #[cfg(target_os = "ios")]
+    {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Library")
+            .join("Application Support")
+            .join("nib")
+            .join("config")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config")
+            .join("nib")
+    }
 }
 
 pub fn global_config_file() -> PathBuf {
@@ -341,11 +493,23 @@ pub fn global_config_file() -> PathBuf {
 }
 
 pub fn local_state_dir() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".local")
-        .join("state")
-        .join("nib")
+    #[cfg(target_os = "ios")]
+    {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Library")
+            .join("Application Support")
+            .join("nib")
+            .join("state")
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".local")
+            .join("state")
+            .join("nib")
+    }
 }
 
 pub fn local_state_file() -> PathBuf {
@@ -379,8 +543,45 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
     }
 
     let defaults = AppConfig::default();
+
+    // Auto-upgrade legacy Nib font defaults to Obsidian's native system font stack
+    if config.editor.font_family
+        == "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
+        || config.editor.font_family
+            == "'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Segoe UI', sans-serif"
+    {
+        config.editor.font_family = defaults.editor.font_family.clone();
+    }
+    if config.editor.mono_font_family == "'SF Mono', ui-monospace, Menlo, Monaco, monospace"
+        || config.editor.mono_font_family
+            == "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
+    {
+        config.editor.mono_font_family = defaults.editor.mono_font_family.clone();
+    }
+
     for (cmd_id, default_key) in defaults.keybindings {
         config.keybindings.entry(cmd_id).or_insert(default_key);
+    }
+
+    // Ensure statusbar visibility is valid & backfill any newly introduced built-in items
+    if !matches!(
+        config.statusbar.visibility.as_str(),
+        "always" | "hover" | "command" | "hidden"
+    ) {
+        config.statusbar.visibility = if config.ui.show_statusbar {
+            "always".to_string()
+        } else {
+            "hidden".to_string()
+        };
+    }
+    if config.statusbar.items.is_empty() {
+        config.statusbar.items = default_statusbar_items();
+    } else {
+        for item in default_statusbar_items() {
+            if !config.statusbar.items.iter().any(|x| x.id == item.id) {
+                config.statusbar.items.push(item);
+            }
+        }
     }
 
     if let Some(dir) = folder {
@@ -452,26 +653,35 @@ pub fn save_storage_credentials(creds: &StorageCredentials) -> Result<(), String
     Ok(())
 }
 
-pub fn credentials_status(creds: &StorageCredentials) -> StorageCredentialsStatus {
-    let preview = creds.r2_access_key_id.as_deref().map(|k| {
+fn mask_secret(raw: Option<&str>) -> Option<String> {
+    raw.filter(|s| !s.trim().is_empty()).map(|k| {
         if k.len() <= 8 {
             "••••".to_string()
         } else {
             format!("{}••••{}", &k[..4], &k[k.len() - 4..])
         }
-    });
+    })
+}
+
+pub fn credentials_status(creds: &StorageCredentials) -> StorageCredentialsStatus {
     StorageCredentialsStatus {
         has_access_key_id: creds
             .r2_access_key_id
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false),
-        access_key_id_preview: preview,
+        access_key_id_preview: mask_secret(creds.r2_access_key_id.as_deref()),
         has_secret_access_key: creds
             .r2_secret_access_key
             .as_deref()
             .map(|s| !s.trim().is_empty())
             .unwrap_or(false),
+        has_github_token: creds
+            .github_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false),
+        github_token_preview: mask_secret(creds.github_token.as_deref()),
     }
 }
 
@@ -565,10 +775,13 @@ mod tests {
         let creds = StorageCredentials {
             r2_access_key_id: Some("abcd12345678wxyz".into()),
             r2_secret_access_key: Some("super-secret".into()),
+            github_token: Some("github_pat_1234567890abcd".into()),
         };
         let status = credentials_status(&creds);
         assert!(status.has_access_key_id);
         assert!(status.has_secret_access_key);
+        assert!(status.has_github_token);
         assert_eq!(status.access_key_id_preview.as_deref(), Some("abcd••••wxyz"));
+        assert_eq!(status.github_token_preview.as_deref(), Some("gith••••abcd"));
     }
 }

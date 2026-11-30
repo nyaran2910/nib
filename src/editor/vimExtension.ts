@@ -13,7 +13,7 @@ import {
   splitLine,
   transposeChars,
 } from "@codemirror/commands";
-import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { EditorSelection, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -172,6 +172,71 @@ function registerGlobalVimEnhancements(): void {
     },
   );
 
+  // Visual-line navigation for j / k (moves by wrapped display lines like gj / gk)
+  Vim.map("j", "gj", "normal");
+  Vim.map("k", "gk", "normal");
+  Vim.map("j", "gj", "visual");
+  Vim.map("k", "gk", "visual");
+
+  // Reliable half-page (<C-d> / <C-u>) and full-page (<C-f> / <C-b>) scroll motions in CM6
+  const scrollByVisualLines = (
+    cm: CodeMirrorV,
+    head: Pos,
+    forward: boolean,
+    fraction: number,
+    explicitCount?: number,
+  ): Pos => {
+    const view = cm.cm6 as EditorView;
+    const doc = view.state.doc;
+    const lineHeight = Math.max(16, view.defaultLineHeight || 24);
+    const viewportHeight = Math.max(lineHeight * 4, view.scrollDOM.clientHeight || 400);
+    const stepLines =
+      explicitCount && explicitCount > 0
+        ? Math.round(explicitCount)
+        : Math.max(1, Math.round((viewportHeight * fraction) / lineHeight));
+
+    const startOffset = posToOffset(view, head);
+    let range = EditorSelection.cursor(startOffset, 1);
+    for (let i = 0; i < stepLines; i++) {
+      const next = view.moveVertically(range, forward);
+      if (next.head === range.head) break;
+      range = next;
+    }
+
+    const targetLine = doc.lineAt(range.head);
+    const targetPos: Pos = {
+      line: targetLine.number - 1,
+      ch: range.head - targetLine.from,
+    };
+
+    // Scroll smoothly so the landing cursor is comfortably centered in the viewport
+    queueMicrotask(() => {
+      try {
+        view.dispatch({
+          effects: EditorView.scrollIntoView(range.head, { y: "center" }),
+        });
+      } catch {
+        // View may have been destroyed
+      }
+    });
+
+    return targetPos;
+  };
+
+  Vim.defineMotion("moveByScroll", (cm: CodeMirrorV, head: Pos, motionArgs) => {
+    const explicit = motionArgs.repeatIsExplicit ? motionArgs.repeat : undefined;
+    return scrollByVisualLines(cm, head, Boolean(motionArgs.forward), 0.5, explicit);
+  });
+
+  Vim.defineMotion("moveByPage", (cm: CodeMirrorV, head: Pos, motionArgs) => {
+    const repeat = Math.max(1, motionArgs.repeat ?? 1);
+    const view = cm.cm6 as EditorView;
+    const lineHeight = Math.max(16, view.defaultLineHeight || 24);
+    const viewportHeight = Math.max(lineHeight * 4, view.scrollDOM.clientHeight || 400);
+    const pageLines = Math.max(2, Math.round((viewportHeight * 0.9) / lineHeight)) * repeat;
+    return scrollByVisualLines(cm, head, Boolean(motionArgs.forward), 0.9, pageLines);
+  });
+
   Vim.defineEx("write", "w", (cm: CodeMirrorV) => {
     const view = cm.cm6 as EditorView;
     viewConfigs.get(view)?.onSave?.();
@@ -292,5 +357,5 @@ export function createVimExtension(options: VimExtensionOptions): Extension {
     },
   );
 
-  return [vim({ status: false }), yankFlashField, bridgePlugin];
+  return [Prec.high(vim({ status: false })), yankFlashField, bridgePlugin];
 }

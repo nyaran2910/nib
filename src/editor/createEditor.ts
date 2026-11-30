@@ -1,9 +1,14 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import {
+  HighlightStyle,
+  LanguageDescription,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension, type StateEffect } from "@codemirror/state";
+import { Compartment, EditorState, Prec, type Extension, type StateEffect } from "@codemirror/state";
 import {
   EditorView,
   GutterMarker,
@@ -18,6 +23,7 @@ import { tags as t } from "@lezer/highlight";
 import { GFM } from "@lezer/markdown";
 import type { AppConfig, LineNumberMode, StorageConfig } from "../state/ipc";
 import { pluginRegistry } from "../plugins/registry";
+import { isMobileUI } from "../utils/longPress";
 import { createImagePasteExtension } from "./imagePaste";
 import { createRenderMarkdownExtension } from "./renderMarkdown";
 import { createMacEmacsInsertKeymap, createVimExtension, type VimModeLabel } from "./vimExtension";
@@ -31,6 +37,7 @@ export interface CursorMetrics {
 
 export interface NibEditorController {
   view: EditorView;
+  switchDocument: (tabId: string, content: string) => void;
   setContent: (content: string, resetCursor?: boolean) => void;
   scrollToLine: (lineNumber: number) => void;
   applyConfig: (config: AppConfig) => void;
@@ -128,8 +135,17 @@ function makeLineNumbersExt(mode: LineNumberMode | string): Extension {
   return createHybridRelativeLineNumbers();
 }
 
-function makeEditorWidthExt(width: string): Extension {
-  const cls = width === "full" ? "nib-width-full" : "nib-width-centered";
+function isMarkdownFilePath(path: string | null): boolean {
+  if (!path) return true;
+  const base = path.split("/").pop() ?? path;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return true;
+  const ext = base.slice(dot + 1).toLowerCase();
+  return ext === "md" || ext === "markdown" || ext === "mdx" || ext === "txt";
+}
+
+function makeEditorWidthExt(width: string, isCodeFile = false): Extension {
+  const cls = `${width === "full" ? "nib-width-full" : "nib-width-centered"}${isCodeFile ? " nib-editor-code-file" : ""}`;
   return EditorView.editorAttributes.of({ class: cls });
 }
 
@@ -148,15 +164,21 @@ function computeMetrics(state: EditorState): CursorMetrics {
 }
 
 export function createNibEditor(params: CreateEditorParams): NibEditorController {
-  const isMobile = typeof window !== "undefined" && window.innerWidth <= 768;
   const vimCompartment = new Compartment();
+  const languageCompartment = new Compartment();
   const renderMdCompartment = new Compartment();
   const lineNumbersCompartment = new Compartment();
   const editorWidthCompartment = new Compartment();
+  const mobileBehaviorCompartment = new Compartment();
   const indentCompartment = new Compartment();
   const pluginsCompartment = new Compartment();
 
   let suppressChange = false;
+  let currentConfig = params.config;
+  let activeDocId = "__initial__";
+  let lastKnownMobile = isMobileUI();
+  let lastKnownFilePath = params.getActiveFilePath();
+  const docStateCache = new Map<string, EditorState>();
 
   // Track previous editor settings so unrelated config changes never wipe Vim state or image widgets
   let prevVimMode = params.config.editor.vim_mode;
@@ -166,8 +188,10 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   let prevEditorWidth = params.config.editor.editor_width;
   let prevTabSize = params.config.editor.tab_size;
 
+  const isCurrentMarkdown = () => isMarkdownFilePath(params.getActiveFilePath());
+
   const makeVimExt = (cfg: AppConfig): Extension =>
-    !isMobile && cfg.editor.vim_mode
+    !isMobileUI() && cfg.editor.vim_mode
       ? createVimExtension({
           yankHighlightMs: cfg.editor.yank_highlight_ms,
           onModeChange: params.onVimModeChange,
@@ -176,65 +200,165 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         })
       : [];
 
+  const makeMobileBehaviorExt = (): Extension =>
+    isMobileUI()
+      ? EditorView.contentAttributes.of({
+          autocapitalize: "sentences",
+          autocorrect: "on",
+          spellcheck: "true",
+        })
+      : [drawSelection(), highlightActiveLine()];
+
+  const makeMarkdownLangExt = (): Extension =>
+    markdown({
+      base: markdownLanguage,
+      codeLanguages: languages,
+      extensions: [GFM],
+    });
+
   const makeRenderMdExt = (cfg: AppConfig): Extension =>
-    createRenderMarkdownExtension(
-      params.getActiveFilePath,
-      params.getRootDir,
-      cfg.editor.render_mode,
-      cfg.editor.show_frontmatter_in_editor,
-    );
+    isCurrentMarkdown()
+      ? createRenderMarkdownExtension(
+          params.getActiveFilePath,
+          params.getRootDir,
+          cfg.editor.render_mode,
+          cfg.editor.show_frontmatter_in_editor,
+        )
+      : [];
 
-  const state = EditorState.create({
-    doc: params.initialContent,
-    extensions: [
-      createMacEmacsInsertKeymap(),
-      vimCompartment.of(makeVimExt(params.config)),
-      history(),
-      // Use native iOS caret & selection handles on mobile (avoids WKWebView drawSelection vertical offset)
-      ...(isMobile ? [] : [drawSelection(), highlightActiveLine()]),
-      highlightSelectionMatches(),
-      EditorView.lineWrapping,
-      editorWidthCompartment.of(makeEditorWidthExt(params.config.editor.editor_width)),
-      syntaxHighlighting(nibHighlightStyle),
-      markdown({
-        base: markdownLanguage,
-        codeLanguages: languages,
-        extensions: [GFM],
-      }),
-      renderMdCompartment.of(makeRenderMdExt(params.config)),
-      createImagePasteExtension({
-        getStorageConfig: params.getStorageConfig,
-        getActiveFilePath: params.getActiveFilePath,
-        getRootDir: params.getRootDir,
-        onStatus: params.onStatus,
-      }),
-      lineNumbersCompartment.of(
-        isMobile ? [] : makeLineNumbersExt(params.config.editor.line_number_mode),
-      ),
-      indentCompartment.of(indentUnit.of(" ".repeat(Math.max(1, params.config.editor.tab_size)))),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
-      pluginsCompartment.of(pluginRegistry.getEditorExtensions()),
-      EditorView.updateListener.of((update) => {
-        if (update.docChanged && !suppressChange) {
-          params.onChange(update.state.doc.toString());
-        }
-        if (update.docChanged || update.selectionSet) {
-          params.onCursorChange(computeMetrics(update.state));
-        }
-      }),
-    ],
-  });
+  let languageLoadSeq = 0;
+  const syncLanguageForCurrentFile = (targetView: EditorView) => {
+    const filePath = params.getActiveFilePath();
+    lastKnownFilePath = filePath;
+    const seq = ++languageLoadSeq;
+    const md = isMarkdownFilePath(filePath);
+    if (md) {
+      targetView.dispatch({
+        effects: [
+          languageCompartment.reconfigure(makeMarkdownLangExt()),
+          renderMdCompartment.reconfigure(makeRenderMdExt(currentConfig)),
+          editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, false)),
+        ],
+      });
+      return;
+    }
 
-  const view = new EditorView({ state, parent: params.parent });
+    // Non-Markdown code file (e.g. .sh, .json, .toml, .ts): disable Markdown rendering immediately
+    targetView.dispatch({
+      effects: [
+        languageCompartment.reconfigure([]),
+        renderMdCompartment.reconfigure([]),
+        editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, true)),
+      ],
+    });
+    const fileName = filePath ? (filePath.split("/").pop() ?? filePath) : "";
+    const desc = LanguageDescription.matchFilename(languages, fileName);
+    if (desc) {
+      void desc.load().then((support) => {
+        if (seq !== languageLoadSeq || params.getActiveFilePath() !== filePath) return;
+        targetView.dispatch({
+          effects: languageCompartment.reconfigure(support),
+        });
+      });
+    }
+  };
+
+  const buildExtensions = (cfg: AppConfig): Extension[] => [
+    createMacEmacsInsertKeymap(),
+    vimCompartment.of(makeVimExt(cfg)),
+    history(),
+    mobileBehaviorCompartment.of(makeMobileBehaviorExt()),
+    highlightSelectionMatches(),
+    EditorView.lineWrapping,
+    editorWidthCompartment.of(makeEditorWidthExt(cfg.editor.editor_width, !isCurrentMarkdown())),
+    syntaxHighlighting(nibHighlightStyle),
+    languageCompartment.of(isCurrentMarkdown() ? makeMarkdownLangExt() : []),
+    renderMdCompartment.of(makeRenderMdExt(cfg)),
+    createImagePasteExtension({
+      getStorageConfig: params.getStorageConfig,
+      getActiveFilePath: params.getActiveFilePath,
+      getRootDir: params.getRootDir,
+      onStatus: params.onStatus,
+    }),
+    lineNumbersCompartment.of(isMobileUI() ? [] : makeLineNumbersExt(cfg.editor.line_number_mode)),
+    indentCompartment.of(indentUnit.of(" ".repeat(Math.max(1, cfg.editor.tab_size)))),
+    Prec.low(keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab])),
+    pluginsCompartment.of(pluginRegistry.getEditorExtensions()),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged && !suppressChange) {
+        params.onChange(update.state.doc.toString());
+      }
+      if (update.docChanged || update.selectionSet) {
+        params.onCursorChange(computeMetrics(update.state));
+      }
+    }),
+  ];
+
+  const createFreshState = (docText: string) =>
+    EditorState.create({
+      doc: docText,
+      extensions: buildExtensions(currentConfig),
+    });
+
+  const view = new EditorView({ state: createFreshState(params.initialContent), parent: params.parent });
+  syncLanguageForCurrentFile(view);
   params.onCursorChange(computeMetrics(view.state));
 
   return {
     view,
+    switchDocument(tabId: string, content: string) {
+      // Save outgoing tab's EditorState (preserving its isolated Undo history & cursor)
+      if (activeDocId !== "__initial__" && activeDocId !== tabId) {
+        docStateCache.set(activeDocId, view.state);
+        if (docStateCache.size > 24) {
+          const oldest = docStateCache.keys().next().value;
+          if (oldest) docStateCache.delete(oldest);
+        }
+      }
+      activeDocId = tabId;
+      lastKnownMobile = isMobileUI();
+
+      const cached = docStateCache.get(tabId);
+      if (cached && cached.doc.toString() === content) {
+        view.setState(cached);
+        // Re-apply latest config compartments in case settings changed while tab was inactive
+        view.dispatch({
+          effects: [
+            vimCompartment.reconfigure(makeVimExt(currentConfig)),
+            mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
+            lineNumbersCompartment.reconfigure(
+              isMobileUI() ? [] : makeLineNumbersExt(currentConfig.editor.line_number_mode),
+            ),
+            indentCompartment.reconfigure(
+              indentUnit.of(" ".repeat(Math.max(1, currentConfig.editor.tab_size))),
+            ),
+            pluginsCompartment.reconfigure(pluginRegistry.getEditorExtensions()),
+          ],
+        });
+      } else {
+        // Fresh isolated state -> Undo can NEVER bleed text from a previous note
+        view.setState(createFreshState(content));
+      }
+      syncLanguageForCurrentFile(view);
+      params.onCursorChange(computeMetrics(view.state));
+    },
     setContent(content: string, resetCursor = false) {
       const current = view.state.doc.toString();
-      if (current === content) return;
+      if (current === content) {
+        if (params.getActiveFilePath() !== lastKnownFilePath) {
+          syncLanguageForCurrentFile(view);
+        }
+        return;
+      }
+      if (resetCursor) {
+        // External file load / reload: reset state so Undo cannot revert into prior file
+        view.setState(createFreshState(content));
+        syncLanguageForCurrentFile(view);
+        params.onCursorChange(computeMetrics(view.state));
+        return;
+      }
       const prevHead = view.state.selection.main.head;
-      const nextAnchor = resetCursor ? 0 : Math.min(prevHead, content.length);
+      const nextAnchor = Math.min(prevHead, content.length);
       suppressChange = true;
       view.dispatch({
         changes: { from: 0, to: current.length, insert: content },
@@ -253,8 +377,16 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       view.focus();
     },
     applyConfig(config: AppConfig) {
+      currentConfig = config;
+      const mobileNow = isMobileUI();
+      const platformChanged = mobileNow !== lastKnownMobile;
+      lastKnownMobile = mobileNow;
+
       const effects: StateEffect<unknown>[] = [];
-      if (config.editor.vim_mode !== prevVimMode) {
+      if (platformChanged) {
+        effects.push(mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()));
+      }
+      if (platformChanged || config.editor.vim_mode !== prevVimMode) {
         prevVimMode = config.editor.vim_mode;
         effects.push(vimCompartment.reconfigure(makeVimExt(config)));
       }
@@ -266,18 +398,20 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         prevShowFm = config.editor.show_frontmatter_in_editor;
         effects.push(renderMdCompartment.reconfigure(makeRenderMdExt(config)));
       }
-      if (config.editor.line_number_mode !== prevLineNumberMode) {
+      if (platformChanged || config.editor.line_number_mode !== prevLineNumberMode) {
         prevLineNumberMode = config.editor.line_number_mode;
         effects.push(
           lineNumbersCompartment.reconfigure(
-            isMobile ? [] : makeLineNumbersExt(config.editor.line_number_mode),
+            mobileNow ? [] : makeLineNumbersExt(config.editor.line_number_mode),
           ),
         );
       }
       if (config.editor.editor_width !== prevEditorWidth) {
         prevEditorWidth = config.editor.editor_width;
         effects.push(
-          editorWidthCompartment.reconfigure(makeEditorWidthExt(config.editor.editor_width)),
+          editorWidthCompartment.reconfigure(
+            makeEditorWidthExt(config.editor.editor_width, !isCurrentMarkdown()),
+          ),
         );
       }
       if (config.editor.tab_size !== prevTabSize) {
@@ -298,6 +432,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       });
     },
     destroy() {
+      docStateCache.clear();
       view.destroy();
     },
   };

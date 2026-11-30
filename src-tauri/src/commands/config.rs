@@ -58,9 +58,14 @@ pub fn get_local_state(state: State<'_, AppState>) -> LocalState {
 
 #[tauri::command]
 pub fn save_local_state(state: State<'_, AppState>, local_state: LocalState) -> Result<(), String> {
-    write_local_state(&local_state)?;
-    if let Ok(mut guard) = state.local_state.write() {
-        *guard = local_state;
-    }
+    let mut guard = state
+        .local_state
+        .write()
+        .map_err(|_| "Failed to lock local state".to_string())?;
+    // Preserve device-local vault sync state (managed exclusively by commands::sync)
+    guard.recent_paths = local_state.recent_paths;
+    guard.sidebar_visible = local_state.sidebar_visible;
+    guard.last_opened_file = local_state.last_opened_file;
+    write_local_state(&guard)?;
     Ok(())
 }

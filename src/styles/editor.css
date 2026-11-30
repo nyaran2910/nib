@@ -4,6 +4,14 @@
   flex-direction: column;
 }
 
+.nib-editor-scroll-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .nib-editor-inline-title-wrap {
   flex-shrink: 0;
   padding-top: 22px;
@@ -49,6 +57,12 @@
   line-height: var(--nib-editor-line-height);
 }
 
+.nib-cm-host .cm-editor.nib-editor-code-file {
+  font-family: var(--nib-font-mono);
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+
 .nib-cm-host .cm-editor.cm-focused {
   outline: none;
 }
@@ -68,24 +82,79 @@
   padding: 10px 28px 96px;
 }
 
-@media (max-width: 768px) {
-  .nib-editor-inline-title-wrap.nib-width-centered,
-  .nib-editor-inline-title-wrap.nib-width-full {
-    padding: calc(68px + env(safe-area-inset-top)) 20px 6px;
-  }
+/* Mobile iOS editor flow: title scrolls seamlessly under Liquid Glass top pills */
+html[data-platform="mobile"] .nib-editor-container {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
 
-  .nib-editor-inline-title {
-    font-size: 28px;
-  }
+html[data-platform="mobile"] .nib-editor-scroll-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
 
-  .nib-cm-host .cm-editor.nib-width-centered .cm-scroller,
-  .nib-cm-host .cm-editor.nib-width-full .cm-scroller {
-    padding: 6px 20px 120px;
-  }
+html[data-platform="mobile"] .nib-editor-inline-title-wrap.nib-width-centered,
+html[data-platform="mobile"] .nib-editor-inline-title-wrap.nib-width-full {
+  padding: calc(64px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 6px max(20px, env(safe-area-inset-left));
+}
 
-  .nib-cm-host .cm-content {
-    caret-color: var(--nib-accent);
-  }
+html[data-platform="mobile"] .nib-editor-inline-title {
+  font-size: 26px !important;
+}
+
+html[data-platform="mobile"] .nib-cm-host {
+  flex: 1 0 auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 60vh;
+}
+
+html[data-platform="mobile"] .nib-cm-host .cm-editor {
+  height: auto;
+  min-height: 100%;
+  width: 100%;
+  max-width: 100%;
+  font-size: max(16px, var(--nib-editor-font-size));
+}
+
+html[data-platform="mobile"] .nib-cm-host .cm-scroller {
+  overflow: visible;
+  width: 100%;
+  max-width: 100%;
+}
+
+html[data-platform="mobile"] .nib-cm-host .cm-gutters {
+  display: none !important;
+}
+
+html[data-platform="mobile"] .nib-cm-host .cm-editor.nib-width-centered .cm-scroller,
+html[data-platform="mobile"] .nib-cm-host .cm-editor.nib-width-full .cm-scroller {
+  padding: 6px max(20px, env(safe-area-inset-right)) calc(110px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+
+html[data-platform="mobile"] body.nib-keyboard-open .nib-cm-host .cm-editor.nib-width-centered .cm-scroller,
+html[data-platform="mobile"] body.nib-keyboard-open .nib-cm-host .cm-editor.nib-width-full .cm-scroller {
+  padding-bottom: 36px;
+}
+
+html[data-platform="mobile"] .nib-cm-host .cm-content {
+  width: 100%;
+  max-width: 100%;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  caret-color: var(--nib-text);
 }
 
 .nib-cm-host .cm-content {
@@ -115,8 +184,9 @@
   min-width: 28px;
   text-align: right;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: flex-end;
+  line-height: calc(var(--nib-editor-font-size) * var(--nib-editor-line-height));
 }
 
 .nib-cm-host .cm-activeLineGutter {
@@ -126,7 +196,7 @@
 }
 
 .nib-cm-host .cm-relnum-active {
-  color: var(--nib-accent);
+  color: var(--nib-text);
   font-weight: 600;
 }
 
@@ -205,13 +275,15 @@
   }
 }
 
-/* --- YAML Frontmatter Card (zero horizontal padding shift so selection aligns pixel-perfectly) --- */
+/* --- YAML Frontmatter Card (translucent tint so CodeMirror/Vim Visual selection always shows through!) --- */
 .cm-rm-fm-line {
   font-family: var(--nib-font-mono);
   font-size: 0.88em;
   color: var(--nib-text-secondary);
-  background: var(--nib-bg-elevated);
-  box-shadow: -10px 0 0 var(--nib-bg-elevated), 10px 0 0 var(--nib-bg-elevated);
+  background: color-mix(in srgb, var(--nib-text) 4.5%, transparent);
+  box-shadow:
+    -10px 0 0 color-mix(in srgb, var(--nib-text) 4.5%, transparent),
+    10px 0 0 color-mix(in srgb, var(--nib-text) 4.5%, transparent);
 }
 
 .cm-rm-fm-line,
@@ -263,7 +335,7 @@
 /* --- Minimal Mode Headings (constant 1em height, color + compact level badge) --- */
 .cm-rm-min-h1 {
   font-weight: 700;
-  color: var(--nib-accent);
+  color: var(--nib-text);
 }
 
 .cm-rm-min-h2 {
@@ -298,7 +370,7 @@
 
 /* --- Constant-Height Inline & Block Elements --- */
 .cm-rm-bullet {
-  color: var(--nib-accent);
+  color: var(--nib-text-tertiary);
   font-weight: 600;
   margin-right: 4px;
   user-select: none;
@@ -319,8 +391,8 @@
 }
 
 .cm-rm-checkbox:checked {
-  background: var(--nib-accent);
-  border-color: var(--nib-accent);
+  background: var(--nib-text);
+  border-color: var(--nib-text);
 }
 
 .cm-rm-checkbox:checked::after {
@@ -330,7 +402,7 @@
   top: 0.5px;
   width: 4px;
   height: 7.5px;
-  border: solid #ffffff;
+  border: solid var(--nib-bg);
   border-width: 0 1.8px 1.8px 0;
   transform: rotate(45deg);
 }
@@ -382,8 +454,8 @@
 
 .cm-rm-tag {
   font-size: 0.88em;
-  color: var(--nib-accent);
-  background: var(--nib-accent-soft);
+  color: var(--nib-text-secondary);
+  background: var(--nib-surface-control);
   padding: 0 6px;
   border-radius: 999px;
   font-weight: 500;
@@ -395,18 +467,20 @@
   text-underline-offset: 2px;
 }
 
-/* Code blocks: background extends via box-shadow with ZERO horizontal/vertical padding shift */
+/* Code blocks: translucent background so Vim Visual selection always shines clearly through */
 .nib-cm-host .cm-rm-codeblock-line,
 .nib-cm-host .cm-rm-codeblock-line.cm-activeLine {
   font-family: var(--nib-font-mono);
   font-size: 0.9em;
-  background: var(--nib-code-bg);
-  box-shadow: -10px 0 0 var(--nib-code-bg), 10px 0 0 var(--nib-code-bg);
+  background: color-mix(in srgb, var(--nib-text) 6.5%, transparent);
+  box-shadow:
+    -10px 0 0 color-mix(in srgb, var(--nib-text) 6.5%, transparent),
+    10px 0 0 color-mix(in srgb, var(--nib-text) 6.5%, transparent);
 }
 
 .nib-cm-host .cm-rm-table-line.cm-activeLine,
 .nib-cm-host .cm-rm-fm-line.cm-activeLine {
-  background: var(--nib-bg-elevated);
+  background: color-mix(in srgb, var(--nib-text) 6%, transparent);
 }
 
 .cm-rm-code-lang {
@@ -435,87 +509,83 @@
   font-weight: 400 !important;
 }
 
-/* Tables: zero horizontal padding shift */
+/* Tables: translucent tint so Visual selection always shines through */
 .cm-rm-table-line {
   font-family: var(--nib-font-mono);
   font-size: 0.9em;
-  background: var(--nib-bg-elevated);
-  box-shadow: -8px 0 0 var(--nib-bg-elevated), 8px 0 0 var(--nib-bg-elevated);
+  background: color-mix(in srgb, var(--nib-text) 4.5%, transparent);
+  box-shadow:
+    -8px 0 0 color-mix(in srgb, var(--nib-text) 4.5%, transparent),
+    8px 0 0 color-mix(in srgb, var(--nib-text) 4.5%, transparent);
 }
 
-/* --- Math Rendering (Inline & Block) --- */
+/* --- Math Rendering (KaTeX Inline & Block) --- */
 .cm-rm-math-inline {
-  font-family: "Times New Roman", "STIX Two Math", Georgia, serif;
-  font-style: italic;
+  display: inline-block;
+  vertical-align: baseline;
   color: var(--nib-text);
-  padding: 0 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  cursor: text;
+  transition: background 120ms ease;
+}
+
+.cm-rm-math-inline:hover {
+  background: color-mix(in srgb, var(--nib-text) 6%, transparent);
+}
+
+.cm-rm-math-inline .katex {
+  font-size: 1.05em;
+  line-height: 1.2;
+  color: var(--nib-text);
 }
 
 .cm-rm-math-inline.is-display {
-  display: inline-block;
-  font-size: 1.05em;
+  padding: 2px 5px;
+}
+
+.cm-rm-math-inline.is-display .katex {
+  font-size: 1.1em;
 }
 
 .cm-rm-math-block {
-  font-family: "Times New Roman", "STIX Two Math", Georgia, serif;
-  font-style: italic;
-  font-size: 1.15em;
-  line-height: 1.6;
+  display: block;
   text-align: center;
-  padding: 10px 12px;
-  margin: 4px 0;
-  border-radius: 6px;
-  background: var(--nib-bg-elevated);
+  padding: 14px 18px;
+  margin: 8px 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--nib-text) 3.5%, transparent);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  cursor: text;
+  transition: background 120ms ease;
 }
 
-.cm-rm-math-block-row {
-  margin: 2px 0;
+.cm-rm-math-block:hover {
+  background: color-mix(in srgb, var(--nib-text) 5.5%, transparent);
 }
 
-.cm-rm-math-rm {
-  font-style: normal;
-  font-family: var(--nib-font-sans);
+.cm-rm-math-block .katex-display {
+  margin: 0 !important;
+  padding: 2px 0;
 }
 
-.cm-rm-math-bf {
-  font-style: normal;
-  font-weight: 700;
+.cm-rm-math-block .katex {
+  font-size: 1.16em;
+  color: var(--nib-text);
 }
 
-.cm-rm-math-sup,
-.cm-rm-math-sub {
-  font-size: 0.72em;
-  line-height: 0;
+.cm-rm-math-inline .katex-error,
+.cm-rm-math-block .katex-error {
+  color: var(--nib-danger) !important;
+  font-family: var(--nib-font-mono);
+  font-size: 0.88em;
 }
 
-.cm-rm-math-frac {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  vertical-align: middle;
-  font-size: 0.82em;
-  line-height: 1.1;
-  margin: 0 2px;
-}
-
-.cm-rm-math-num {
-  border-bottom: 1px solid currentColor;
-  padding: 0 3px 1px;
-}
-
-.cm-rm-math-den {
-  padding: 1px 3px 0;
-}
-
-.cm-rm-math-sqrt {
-  display: inline-flex;
-  align-items: baseline;
-}
-
-.cm-rm-math-sqrt-body {
-  border-top: 1px solid currentColor;
-  padding: 0 2px;
-  margin-left: 1px;
+.cm-rm-math-inline .katex-mathml,
+.cm-rm-math-block .katex-mathml {
+  user-select: none;
 }
 
 /* --- Inline Image Preview Widget --- */
@@ -545,7 +615,7 @@
   gap: 6px;
   padding: 6px 10px;
   border-radius: 6px;
-  border: 1px dashed var(--nib-border-strong);
+  border: 1px solid var(--nib-border);
   background: var(--nib-bg-elevated);
   color: var(--nib-text-secondary);
   font-family: var(--nib-font-mono);

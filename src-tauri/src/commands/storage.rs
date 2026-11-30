@@ -1,5 +1,5 @@
 use crate::core::config::{
-    credentials_status, load_storage_credentials, save_storage_credentials, StorageCredentials,
+    credentials_status, load_storage_credentials, save_storage_credentials,
     StorageCredentialsStatus,
 };
 use crate::providers::storage::{
@@ -37,9 +37,11 @@ pub fn save_r2_credentials(
 
 #[tauri::command]
 pub fn clear_r2_credentials() -> Result<StorageCredentialsStatus, String> {
-    let empty = StorageCredentials::default();
-    save_storage_credentials(&empty)?;
-    Ok(credentials_status(&empty))
+    let mut current = load_storage_credentials();
+    current.r2_access_key_id = None;
+    current.r2_secret_access_key = None;
+    save_storage_credentials(&current)?;
+    Ok(credentials_status(&current))
 }
 
 /// Uploads a pasted/dropped image.

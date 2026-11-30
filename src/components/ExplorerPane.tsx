@@ -1,25 +1,39 @@
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
+  Copy,
   CopyPlus,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FilePlus,
   FileText,
   Folder,
+  FolderGit2,
   FolderOpen,
+  FolderPlus,
   Pencil,
+  RotateCcw,
+  Rows2,
   Search,
   Trash2,
 } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { confirmDialog, type FileNode } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { formatShortcutInline } from "../utils/keybinds";
+import { createLongPress, isMobileUI } from "../utils/longPress";
+import type { ContextMenuItem } from "./ContextMenu";
 
 interface FlatTreeItem {
   node: FileNode;
   depth: number;
   parentPath: string | null;
-  isRoot?: boolean;
+  dimmed: boolean;
+  manuallyHidden: boolean;
 }
 
 export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
@@ -27,12 +41,14 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
   let createInputRef: HTMLInputElement | undefined;
   let renameInputRef: HTMLInputElement | undefined;
 
-  const [collapsedDirs, setCollapsedDirs] = createSignal<Set<string>>(new Set());
+  const [expandedDirs, setExpandedDirs] = createSignal<Set<string>>(new Set());
   const [cursorIndex, setCursorIndex] = createSignal<number>(0);
+  const [cursorPath, setCursorPath] = createSignal<string | null>(null);
   const [selectedPaths, setSelectedPaths] = createSignal<Set<string>>(new Set());
   const [renamingPath, setRenamingPath] = createSignal<string | null>(null);
   const [renameDraft, setRenameDraft] = createSignal<string>("");
   const [createDraft, setCreateDraft] = createSignal<string>("");
+  const [createTargetOverride, setCreateTargetOverride] = createSignal<string | null>(null);
 
   let renameDone = false;
   let createDone = false;
@@ -44,44 +60,72 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     return props.store.activeContainerInPane(props.paneId)?.kind === "explorer";
   };
 
-  /** Snacks.nvim-style tree: opened root directory renders at depth 0, children at depth >= 1 */
+  const showHidden = () => props.store.config().explorer.show_hidden;
+  const showIgnored = () => props.store.config().explorer.show_ignored;
+  const isGitVault = () =>
+    props.store.vaultInfo().state.initialized && props.store.vaultInfo().state.mode === "github";
+
+  /** Direct children of explorerDir start at depth 0; all folders start collapsed by default */
   const flatItems = createMemo<FlatTreeItem[]>(() => {
-    const dir = props.store.rootDir();
-    if (!dir) return [];
-    const parts = dir.split("/").filter(Boolean);
-    const rootName = parts[parts.length - 1] ?? dir;
-    const rootNode: FileNode = {
-      name: rootName,
-      path: dir,
-      is_dir: true,
-      children: props.store.fileTree(),
-    };
-
+    if (!props.store.explorerDir()) return [];
     const out: FlatTreeItem[] = [];
-    const collapsed = collapsedDirs();
+    const expanded = expandedDirs();
+    const allowHidden = showHidden();
+    const allowIgnored = showIgnored();
 
-    out.push({ node: rootNode, depth: 0, parentPath: null, isRoot: true });
-    if (!collapsed.has(rootNode.path)) {
-      const walk = (nodes: FileNode[], depth: number, parentPath: string) => {
-        for (const node of nodes) {
-          out.push({ node, depth, parentPath, isRoot: false });
-          if (node.is_dir && !collapsed.has(node.path)) {
-            walk(node.children, depth + 1, node.path);
-          }
+    const walk = (nodes: FileNode[], depth: number, parentPath: string | null) => {
+      for (const node of nodes) {
+        const manuallyHidden = props.store.isPathManuallyHidden(node.path);
+        const extHidden = !node.is_dir && props.store.isExtensionHidden(node.name);
+        const dotHidden = Boolean(node.is_hidden);
+        const gitIgnored = Boolean(node.is_ignored);
+
+        const isHiddenItem = dotHidden || manuallyHidden || extHidden;
+        if (gitIgnored && !allowIgnored) continue;
+        if (isHiddenItem && !allowHidden) continue;
+
+        const dimmed = isHiddenItem || gitIgnored;
+        out.push({ node, depth, parentPath, dimmed, manuallyHidden });
+        if (node.is_dir && expanded.has(node.path)) {
+          walk(node.children, depth + 1, node.path);
         }
-      };
-      walk(rootNode.children, 1, rootNode.path);
-    }
+      }
+    };
+    walk(props.store.explorerTree(), 0, null);
     return out;
   });
 
+  const moveCursorToIndex = (nextIdx: number) => {
+    const list = flatItems();
+    if (list.length === 0) {
+      setCursorIndex(0);
+      setCursorPath(null);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(list.length - 1, nextIdx));
+    setCursorIndex(clamped);
+    setCursorPath(list[clamped]?.node.path ?? null);
+  };
+
+  // Preserve selection by path across H/I toggles & tree refreshes so keyboard actions never retarget
   createEffect(() => {
-    const max = Math.max(0, flatItems().length - 1);
+    const list = flatItems();
+    const targetPath = cursorPath();
+    if (targetPath) {
+      const foundIdx = list.findIndex((x) => x.node.path === targetPath);
+      if (foundIdx >= 0) {
+        if (foundIdx !== cursorIndex()) setCursorIndex(foundIdx);
+        return;
+      }
+    }
+    const max = Math.max(0, list.length - 1);
     if (cursorIndex() > max) setCursorIndex(max);
+    setCursorPath(list[Math.min(cursorIndex(), max)]?.node.path ?? null);
   });
 
   createEffect(() => {
     if (
+      !isMobileUI() &&
       isFocused() &&
       explorerRef &&
       document.activeElement !== explorerRef &&
@@ -91,9 +135,15 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     }
   });
 
+  // Reset folder expansion whenever explorer directory changes so folders always start collapsed
+  createEffect(() => {
+    props.store.explorerDir();
+    setExpandedDirs(new Set<string>());
+  });
+
   createEffect(() => {
     const idx = cursorIndex();
-    if (isFocused()) {
+    if (!isMobileUI() && isFocused()) {
       queueMicrotask(() => {
         const el = explorerRef?.querySelector(`[data-tree-idx="${idx}"]`) as HTMLElement | null;
         el?.scrollIntoView({ block: "nearest" });
@@ -110,22 +160,48 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
   });
 
   const toggleDir = (dirPath: string, forceOpen?: boolean) => {
-    setCollapsedDirs((prev) => {
+    setExpandedDirs((prev) => {
       const next = new Set(prev);
-      const isClosed = next.has(dirPath);
-      if (forceOpen === true) next.delete(dirPath);
-      else if (forceOpen === false) next.add(dirPath);
-      else if (isClosed) next.delete(dirPath);
+      const isOpen = next.has(dirPath);
+      if (forceOpen === true) next.add(dirPath);
+      else if (forceOpen === false) next.delete(dirPath);
+      else if (isOpen) next.delete(dirPath);
       else next.add(dirPath);
       return next;
     });
   };
 
+  const expandAllDirs = () => {
+    const all = new Set<string>();
+    const collect = (nodes: FileNode[]) => {
+      for (const n of nodes) {
+        if (n.is_dir) {
+          all.add(n.path);
+          collect(n.children);
+        }
+      }
+    };
+    collect(props.store.explorerTree());
+    setExpandedDirs(all);
+  };
+
+  const collapseAllDirs = () => {
+    setExpandedDirs(new Set<string>());
+  };
+
   const getTargetDirForCursor = (): string | null => {
+    const override = createTargetOverride();
+    if (override) return override;
     const item = flatItems()[cursorIndex()];
-    if (!item) return props.store.rootDir();
+    if (!item) return props.store.explorerDir();
     if (item.node.is_dir) return item.node.path;
-    return item.parentPath ?? props.store.rootDir();
+    return item.parentPath ?? props.store.explorerDir();
+  };
+
+  const startCreateIn = (mode: "note" | "folder", dirPath?: string | null) => {
+    setCreateTargetOverride(dirPath ?? null);
+    if (dirPath) toggleDir(dirPath, true);
+    props.store.setSidebarCreateMode(mode);
   };
 
   const startRename = (node: FileNode) => {
@@ -157,6 +233,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
 
   const cancelCreate = () => {
     createDone = true;
+    setCreateTargetOverride(null);
     props.store.setSidebarCreateMode(null);
     if (isFocused()) queueMicrotask(() => explorerRef?.focus());
   };
@@ -166,9 +243,10 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     createDone = true;
     const mode = props.store.sidebarCreateMode();
     const val = createDraft().trim();
+    const targetDir = getTargetDirForCursor();
+    setCreateTargetOverride(null);
     props.store.setSidebarCreateMode(null);
     if (!val) return;
-    const targetDir = getTargetDirForCursor();
     if (mode === "note") void props.store.createNoteInline(val, targetDir);
     else if (mode === "folder") void props.store.createFolderInline(val, targetDir);
   };
@@ -182,8 +260,252 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     });
   };
 
+  const openFileAndFocus = (node: FileNode) => {
+    if (props.store.isBinaryFileName(node.name)) {
+      void props.store.openExternal(node.path);
+      return;
+    }
+    void props.store
+      .openFile(node.path)
+      .then(() => {
+        // On iOS/mobile, open note in reading view without jumping the software keyboard open
+        if (!isMobileUI()) props.store.focusEditor();
+      })
+      .catch((err) => props.store.showToast(String(err)));
+  };
+
+  const buildVisibilityMenuItems = (): ContextMenuItem[] => {
+    const items: ContextMenuItem[] = [
+      {
+        label: "Show Hidden Files",
+        shortcut: "H",
+        checked: showHidden(),
+        onSelect: () => void props.store.toggleExplorerHidden(),
+      },
+    ];
+    if (isGitVault()) {
+      items.push({
+        label: "Show Gitignored Files",
+        shortcut: "I",
+        checked: showIgnored(),
+        onSelect: () => void props.store.toggleExplorerIgnored(),
+      });
+    }
+    return items;
+  };
+
+  const openItemContextMenu = (
+    clientX: number,
+    clientY: number,
+    item: FlatTreeItem,
+    idx: number,
+  ) => {
+    moveCursorToIndex(idx);
+    if (!isMobileUI()) props.store.focusPane(props.paneId, false);
+
+    const mobile = isMobileUI();
+    const node = item.node;
+    const isBinary = !node.is_dir && props.store.isBinaryFileName(node.name);
+    const parentDir = item.parentPath ?? props.store.explorerDir();
+
+    const items: ContextMenuItem[] = [];
+
+    if (node.is_dir) {
+      const expanded = expandedDirs().has(node.path);
+      items.push(
+        {
+          label: "New Note Here",
+          shortcut: "a",
+          icon: () => <FilePlus size={14} />,
+          onSelect: () => startCreateIn("note", node.path),
+        },
+        {
+          label: "New Folder Here",
+          shortcut: "A",
+          icon: () => <FolderPlus size={14} />,
+          onSelect: () => startCreateIn("folder", node.path),
+        },
+        { type: "separator" },
+        {
+          label: expanded ? "Collapse Folder" : "Expand Folder",
+          icon: () => (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />),
+          onSelect: () => toggleDir(node.path),
+        },
+        {
+          label: "Open as Explorer Root",
+          icon: () => <FolderOpen size={14} />,
+          onSelect: () => void props.store.setExplorerDirectory(node.path),
+        },
+      );
+    } else {
+      items.push({
+        label: isBinary ? "Open Externally" : "Open",
+        icon: () => (isBinary ? <ExternalLink size={14} /> : <FileText size={14} />),
+        onSelect: () => openFileAndFocus(node),
+      });
+      if (!isBinary && !mobile) {
+        items.push(
+          {
+            label: "Open in New Tab",
+            icon: () => <FilePlus size={14} />,
+            onSelect: () => void props.store.openFileInNewTab(node.path),
+          },
+          {
+            label: "Open to the Right",
+            icon: () => <Columns2 size={14} />,
+            onSelect: () => void props.store.openFileInSplit(node.path, "horizontal"),
+          },
+          {
+            label: "Open Below",
+            icon: () => <Rows2 size={14} />,
+            onSelect: () => void props.store.openFileInSplit(node.path, "vertical"),
+          },
+          {
+            label: "Open in New Window",
+            icon: () => <CopyPlus size={14} />,
+            onSelect: () => void props.store.openAnotherWindow(props.store.rootDir(), node.path),
+          },
+        );
+      }
+    }
+
+    items.push(
+      { type: "separator" },
+      {
+        label: "Rename",
+        shortcut: "m",
+        icon: () => <Pencil size={14} />,
+        onSelect: () => startRename(node),
+      },
+      {
+        label: "Duplicate",
+        shortcut: "c",
+        icon: () => <Copy size={14} />,
+        disabled: !parentDir,
+        onSelect: () => {
+          if (parentDir) void props.store.copyItems([node.path], parentDir);
+        },
+      },
+    );
+
+    if (!mobile) {
+      items.push(
+        {
+          label: "Copy Path",
+          onSelect: () => void props.store.copyToClipboard(node.path, "Copied path"),
+        },
+        {
+          label: "Copy Relative Path",
+          onSelect: () =>
+            void props.store.copyToClipboard(props.store.toRelativePath(node.path), "Copied relative path"),
+        },
+        {
+          label: "Reveal in Finder",
+          icon: () => <FolderOpen size={14} />,
+          onSelect: () => void props.store.revealItem(node.path),
+        },
+        {
+          label: "Open Externally",
+          shortcut: "o",
+          icon: () => <ExternalLink size={14} />,
+          onSelect: () => void props.store.openExternal(node.path),
+        },
+      );
+    }
+
+    items.push(
+      { type: "separator" },
+      {
+        label: item.manuallyHidden ? "Unhide in Explorer" : "Hide from Explorer",
+        icon: () => (item.manuallyHidden ? <Eye size={14} /> : <EyeOff size={14} />),
+        onSelect: () => void props.store.toggleHiddenPath(node.path),
+      },
+      { type: "separator" },
+      ...buildVisibilityMenuItems(),
+      { type: "separator" },
+      {
+        label: "Delete",
+        shortcut: "d",
+        danger: true,
+        icon: () => <Trash2 size={14} />,
+        onSelect: () => {
+          void (async () => {
+            const ok = await confirmDialog(`Delete "${node.name}"?`, "Delete");
+            if (ok) await props.store.deleteItem(node.path);
+          })();
+        },
+      },
+    );
+
+    props.store.openContextMenu(clientX, clientY, items);
+  };
+
+  const openBackgroundContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    props.store.focusPane(props.paneId, false);
+    const items: ContextMenuItem[] = [
+      {
+        label: "New Note",
+        shortcut: "a",
+        icon: () => <FilePlus size={13} />,
+        disabled: !props.store.explorerDir(),
+        onSelect: () => startCreateIn("note", props.store.explorerDir()),
+      },
+      {
+        label: "New Folder",
+        shortcut: "A",
+        icon: () => <FolderPlus size={13} />,
+        disabled: !props.store.explorerDir(),
+        onSelect: () => startCreateIn("folder", props.store.explorerDir()),
+      },
+      { type: "separator" },
+      {
+        label: "Change Explorer Directory…",
+        icon: () => <FolderOpen size={13} />,
+        onSelect: () => props.store.openChangeDirModal(),
+      },
+      {
+        label: "Go to Parent Directory",
+        icon: () => <ArrowUp size={13} />,
+        disabled: !props.store.explorerDir(),
+        onSelect: () => void props.store.explorerGoUp(),
+      },
+      ...(props.store.explorerRootDir()
+        ? [
+            {
+              label: "Reset to Workspace Root",
+              icon: () => <RotateCcw size={13} />,
+              onSelect: () => props.store.resetExplorerDirectory(),
+            },
+          ]
+        : []),
+      { type: "separator" },
+      {
+        label: "Expand All Folders",
+        onSelect: () => expandAllDirs(),
+      },
+      {
+        label: "Collapse All Folders",
+        onSelect: () => collapseAllDirs(),
+      },
+      { type: "separator" },
+      ...buildVisibilityMenuItems(),
+      { type: "separator" },
+      {
+        label: "Open Folder…",
+        shortcut: formatShortcutInline(props.store.config().keybindings["nib:open-folder"] ?? "Mod-o"),
+        icon: () => <FolderOpen size={13} />,
+        onSelect: () => void props.store.openFolderPicker(),
+      },
+    ];
+    props.store.openContextMenu(e.clientX, e.clientY, items);
+  };
+
   const handleExplorerKeyDown = (e: KeyboardEvent) => {
     if (renamingPath() || props.store.sidebarCreateMode()) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
 
     const list = flatItems();
     const item = list[cursorIndex()];
@@ -191,19 +513,22 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
 
     if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
       e.preventDefault();
-      if (list.length > 0) setCursorIndex((i) => Math.min(list.length - 1, i + 1));
+      if (list.length > 0) moveCursorToIndex(cursorIndex() + 1);
       return;
     }
     if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
       e.preventDefault();
-      if (list.length > 0) setCursorIndex((i) => Math.max(0, i - 1));
+      if (list.length > 0) moveCursorToIndex(cursorIndex() - 1);
       return;
     }
     if (e.key === "Enter") {
       e.preventDefault();
-      if (!item) return;
-      if (item.node.is_dir) toggleDir(item.node.path);
-      else void props.store.openFile(item.node.path).then(() => props.store.focusEditor());
+      if (e.repeat || !item) return;
+      if (item.node.is_dir) {
+        toggleDir(item.node.path);
+      } else {
+        openFileAndFocus(item.node);
+      }
       return;
     }
     if (e.key === "Escape" || (e.ctrlKey && e.key === "g")) {
@@ -213,26 +538,40 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       return;
     }
 
+    // snacks.nvim-style H (toggle hidden) / I (toggle gitignored) available in all modes when no modifier is held
+    if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "H" || (e.shiftKey && e.code === "KeyH")) {
+        e.preventDefault();
+        if (!e.repeat) void props.store.toggleExplorerHidden();
+        return;
+      }
+      if (e.key === "I" || (e.shiftKey && e.code === "KeyI")) {
+        e.preventDefault();
+        if (!e.repeat) void props.store.toggleExplorerIgnored();
+        return;
+      }
+    }
+
     if (mode === "standard") {
       return;
     }
 
     if (mode === "emacs") {
-      if (e.ctrlKey && e.key === "f") {
+      if (e.ctrlKey && (e.key === "f" || e.code === "KeyF")) {
         e.preventDefault();
         if (!item) return;
         if (item.node.is_dir) {
-          if (collapsedDirs().has(item.node.path)) toggleDir(item.node.path, true);
+          if (!expandedDirs().has(item.node.path)) toggleDir(item.node.path, true);
           else if (item.node.children.length > 0 && cursorIndex() + 1 < list.length) {
             setCursorIndex(cursorIndex() + 1);
           }
-        } else {
-          void props.store.openFile(item.node.path);
+        } else if (!e.repeat) {
+          openFileAndFocus(item.node);
         }
-      } else if (e.ctrlKey && e.key === "b") {
+      } else if (e.ctrlKey && (e.key === "b" || e.code === "KeyB")) {
         e.preventDefault();
         if (!item) return;
-        if (item.node.is_dir && !collapsedDirs().has(item.node.path)) {
+        if (item.node.is_dir && expandedDirs().has(item.node.path)) {
           toggleDir(item.node.path, false);
         } else if (item.parentPath) {
           const parentIdx = list.findIndex((x) => x.node.path === item.parentPath);
@@ -244,35 +583,49 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
 
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
-    switch (e.key) {
+    // Normalize physical key fallback for hjkl so Japanese IME / CapsLock never breaks navigation
+    const navKey =
+      e.key === "j" || e.key === "k" || e.key === "h" || e.key === "l"
+        ? e.key
+        : !e.shiftKey && e.code === "KeyJ"
+          ? "j"
+          : !e.shiftKey && e.code === "KeyK"
+            ? "k"
+            : !e.shiftKey && e.code === "KeyH"
+              ? "h"
+              : !e.shiftKey && e.code === "KeyL"
+                ? "l"
+                : e.key;
+
+    switch (navKey) {
       case "j":
         e.preventDefault();
-        if (list.length > 0) setCursorIndex((i) => Math.min(list.length - 1, i + 1));
+        if (list.length > 0) moveCursorToIndex(cursorIndex() + 1);
         break;
       case "k":
         e.preventDefault();
-        if (list.length > 0) setCursorIndex((i) => Math.max(0, i - 1));
+        if (list.length > 0) moveCursorToIndex(cursorIndex() - 1);
         break;
       case "l":
         e.preventDefault();
         if (!item) return;
         if (item.node.is_dir) {
-          if (collapsedDirs().has(item.node.path)) toggleDir(item.node.path, true);
+          if (!expandedDirs().has(item.node.path)) toggleDir(item.node.path, true);
           else if (item.node.children.length > 0 && cursorIndex() + 1 < list.length) {
-            setCursorIndex(cursorIndex() + 1);
+            moveCursorToIndex(cursorIndex() + 1);
           }
-        } else {
-          void props.store.openFile(item.node.path);
+        } else if (!e.repeat) {
+          openFileAndFocus(item.node);
         }
         break;
       case "h":
         e.preventDefault();
         if (!item) return;
-        if (item.node.is_dir && !collapsedDirs().has(item.node.path)) {
+        if (item.node.is_dir && expandedDirs().has(item.node.path)) {
           toggleDir(item.node.path, false);
         } else if (item.parentPath) {
           const parentIdx = list.findIndex((x) => x.node.path === item.parentPath);
-          if (parentIdx >= 0) setCursorIndex(parentIdx);
+          if (parentIdx >= 0) moveCursorToIndex(parentIdx);
         }
         break;
       case "o":
@@ -281,17 +634,19 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
         break;
       case "Tab":
         e.preventDefault();
-        if (item && !item.isRoot) {
+        if (item) {
           toggleSelectPath(item.node.path);
-          if (cursorIndex() < list.length - 1) setCursorIndex((i) => i + 1);
+          if (cursorIndex() < list.length - 1) moveCursorToIndex(cursorIndex() + 1);
         }
         break;
       case "a":
         e.preventDefault();
+        setCreateTargetOverride(getTargetDirForCursor());
         props.store.setSidebarCreateMode("note");
         break;
       case "A":
         e.preventDefault();
+        setCreateTargetOverride(getTargetDirForCursor());
         props.store.setSidebarCreateMode("folder");
         break;
       case "m": {
@@ -303,7 +658,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
             void props.store.moveItems(marked, dest);
             setSelectedPaths(new Set<string>());
           }
-        } else if (item && !item.isRoot) {
+        } else if (item) {
           startRename(item.node);
         }
         break;
@@ -311,8 +666,12 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       case "c": {
         e.preventDefault();
         const marked = Array.from(selectedPaths());
-        const sources = marked.length > 0 ? marked : item && !item.isRoot ? [item.node.path] : [];
-        const dest = getTargetDirForCursor();
+        const sources = marked.length > 0 ? marked : item ? [item.node.path] : [];
+        // When duplicating a single folder, copy beside it in its parent dir (never into itself!)
+        const dest =
+          marked.length > 0
+            ? getTargetDirForCursor()
+            : (item?.parentPath ?? props.store.rootDir());
         if (sources.length > 0 && dest) {
           void props.store.copyItems(sources, dest);
           setSelectedPaths(new Set<string>());
@@ -322,7 +681,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       case "d": {
         e.preventDefault();
         const marked = Array.from(selectedPaths());
-        const targets = marked.length > 0 ? marked : item && !item.isRoot ? [item.node.path] : [];
+        const targets = marked.length > 0 ? marked : item ? [item.node.path] : [];
         if (targets.length === 0) return;
         void (async () => {
           const ok = await confirmDialog(`Delete ${targets.length} item(s)?`, "Delete");
@@ -336,9 +695,13 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
   };
 
   return (
-    <div class="nib-explorer-pane">
-      <Show when={props.store.config().ui.show_sidebar_search}>
-        <div class="nib-sidebar-search-wrap">
+    <div
+      class="nib-explorer-pane"
+      onKeyDown={handleExplorerKeyDown}
+      onContextMenu={openBackgroundContextMenu}
+    >
+      <div class="nib-sidebar-search-wrap">
+        <Show when={props.store.config().ui.show_sidebar_search}>
           <button
             class="nib-sidebar-search-btn"
             onClick={() => props.store.openSearch("omni")}
@@ -347,10 +710,32 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
               <Search size={13} />
               <span>Search…</span>
             </span>
-            <span class="nib-kbd-badge">⌘K</span>
           </button>
+        </Show>
+
+        <div class="nib-explorer-filter-group">
+          <button
+            type="button"
+            class={`nib-explorer-filter-btn ${showHidden() ? "is-on" : ""}`}
+            title={showHidden() ? "Hide hidden files (H)" : "Show hidden files (H)"}
+            onClick={() => void props.store.toggleExplorerHidden()}
+          >
+            <Show when={showHidden()} fallback={<EyeOff size={13} />}>
+              <Eye size={13} />
+            </Show>
+          </button>
+          <Show when={isGitVault()}>
+            <button
+              type="button"
+              class={`nib-explorer-filter-btn ${showIgnored() ? "is-on" : ""}`}
+              title={showIgnored() ? "Hide gitignored files (I)" : "Show gitignored files (I)"}
+              onClick={() => void props.store.toggleExplorerIgnored()}
+            >
+              <FolderGit2 size={13} />
+            </button>
+          </Show>
         </div>
-      </Show>
+      </div>
 
       <Show when={props.store.sidebarCreateMode()}>
         <div class="nib-inline-create-row">
@@ -377,7 +762,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       </Show>
 
       <Show
-        when={props.store.rootDir()}
+        when={props.store.explorerDir()}
         fallback={
           <div class="nib-sidebar-empty">
             <button class="nib-primary-btn" onClick={() => void props.store.openFolderPicker()}>
@@ -395,38 +780,52 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
               props.store.focusPane(props.paneId, false);
             }
           }}
-          onKeyDown={handleExplorerKeyDown}
         >
           <For each={flatItems()}>
             {(item, idx) => {
               const isOpenFile = () =>
                 !item.node.is_dir && props.store.activeFilePath() === item.node.path;
-              const isCursor = () => isFocused() && idx() === cursorIndex();
+              const isCursor = () => !isMobileUI() && isFocused() && idx() === cursorIndex();
               const isMarked = () => selectedPaths().has(item.node.path);
-              const isExpanded = () => !collapsedDirs().has(item.node.path);
+              const isExpanded = () => expandedDirs().has(item.node.path);
               const displayName = () =>
                 item.node.is_dir
                   ? item.node.name
                   : item.node.name.replace(/\.(md|markdown)$/i, "");
 
+              const lp = createLongPress((x, y) => {
+                openItemContextMenu(x, y, item, idx());
+              });
+
               return (
                 <div
                   data-tree-idx={idx()}
-                  class={`nib-tree-item ${item.isRoot ? "is-root" : ""} ${isOpenFile() ? "is-active" : ""} ${isCursor() ? "is-cursor" : ""} ${isMarked() ? "is-marked" : ""}`}
+                  role="button"
+                  class={`nib-tree-item ${isOpenFile() ? "is-active" : ""} ${isCursor() ? "is-cursor" : ""} ${isMarked() ? "is-marked" : ""} ${item.dimmed ? "is-dimmed" : ""}`}
                   style={{ "padding-left": `${8 + item.depth * 16}px` }}
-                  onClick={() => {
-                    setCursorIndex(idx());
-                    props.store.focusPane(props.paneId);
-                    if (renamingPath() === item.node.path) return;
-                    if (item.node.is_dir) toggleDir(item.node.path);
-                    else void props.store.openFile(item.node.path);
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openItemContextMenu(e.clientX, e.clientY, item, idx());
                   }}
-                  onDblClick={() => {
-                    if (!item.node.is_dir && !renamingPath()) {
-                      void props.store.openAnotherWindow(props.store.rootDir(), item.node.path);
+                  onTouchStart={lp.onTouchStart}
+                  onTouchMove={lp.onTouchMove}
+                  onTouchEnd={lp.onTouchEnd}
+                  onTouchCancel={lp.onTouchCancel}
+                  onClick={() => {
+                    if (lp.wasLongPress()) return;
+                    if (renamingPath() === item.node.path) return;
+                    moveCursorToIndex(idx());
+                    if (!isMobileUI()) {
+                      props.store.focusPane(props.paneId);
+                    }
+                    if (item.node.is_dir) {
+                      toggleDir(item.node.path);
+                    } else {
+                      openFileAndFocus(item.node);
                     }
                   }}
-                  title={item.node.path}
+                  title={isMobileUI() ? undefined : item.node.path}
                 >
                   <For each={Array.from({ length: item.depth })}>
                     {(_, gIdx) => (
@@ -437,9 +836,9 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
                     )}
                   </For>
 
-                  <span class="nib-tree-chevron">
+                  <span class={`nib-tree-chevron ${isExpanded() ? "is-expanded" : ""}`}>
                     <Show when={item.node.is_dir}>
-                      {isExpanded() ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <ChevronRight size={13} />
                     </Show>
                   </span>
 
@@ -473,64 +872,17 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
                   >
                     <span class="nib-tree-name">{displayName()}</span>
 
+                    <Show when={item.manuallyHidden}>
+                      <span class="nib-hidden-indicator" title="Hidden from Explorer">
+                        <EyeOff size={11} />
+                      </span>
+                    </Show>
+
                     <Show when={isMarked()}>
                       <span class="nib-mark-badge">
                         <Check size={11} />
                       </span>
                     </Show>
-
-                    <div class="nib-tree-row-actions">
-                      <Show when={!item.node.is_dir}>
-                        <button
-                          class="nib-row-btn"
-                          title="New Window"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void props.store.openAnotherWindow(
-                              props.store.rootDir(),
-                              item.node.path,
-                            );
-                          }}
-                        >
-                          <CopyPlus size={12} />
-                        </button>
-                      </Show>
-                      <button
-                        class="nib-row-btn"
-                        title="Open Externally"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void props.store.openExternal(item.node.path);
-                        }}
-                      >
-                        <ExternalLink size={12} />
-                      </button>
-                      <Show when={!item.isRoot}>
-                        <button
-                          class="nib-row-btn"
-                          title="Rename"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            startRename(item.node);
-                          }}
-                        >
-                          <Pencil size={12} />
-                        </button>
-                        <button
-                          class="nib-row-btn"
-                          title="Delete"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void (async () => {
-                              const ok = await confirmDialog(`Delete "${item.node.name}"?`, "Delete");
-                              if (ok) await props.store.deleteItem(item.node.path);
-                            })();
-                          }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </Show>
-                    </div>
                   </Show>
                 </div>
               );

@@ -1,11 +1,16 @@
 import { createMemo, createSignal } from "solid-js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { ContextMenuItem, ContextMenuState } from "../components/ContextMenu";
 import type { CursorMetrics } from "../editor/createEditor";
 import type { VimModeLabel } from "../editor/vimExtension";
 import { pluginRegistry } from "../plugins/registry";
+import { isMobileUI } from "../utils/longPress";
 import {
   DEFAULT_CONFIG,
+  DEFAULT_VAULT_INFO,
+  clearGithubToken,
   clearR2Credentials,
+  confirmDialog,
   copyPaths,
   createFolder,
   createNote,
@@ -16,6 +21,7 @@ import {
   getLastSession,
   getLocalState,
   getStorageCredentialsStatus,
+  getVaultInfo,
   getWindowLaunchTarget,
   isTauriRuntime,
   listSessions,
@@ -29,22 +35,30 @@ import {
   readNote,
   refreshDirectoryTree,
   renamePath,
+  revealInFileManager,
   saveGlobalConfig,
   saveLocalState,
   saveR2Credentials,
   saveSessionSnapshot,
+  setupVault,
   syncLiveSession,
+  syncVaultNow,
   unwatchDirectory,
+  updateVaultSyncSettings,
   writeNote,
   type AppConfig,
   type ConfigPathsInfo,
   type FileNode,
+  type InheritedPanelLayout,
   type LineNumberMode,
   type RenderMode,
   type SearchMode,
   type SessionRecord,
   type SessionStoreData,
+  type SetupVaultPayload,
   type StorageCredentialsStatus,
+  type SyncResult,
+  type VaultInfo,
 } from "./ipc";
 
 /**
@@ -70,7 +84,16 @@ export interface ContainerTab {
   path?: string | null;
   content?: string;
   dirty?: boolean;
+  isBlank?: boolean;
+  contentRev?: number;
 }
+
+export type PaneDropPosition = "center" | "left" | "right" | "top" | "bottom";
+export type SplitDirection = "horizontal" | "vertical";
+
+export type CenterLayoutNode =
+  | { type: "leaf"; paneId: string }
+  | { type: "split"; id: string; direction: SplitDirection; children: CenterLayoutNode[] };
 
 export interface ContainerDragState {
   containerId: string;
@@ -80,22 +103,125 @@ export interface ContainerDragState {
   y: number;
   hoverPaneId: string | null;
   hoverPanel: PanelId | null;
+  dropPosition: PaneDropPosition | null;
+  outsideWindow: boolean;
 }
 
 export type PanelResizeDirection = "grow" | "shrink" | "left" | "right" | "up" | "down";
 
-let containerCounter = 1;
-let paneCounter = 10;
+let idSequence = 0;
+const nextUid = (prefix: string) =>
+  `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}-${++idSequence}`;
+
+function splitCenterLayout(
+  node: CenterLayoutNode,
+  targetPaneId: string,
+  newPaneId: string,
+  direction: SplitDirection,
+  position: "before" | "after",
+): CenterLayoutNode {
+  if (node.type === "leaf") {
+    if (node.paneId !== targetPaneId) return node;
+    const newLeaf: CenterLayoutNode = { type: "leaf", paneId: newPaneId };
+    return {
+      type: "split",
+      id: nextUid("split"),
+      direction,
+      children: position === "before" ? [newLeaf, node] : [node, newLeaf],
+    };
+  }
+  const directIdx = node.children.findIndex(
+    (c) => c.type === "leaf" && c.paneId === targetPaneId,
+  );
+  if (directIdx >= 0 && node.direction === direction) {
+    const newLeaf: CenterLayoutNode = { type: "leaf", paneId: newPaneId };
+    const at = position === "before" ? directIdx : directIdx + 1;
+    return {
+      ...node,
+      children: [...node.children.slice(0, at), newLeaf, ...node.children.slice(at)],
+    };
+  }
+  let changed = false;
+  const nextChildren = node.children.map((child) => {
+    const updated = splitCenterLayout(child, targetPaneId, newPaneId, direction, position);
+    if (updated !== child) changed = true;
+    return updated;
+  });
+  return changed ? { ...node, children: nextChildren } : node;
+}
+
+function removeCenterLayoutLeaf(
+  node: CenterLayoutNode,
+  paneId: string,
+): CenterLayoutNode | null {
+  if (node.type === "leaf") {
+    return node.paneId === paneId ? null : node;
+  }
+  const nextChildren: CenterLayoutNode[] = [];
+  for (const child of node.children) {
+    const pruned = removeCenterLayoutLeaf(child, paneId);
+    if (pruned) nextChildren.push(pruned);
+  }
+  if (nextChildren.length === 0) return null;
+  if (nextChildren.length === 1) return nextChildren[0];
+  return { ...node, children: nextChildren };
+}
+
+function collectCenterLayoutLeaves(node: CenterLayoutNode): string[] {
+  if (node.type === "leaf") return [node.paneId];
+  return node.children.flatMap((c) => collectCenterLayoutLeaves(c));
+}
+
+function buildCenterLayoutFromPanes(centerPaneIds: string[]): CenterLayoutNode {
+  if (centerPaneIds.length <= 1) {
+    return { type: "leaf", paneId: centerPaneIds[0] ?? "pane-main-1" };
+  }
+  return {
+    type: "split",
+    id: nextUid("split"),
+    direction: "horizontal",
+    children: centerPaneIds.map((paneId) => ({ type: "leaf", paneId })),
+  };
+}
+
+function validateCenterLayout(raw: unknown, validPaneIds: Set<string>): CenterLayoutNode | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "leaf" && typeof obj.paneId === "string") {
+    return validPaneIds.has(obj.paneId) ? { type: "leaf", paneId: obj.paneId } : null;
+  }
+  if (
+    obj.type === "split" &&
+    (obj.direction === "horizontal" || obj.direction === "vertical") &&
+    Array.isArray(obj.children)
+  ) {
+    const children: CenterLayoutNode[] = [];
+    for (const c of obj.children) {
+      const parsed = validateCenterLayout(c, validPaneIds);
+      if (parsed) children.push(parsed);
+    }
+    if (children.length === 0) return null;
+    if (children.length === 1) return children[0];
+    return {
+      type: "split",
+      id: typeof obj.id === "string" ? obj.id : nextUid("split"),
+      direction: obj.direction,
+      children,
+    };
+  }
+  return null;
+}
 
 function makeEmptyEditorContainer(paneId: string): ContainerTab {
   return {
-    id: `container-editor-${containerCounter++}`,
+    id: nextUid("container-editor"),
     kind: "editor",
     paneId,
     path: null,
-    title: "Untitled",
+    title: "New tab",
     content: "",
     dirty: false,
+    isBlank: true,
   };
 }
 
@@ -115,9 +241,28 @@ export function createWindowStore() {
     has_access_key_id: false,
     access_key_id_preview: null,
     has_secret_access_key: false,
+    has_github_token: false,
+    github_token_preview: null,
   });
+  const [vaultInfo, setVaultInfo] = createSignal<VaultInfo>(structuredClone(DEFAULT_VAULT_INFO));
+  const [vaultSetupOpen, setVaultSetupOpen] = createSignal<boolean>(false);
+  const [shortcutsOpen, setShortcutsOpen] = createSignal<boolean>(false);
+  const [addContainerPaneId, setAddContainerPaneId] = createSignal<string | null>(null);
+  const [changeDirModalOpen, setChangeDirModalOpen] = createSignal<boolean>(false);
+  const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(null);
+  const openContextMenu = (x: number, y: number, items: ContextMenuItem[]) => {
+    setContextMenu({ x, y, items });
+  };
+  const closeContextMenu = () => setContextMenu(null);
+  const [syncStatus, setSyncStatus] = createSignal<"idle" | "syncing" | "ok" | "error">("idle");
+  const [syncMessage, setSyncMessage] = createSignal<string | null>(null);
   const [rootDir, setRootDir] = createSignal<string | null>(null);
   const [fileTree, setFileTree] = createSignal<FileNode[]>([]);
+  const [explorerRootDir, setExplorerRootDir] = createSignal<string | null>(null);
+  const [explorerCustomTree, setExplorerCustomTree] = createSignal<FileNode[]>([]);
+
+  const explorerDir = () => explorerRootDir() ?? rootDir();
+  const explorerTree = () => (explorerRootDir() ? explorerCustomTree() : fileTree());
 
   // Initial Panel -> Pane -> Container tree
   const initialEditor = makeEmptyEditorContainer("pane-main-1");
@@ -134,6 +279,10 @@ export function createWindowStore() {
   ];
 
   const [panes, setPanes] = createSignal<PaneNode[]>(initialPanes);
+  const [centerLayout, setCenterLayout] = createSignal<CenterLayoutNode>({
+    type: "leaf",
+    paneId: "pane-main-1",
+  });
   const [containers, setContainers] = createSignal<ContainerTab[]>(initialContainers);
   const [activePaneId, setActivePaneId] = createSignal<string>("pane-main-1");
   const [lastPaneByPanel, setLastPaneByPanel] = createSignal<Record<PanelId, string>>({
@@ -146,9 +295,8 @@ export function createWindowStore() {
   const [dragState, setDragState] = createSignal<ContainerDragState | null>(null);
   const [fileLoadVersion, setFileLoadVersion] = createSignal<number>(0);
 
-  const [leftVisible, setLeftVisible] = createSignal<boolean>(
-    typeof window !== "undefined" ? window.innerWidth > 768 : true,
-  );
+  const [isMobile, setIsMobile] = createSignal<boolean>(isMobileUI());
+  const [leftVisible, setLeftVisible] = createSignal<boolean>(!isMobileUI());
   const [rightVisible, setRightVisible] = createSignal<boolean>(false);
   const [bottomVisible, setBottomVisible] = createSignal<boolean>(false);
   const [leftPanelWidth, setLeftPanelWidth] = createSignal<number>(DEFAULT_CONFIG.appearance.sidebar_width);
@@ -235,14 +383,32 @@ export function createWindowStore() {
     else if (panel === "bottom") setBottomVisible(visible);
   };
 
-  const createPaneInPanel = (panel: PanelId): PaneNode => {
+  const createPaneInPanel = (
+    panel: PanelId,
+    insert?: { refPaneId: string; position: "before" | "after" },
+  ): PaneNode => {
     const node: PaneNode = {
-      id: `pane-${panel}-${paneCounter++}`,
+      id: nextUid(`pane-${panel}`),
       panel,
       activeContainerId: null,
     };
-    setPanes((prev) => [...prev, node]);
+    setPanes((prev) => {
+      if (!insert) return [...prev, node];
+      const idx = prev.findIndex((p) => p.id === insert.refPaneId);
+      if (idx < 0) return [...prev, node];
+      const at = insert.position === "before" ? idx : idx + 1;
+      return [...prev.slice(0, at), node, ...prev.slice(at)];
+    });
     return node;
+  };
+
+  const removeCenterPaneFromLayout = (removedPaneId: string) => {
+    const remainingCenter = panesInPanel("center").filter((p) => p.id !== removedPaneId);
+    setCenterLayout(
+      (prev) =>
+        removeCenterLayoutLeaf(prev, removedPaneId) ??
+        buildCenterLayoutFromPanes(remainingCenter.map((p) => p.id)),
+    );
   };
 
   const focusPane = (paneId: string, focusDom = true) => {
@@ -355,6 +521,7 @@ export function createWindowStore() {
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);
   const [searchModalOpen, setSearchModalOpen] = createSignal<boolean>(false);
   const [sessionModalOpen, setSessionModalOpen] = createSignal<boolean>(false);
+  const [statusbarCommandShown, setStatusbarCommandShown] = createSignal<boolean>(false);
   const [searchMode, setSearchMode] = createSignal<SearchMode>("omni");
   const [pendingJumpLine, setPendingJumpLine] = createSignal<number | null>(null);
   const [toast, setToast] = createSignal<string | null>(null);
@@ -375,8 +542,16 @@ export function createWindowStore() {
   });
 
   let toastTimer: number | undefined;
-  let autoSaveTimer: number | undefined;
+  const autoSaveTimers = new Map<string, number>();
   let liveSyncTimer: number | undefined;
+
+  const clearAutoSave = (containerId: string) => {
+    const t = autoSaveTimers.get(containerId);
+    if (t !== undefined) {
+      window.clearTimeout(t);
+      autoSaveTimers.delete(containerId);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -406,6 +581,7 @@ export function createWindowStore() {
           : null;
       void getCurrentWindow().setTheme(nativeTheme).catch(() => {});
     }
+    root.dataset.animations = cfg.appearance.animations !== false ? "on" : "off";
     root.style.setProperty("--nib-font-sans", cfg.editor.font_family);
     root.style.setProperty("--nib-font-mono", cfg.editor.mono_font_family);
     root.style.setProperty("--nib-editor-font-size", `${cfg.editor.font_size}px`);
@@ -437,25 +613,108 @@ export function createWindowStore() {
     }
   };
 
+  const setExplorerDirectory = async (dir: string | null): Promise<boolean> => {
+    const raw = dir ? dir.trim() : null;
+    if (!raw) {
+      setExplorerRootDir(null);
+      setExplorerCustomTree([]);
+      return true;
+    }
+    const normTarget = raw.replace(/\/+$/, "") || "/";
+    const normRoot = rootDir()?.replace(/\/+$/, "") || null;
+    if (normRoot && normTarget === normRoot) {
+      setExplorerRootDir(null);
+      setExplorerCustomTree([]);
+      showToast(`Explorer: ${normRoot.split("/").pop() || normRoot}`);
+      return true;
+    }
+    try {
+      // Uses refreshDirectoryTree so process rootDir / search index / watchers stay on workspace root
+      const tree = await refreshDirectoryTree(normTarget);
+      // Infer canonical directory path from first child if `~` was passed, else keep normalized input
+      let resolvedDir = normTarget;
+      if (normTarget.startsWith("~") && tree.length > 0) {
+        const firstPath = tree[0].path;
+        const slash = firstPath.lastIndexOf("/");
+        if (slash > 0) resolvedDir = firstPath.slice(0, slash);
+      }
+      if (normRoot && resolvedDir === normRoot) {
+        setExplorerRootDir(null);
+        setExplorerCustomTree([]);
+      } else {
+        setExplorerRootDir(resolvedDir);
+        setExplorerCustomTree(tree);
+      }
+      showToast(`Explorer: ${resolvedDir.split("/").pop() || resolvedDir}`);
+      return true;
+    } catch (err) {
+      showToast(String(err));
+      return false;
+    }
+  };
+
+  const explorerGoUp = async () => {
+    const cur = explorerDir();
+    if (!cur) return;
+    const trimmed = cur.replace(/\/+$/, "");
+    const slash = trimmed.lastIndexOf("/");
+    if (slash < 0) return;
+    const parent = slash === 0 ? "/" : trimmed.slice(0, slash);
+    if (parent === trimmed) return;
+    await setExplorerDirectory(parent);
+  };
+
+  const resetExplorerDirectory = () => {
+    if (!explorerRootDir()) return;
+    setExplorerRootDir(null);
+    setExplorerCustomTree([]);
+    showToast("Explorer reset to workspace root");
+  };
+
+  const openChangeDirModal = () => {
+    setSearchModalOpen(false);
+    setCommandPaletteOpen(false);
+    setSettingsOpen(false);
+    setSessionModalOpen(false);
+    setShortcutsOpen(false);
+    setVaultSetupOpen(false);
+    setAddContainerPaneId(null);
+    setChangeDirModalOpen(true);
+  };
+
   const refreshTree = async () => {
     const dir = rootDir();
-    if (!dir) return;
-    try {
-      const tree = await refreshDirectoryTree(dir);
-      setFileTree(tree);
-    } catch {
-      // Directory may have been moved or unmounted
+    if (dir) {
+      try {
+        const tree = await refreshDirectoryTree(dir);
+        setFileTree(tree);
+      } catch {
+        // Directory may have been moved or unmounted
+      }
+    }
+    const expDir = explorerRootDir();
+    if (expDir) {
+      try {
+        const expTree = await refreshDirectoryTree(expDir);
+        setExplorerCustomTree(expTree);
+      } catch {
+        // Explorer directory may have been moved or removed
+      }
     }
   };
 
   const saveContainer = async (tab: ContainerTab, silent = false) => {
     if (tab.kind !== "editor" || !tab.path) return;
-    if (autoSaveTimer !== undefined) {
-      window.clearTimeout(autoSaveTimer);
-      autoSaveTimer = undefined;
+    clearAutoSave(tab.id);
+    const savedPath = tab.path;
+    const savedContent = tab.content ?? "";
+    const savedRev = tab.contentRev ?? 0;
+    await writeNote(savedPath, savedContent);
+    const latest = containers().find((c) => c.id === tab.id);
+    // Only mark clean if no newer edit occurred while IPC write was in flight
+    if (latest && latest.path === savedPath && (latest.contentRev ?? 0) === savedRev) {
+      updateContainer(tab.id, { dirty: false });
     }
-    await writeNote(tab.path, tab.content ?? "");
-    updateContainer(tab.id, { dirty: false });
     if (!silent) showToast("Saved");
   };
 
@@ -518,6 +777,7 @@ export function createWindowStore() {
         setContainers((prev) => [...prev, fresh]);
         updatePane(sourcePaneId, { activeContainerId: fresh.id });
       } else if (panesInPanel(sourcePanel).length > 1) {
+        if (sourcePanel === "center") removeCenterPaneFromLayout(sourcePaneId);
         setPanes((prev) => prev.filter((p) => p.id !== sourcePaneId));
       } else {
         updatePane(sourcePaneId, { activeContainerId: null });
@@ -564,13 +824,187 @@ export function createWindowStore() {
     queueMicrotask(() => editorFocusMap.get(fresh.id)?.());
   };
 
-  const splitPane = (sourcePaneId?: string) => {
+  const canSplitPanel = (panel: PanelId): boolean => {
+    if (panel === "center") return true;
+    if (panel === "left" || panel === "right") return panesInPanel(panel).length < 2;
+    return false;
+  };
+
+  const splitPane = (sourcePaneId?: string, direction: SplitDirection = "horizontal"): string | null => {
     const basePane = getPane(sourcePaneId ?? activePaneId()) ?? panesInPanel("center")[0];
-    if (!basePane) return;
-    const newPane = createPaneInPanel(basePane.panel);
+    if (!basePane) return null;
+
+    if (basePane.panel === "bottom") {
+      showToast("Bottom panel uses tabs (splitting disabled)");
+      return null;
+    }
+    if (
+      (basePane.panel === "left" || basePane.panel === "right") &&
+      panesInPanel(basePane.panel).length >= 2
+    ) {
+      showToast("Side panels support up to 2 stacked panes");
+      return null;
+    }
+
+    const newPane = createPaneInPanel(basePane.panel, {
+      refPaneId: basePane.id,
+      position: "after",
+    });
+
+    if (basePane.panel === "center") {
+      setCenterLayout((prev) =>
+        splitCenterLayout(prev, basePane.id, newPane.id, direction, "after"),
+      );
+      const fresh = makeEmptyEditorContainer(newPane.id);
+      setContainers((prev) => [...prev, fresh]);
+      updatePane(newPane.id, { activeContainerId: fresh.id });
+      setActiveEditorId(fresh.id);
+    }
+
     setPanelVisible(basePane.panel, true);
     setActivePaneId(newPane.id);
     setLastPaneByPanel((prev) => ({ ...prev, [basePane.panel]: newPane.id }));
+    setFileLoadVersion((v) => v + 1);
+    return newPane.id;
+  };
+
+  const moveContainerToNewSplit = (
+    containerId: string,
+    targetPaneId: string,
+    position: "left" | "right" | "top" | "bottom",
+  ) => {
+    const container = containers().find((c) => c.id === containerId);
+    const targetPane = getPane(targetPaneId);
+    if (!container || !targetPane) return;
+
+    const targetPanel = targetPane.panel;
+    if (targetPanel === "bottom") {
+      moveContainerToPane(containerId, targetPaneId);
+      return;
+    }
+    if (
+      (targetPanel === "left" || targetPanel === "right") &&
+      panesInPanel(targetPanel).length >= 2
+    ) {
+      moveContainerToPane(containerId, targetPaneId);
+      return;
+    }
+    if (container.paneId === targetPaneId && containersInPane(targetPaneId).length <= 1) {
+      return;
+    }
+
+    const insertPos = position === "left" || position === "top" ? "before" : "after";
+    const newPane = createPaneInPanel(targetPanel, {
+      refPaneId: targetPaneId,
+      position: insertPos,
+    });
+    if (targetPanel === "center") {
+      const dir: SplitDirection =
+        position === "left" || position === "right" ? "horizontal" : "vertical";
+      setCenterLayout((prev) => splitCenterLayout(prev, targetPaneId, newPane.id, dir, insertPos));
+    }
+    moveContainerToPane(containerId, newPane.id);
+  };
+
+  const visiblePanesOrdered = (): PaneNode[] => {
+    const out: PaneNode[] = [];
+    if (isPanelVisible("left")) out.push(...panesInPanel("left"));
+    out.push(...panesInPanel("center"));
+    if (isPanelVisible("bottom")) out.push(...panesInPanel("bottom"));
+    if (isPanelVisible("right")) out.push(...panesInPanel("right"));
+    return out;
+  };
+
+  const focusAdjacentPane = (delta: 1 | -1) => {
+    const list = visiblePanesOrdered();
+    if (list.length <= 1) return;
+    const idx = list.findIndex((p) => p.id === activePaneId());
+    const next = list[(idx < 0 ? 0 : idx + delta + list.length) % list.length];
+    if (next) focusPane(next.id);
+  };
+
+  const focusPaneDirection = (dir: "left" | "right" | "up" | "down") => {
+    const curPane = getPane(activePaneId());
+    if (!curPane) return;
+    const panel = curPane.panel;
+    const siblings = panesInPanel(panel);
+    const sIdx = siblings.findIndex((p) => p.id === curPane.id);
+
+    if (dir === "up" || dir === "down") {
+      if (panel === "left" || panel === "right") {
+        const nextIdx = sIdx + (dir === "down" ? 1 : -1);
+        if (nextIdx >= 0 && nextIdx < siblings.length) {
+          focusPane(siblings[nextIdx].id);
+          return;
+        }
+      }
+      if (dir === "down" && panel === "center" && isPanelVisible("bottom")) {
+        const b = panesInPanel("bottom")[0];
+        if (b) focusPane(b.id);
+        return;
+      }
+      if (dir === "up" && panel === "bottom") {
+        focusMainPanel();
+        return;
+      }
+      return;
+    }
+
+    if (panel === "center") {
+      const nextIdx = sIdx + (dir === "right" ? 1 : -1);
+      if (nextIdx >= 0 && nextIdx < siblings.length) {
+        focusPane(siblings[nextIdx].id);
+        return;
+      }
+      if (dir === "left" && isPanelVisible("left")) {
+        const l =
+          panesInPanel("left").find((p) => p.id === lastPaneByPanel().left) ??
+          panesInPanel("left")[0];
+        if (l) focusPane(l.id);
+        return;
+      }
+      if (dir === "right" && isPanelVisible("right")) {
+        const r =
+          panesInPanel("right").find((p) => p.id === lastPaneByPanel().right) ??
+          panesInPanel("right")[0];
+        if (r) focusPane(r.id);
+        return;
+      }
+      return;
+    }
+
+    if (panel === "left" && dir === "right") {
+      const firstCenter = panesInPanel("center")[0];
+      if (firstCenter) focusPane(firstCenter.id);
+      return;
+    }
+    if (panel === "right" && dir === "left") {
+      const centerList = panesInPanel("center");
+      const lastCenter = centerList[centerList.length - 1];
+      if (lastCenter) focusPane(lastCenter.id);
+      return;
+    }
+    if (panel === "bottom") {
+      if (dir === "left" && isPanelVisible("left")) {
+        const l = panesInPanel("left")[0];
+        if (l) focusPane(l.id);
+      } else if (dir === "right" && isPanelVisible("right")) {
+        const r = panesInPanel("right")[0];
+        if (r) focusPane(r.id);
+      }
+    }
+  };
+
+  const moveActiveContainerToNextPane = () => {
+    const active = activeContainerInPane(activePaneId());
+    if (!active) return;
+    const list = visiblePanesOrdered();
+    if (list.length <= 1) return;
+    const idx = list.findIndex((p) => p.id === active.paneId);
+    const next = list[(idx < 0 ? 0 : idx + 1) % list.length];
+    if (next && next.id !== active.paneId) {
+      moveContainerToPane(active.id, next.id);
+    }
   };
 
   const openContainerKindInPane = (paneId: string, kind: ContainerKind) => {
@@ -600,7 +1034,7 @@ export function createWindowStore() {
           ? "Properties"
           : pluginDef?.title ?? kind;
     const created: ContainerTab = {
-      id: `container-${kind}-${containerCounter++}`,
+      id: nextUid(`container-${kind}`),
       kind,
       paneId,
       title,
@@ -643,6 +1077,7 @@ export function createWindowStore() {
       left_width: leftPanelWidth(),
       right_width: rightPanelWidth(),
       bottom_height: bottomPanelHeight(),
+      center_layout: centerLayout(),
       created_at: overrides?.created_at ?? sessionCreatedAt(),
       updated_at: now,
     };
@@ -691,15 +1126,22 @@ export function createWindowStore() {
       await loadFolder(rec.root_dir);
     }
 
-    // Rehydrate Panes (ensure all 4 panels have at least 1 pane structure if referenced)
-    const nextPanes: PaneNode[] = rec.panes.map((p) => ({
-      id: p.id,
-      panel: (p.panel as PanelId) || "center",
-      activeContainerId: p.active_container_id ?? null,
-    }));
+    // Rehydrate Panes (deduplicated by id; ensure all 4 panels have at least 1 pane)
+    const seenPaneIds = new Set<string>();
+    const nextPanes: PaneNode[] = [];
+    for (const p of rec.panes) {
+      if (seenPaneIds.has(p.id)) continue;
+      seenPaneIds.add(p.id);
+      nextPanes.push({
+        id: p.id,
+        panel: (p.panel as PanelId) || "center",
+        activeContainerId: p.active_container_id ?? null,
+      });
+    }
     const ensurePanelPane = (panel: PanelId, fallbackId: string) => {
       if (!nextPanes.some((p) => p.panel === panel)) {
         nextPanes.push({ id: fallbackId, panel, activeContainerId: null });
+        seenPaneIds.add(fallbackId);
       }
     };
     ensurePanelPane("left", "pane-left-1");
@@ -712,9 +1154,20 @@ export function createWindowStore() {
       if (p.weight && Number.isFinite(p.weight)) nextWeights[p.id] = p.weight;
     }
 
+    const seenContainerIds = new Set<string>();
+    const seenEditorPaths = new Set<string>();
     const nextContainers: ContainerTab[] = [];
     for (const c of rec.containers) {
+      if (seenContainerIds.has(c.id)) continue;
+      if (c.kind === "editor" && c.path && seenEditorPaths.has(c.path)) continue;
+      seenContainerIds.add(c.id);
+      const validPaneId = seenPaneIds.has(c.pane_id)
+        ? c.pane_id
+        : (nextPanes.find((p) => p.panel === (c.kind === "editor" ? "center" : "left"))?.id ??
+          nextPanes[0].id);
+
       if (c.kind === "editor") {
+        if (c.path) seenEditorPaths.add(c.path);
         let text = c.draft_content ?? "";
         let dirtyFlag = c.dirty;
         if (c.path && !c.dirty) {
@@ -726,20 +1179,23 @@ export function createWindowStore() {
             text = c.draft_content ?? "";
           }
         }
+        const isBlank =
+          !c.path && !text && !dirtyFlag && (c.title === "New tab" || c.title === "Untitled");
         nextContainers.push({
           id: c.id,
           kind: "editor",
-          paneId: c.pane_id,
-          title: c.title,
+          paneId: validPaneId,
+          title: isBlank ? "New tab" : c.title,
           path: c.path ?? null,
           content: text,
           dirty: dirtyFlag,
+          isBlank,
         });
       } else {
         nextContainers.push({
           id: c.id,
           kind: c.kind,
-          paneId: c.pane_id,
+          paneId: validPaneId,
           title: c.title,
         });
       }
@@ -753,7 +1209,17 @@ export function createWindowStore() {
       centerPane.activeContainerId = fresh.id;
     }
 
+    const centerPaneIds = nextPanes.filter((p) => p.panel === "center").map((p) => p.id);
+    const validCenterSet = new Set(centerPaneIds);
+    const parsedLayout = validateCenterLayout(rec.center_layout, validCenterSet);
+    const layoutLeaves = parsedLayout ? new Set(collectCenterLayoutLeaves(parsedLayout)) : new Set<string>();
+    const restoredCenterLayout =
+      parsedLayout && centerPaneIds.every((id) => layoutLeaves.has(id))
+        ? parsedLayout
+        : buildCenterLayoutFromPanes(centerPaneIds);
+
     setPanes(nextPanes);
+    setCenterLayout(restoredCenterLayout);
     setPaneWeights(nextWeights);
     setContainers(nextContainers);
 
@@ -773,9 +1239,10 @@ export function createWindowStore() {
       bottom: nextPanes.find((p) => p.panel === "bottom")?.id ?? "pane-bottom-1",
     });
 
-    setLeftVisible(rec.left_visible);
-    setRightVisible(rec.right_visible);
-    setBottomVisible(rec.bottom_visible);
+    const mobileNow = isMobile() || isMobileUI();
+    setLeftVisible(mobileNow ? false : rec.left_visible);
+    setRightVisible(mobileNow ? false : rec.right_visible);
+    setBottomVisible(mobileNow ? false : rec.bottom_visible);
     if (rec.left_width >= 160) setLeftPanelWidth(rec.left_width);
     if (rec.right_width >= 160) setRightPanelWidth(rec.right_width);
     if (rec.bottom_height >= 100) setBottomPanelHeight(rec.bottom_height);
@@ -906,22 +1373,111 @@ export function createWindowStore() {
     setSessionModalOpen(true);
   };
 
+  const captureInheritedPanelLayout = (): InheritedPanelLayout => {
+    const sidePanes = panes().filter((p) => p.panel !== "center");
+    const sidePaneIds = new Set(sidePanes.map((p) => p.id));
+    const sideContainers = containers().filter(
+      (c) => sidePaneIds.has(c.paneId) && c.kind !== "editor",
+    );
+    return {
+      left_visible: leftVisible(),
+      right_visible: rightVisible(),
+      bottom_visible: bottomVisible(),
+      left_width: leftPanelWidth(),
+      right_width: rightPanelWidth(),
+      bottom_height: bottomPanelHeight(),
+      panes: sidePanes.map((p) => ({
+        id: p.id,
+        panel: p.panel,
+        active_container_id: p.activeContainerId,
+        weight: paneWeight(p.id),
+      })),
+      containers: sideContainers.map((c) => ({
+        id: c.id,
+        kind: c.kind,
+        pane_id: c.paneId,
+        title: c.title,
+        path: c.path ?? null,
+        draft_content: null,
+        dirty: false,
+      })),
+    };
+  };
+
+  const detachTabToNewWindow = async (
+    containerId: string,
+    screenX?: number,
+    screenY?: number,
+  ) => {
+    const target = containers().find((c) => c.id === containerId);
+    if (!target || target.kind !== "editor") return;
+
+    if (target.dirty && target.path) {
+      await saveContainer(target, true);
+    }
+
+    const inherited = captureInheritedPanelLayout();
+    await openNewWindow(rootDir(), target.path ?? null, {
+      draftTitle: target.path ? null : target.isBlank ? null : target.title,
+      draftContent: target.path ? null : target.isBlank ? null : (target.content ?? ""),
+      inheritedLayout: inherited,
+      screenX: screenX ?? null,
+      screenY: screenY ?? null,
+    });
+
+    // Remove the detached tab from this window (if it's the last editor tab, reset to clean blank tab)
+    if (editorContainers().length <= 1) {
+      updateContainer(target.id, {
+        path: null,
+        title: "New tab",
+        content: "",
+        dirty: false,
+        isBlank: true,
+      });
+      setFileLoadVersion((v) => v + 1);
+    } else {
+      await closeTab(target.id);
+    }
+  };
+
   const startContainerDrag = (containerId: string, e: PointerEvent) => {
-    if (e.button !== 0) return;
+    // Do not hijack touch scrolling on iOS drawer tab strips
+    if (e.pointerType === "touch" || e.button !== 0) return;
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest("button")) return;
 
     const container = containers().find((c) => c.id === containerId);
     if (!container) return;
 
+    // Prevent WebKit text selection inside tab title while dragging
+    e.preventDefault();
+    const captureEl = e.currentTarget as HTMLElement | null;
+    const pointerId = e.pointerId;
+    try {
+      captureEl?.setPointerCapture(pointerId);
+    } catch {
+      // Ignore capture errors on synthetic events
+    }
+
     const startX = e.clientX;
     const startY = e.clientY;
     let active = false;
 
+    const isOutsideViewport = (x: number, y: number) =>
+      container.kind === "editor" &&
+      isTauriRuntime() &&
+      (x < -18 || x > window.innerWidth + 18 || y < -18 || y > window.innerHeight + 18);
+
     const detectDropTarget = (x: number, y: number) => {
+      const outsideWindow = isOutsideViewport(x, y);
+      if (outsideWindow) {
+        return { hoverPanel: null, hoverPaneId: null, dropPosition: null, outsideWindow: true };
+      }
+
       const els = document.elementsFromPoint(x, y);
       let hoverPanel: PanelId | null = null;
       let hoverPaneId: string | null = null;
+      let hoverPaneEl: Element | null = null;
       for (const el of els) {
         const panelAttr = el.getAttribute("data-drop-panel") as PanelId | null;
         if (panelAttr) {
@@ -931,17 +1487,62 @@ export function createWindowStore() {
         const paneAttr = el.getAttribute("data-drop-pane");
         if (paneAttr && !hoverPaneId) {
           hoverPaneId = paneAttr;
+          hoverPaneEl = el;
         }
       }
-      return { hoverPanel, hoverPaneId };
+
+      let dropPosition: PaneDropPosition | null = null;
+      if (!hoverPanel && hoverPaneId && hoverPaneEl) {
+        const targetPane = getPane(hoverPaneId);
+        const hoveringHeader = els.some((el) => el.classList?.contains("nib-dock-header"));
+        if (targetPane) {
+          const isOnlySelf =
+            container.paneId === hoverPaneId && containersInPane(hoverPaneId).length <= 1;
+          const rect = hoverPaneEl.getBoundingClientRect();
+          if (hoveringHeader) {
+            if (!isOnlySelf) dropPosition = "center";
+          } else if (targetPane.panel === "center") {
+            const relX = (x - rect.left) / Math.max(1, rect.width);
+            const relY = (y - rect.top) / Math.max(1, rect.height);
+            const dLeft = relX;
+            const dRight = 1 - relX;
+            const dTop = relY;
+            const dBottom = 1 - relY;
+            const minEdge = Math.min(dLeft, dRight, dTop, dBottom);
+            if (!isOnlySelf && minEdge < 0.25) {
+              if (minEdge === dLeft) dropPosition = "left";
+              else if (minEdge === dRight) dropPosition = "right";
+              else if (minEdge === dTop) dropPosition = "top";
+              else dropPosition = "bottom";
+            } else if (!isOnlySelf) {
+              dropPosition = "center";
+            }
+          } else if (targetPane.panel === "left" || targetPane.panel === "right") {
+            const canSplitSide = panesInPanel(targetPane.panel).length < 2 && !isOnlySelf;
+            const relY = (y - rect.top) / Math.max(1, rect.height);
+            if (canSplitSide && relY < 0.28) dropPosition = "top";
+            else if (canSplitSide && relY > 0.72) dropPosition = "bottom";
+            else if (!isOnlySelf) dropPosition = "center";
+          } else {
+            // Bottom panel: tab merge only (never splits)
+            if (!isOnlySelf) dropPosition = "center";
+          }
+        }
+      }
+
+      return { hoverPanel, hoverPaneId, dropPosition, outsideWindow: false };
     };
 
     const onMove = (ev: PointerEvent) => {
       if (!active) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
         active = true;
+        window.getSelection()?.removeAllRanges();
       }
-      const { hoverPanel, hoverPaneId } = detectDropTarget(ev.clientX, ev.clientY);
+      const { hoverPanel, hoverPaneId, dropPosition, outsideWindow } = detectDropTarget(
+        ev.clientX,
+        ev.clientY,
+      );
       setDragState({
         containerId,
         title: container.title,
@@ -950,6 +1551,8 @@ export function createWindowStore() {
         y: ev.clientY,
         hoverPaneId,
         hoverPanel,
+        dropPosition,
+        outsideWindow,
       });
     };
 
@@ -957,18 +1560,37 @@ export function createWindowStore() {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
       window.removeEventListener("pointercancel", onCancel, true);
+      try {
+        captureEl?.releasePointerCapture(pointerId);
+      } catch {
+        // Ignore release errors
+      }
     };
 
     const onUp = (ev: PointerEvent) => {
       cleanup();
       if (!active) return;
       lastDragFinishedAt = Date.now();
-      const { hoverPanel, hoverPaneId } = detectDropTarget(ev.clientX, ev.clientY);
+      const { hoverPanel, hoverPaneId, dropPosition, outsideWindow } = detectDropTarget(
+        ev.clientX,
+        ev.clientY,
+      );
       setDragState(null);
-      if (hoverPanel) {
+      if (outsideWindow) {
+        void detachTabToNewWindow(containerId, ev.screenX, ev.screenY);
+      } else if (hoverPanel) {
         moveContainerToPanel(containerId, hoverPanel);
-      } else if (hoverPaneId) {
-        moveContainerToPane(containerId, hoverPaneId);
+      } else if (hoverPaneId && dropPosition) {
+        if (
+          dropPosition === "left" ||
+          dropPosition === "right" ||
+          dropPosition === "top" ||
+          dropPosition === "bottom"
+        ) {
+          moveContainerToNewSplit(containerId, hoverPaneId, dropPosition);
+        } else {
+          moveContainerToPane(containerId, hoverPaneId);
+        }
       }
     };
 
@@ -1026,15 +1648,34 @@ export function createWindowStore() {
     }
   };
 
-  const closePane = async (paneId: string) => {
-    const pane = getPane(paneId);
+  const closePane = async (paneId?: string) => {
+    const targetId = paneId ?? activePaneId();
+    const pane = getPane(targetId);
     if (!pane) return;
-    const siblings = panesInPanel(pane.panel).filter((p) => p.id !== paneId);
-    if (siblings.length === 0) return;
+    const siblings = panesInPanel(pane.panel).filter((p) => p.id !== targetId);
+    if (siblings.length === 0) {
+      if (pane.panel !== "center") {
+        setPanelVisible(pane.panel, false);
+        focusMainPanel();
+      }
+      return;
+    }
     const fallbackPane = siblings[0];
 
-    const hosted = containersInPane(paneId);
+    const hosted = containersInPane(targetId);
+    const unsavedScratch = hosted.filter(
+      (c) => c.kind === "editor" && !c.path && !c.isBlank && (c.content ?? "").trim().length > 0,
+    );
+    if (unsavedScratch.length > 0) {
+      const ok = await confirmDialog(
+        `Discard ${unsavedScratch.length} unsaved scratch note(s)?`,
+        "Discard",
+      );
+      if (!ok) return;
+    }
+
     for (const c of hosted) {
+      clearAutoSave(c.id);
       if (c.kind === "editor" && c.dirty && c.path) {
         await saveContainer(c, true);
       }
@@ -1064,32 +1705,54 @@ export function createWindowStore() {
       }
     }
 
-    setPanes((prev) => prev.filter((p) => p.id !== paneId));
-    if (activePaneId() === paneId) {
+    if (pane.panel === "center") removeCenterPaneFromLayout(targetId);
+    setPanes((prev) => prev.filter((p) => p.id !== targetId));
+    if (activePaneId() === targetId) {
       focusPane(fallbackPane.id);
     }
     setFileLoadVersion((v) => v + 1);
   };
 
-  const closeTab = async (id?: string) => {
+  const closeTab = async (
+    id?: string,
+    opts?: { skipSave?: boolean; skipConfirm?: boolean },
+  ) => {
     const activeInFocused = activeContainerInPane(activePaneId());
     const targetId = id ?? (activeInFocused?.kind === "editor" ? activeInFocused.id : activeEditorId());
     const target = containers().find((c) => c.id === targetId);
     if (!target || target.kind !== "editor") return;
 
-    if (target.dirty && target.path) {
+    if (
+      !opts?.skipConfirm &&
+      !target.path &&
+      !target.isBlank &&
+      (target.content ?? "").trim().length > 0
+    ) {
+      const ok = await confirmDialog("Discard unsaved scratch note?", "Discard");
+      if (!ok) return;
+    }
+
+    clearAutoSave(target.id);
+    if (!opts?.skipSave && target.dirty && target.path) {
       await saveContainer(target, true);
     }
 
     const allEditors = editorContainers();
     if (allEditors.length <= 1) {
-      if (!target.path && (target.content ?? "") === "") {
+      if (!target.path && (target.content ?? "") === "" && !opts?.skipSave) {
         if (isTauriRuntime()) {
           await getCurrentWindow().close();
         }
         return;
       }
-      updateContainer(target.id, { path: null, title: "Untitled", content: "", dirty: false });
+      updateContainer(target.id, {
+        path: null,
+        title: "New tab",
+        content: "",
+        dirty: false,
+        isBlank: true,
+        contentRev: (target.contentRev ?? 0) + 1,
+      });
       setFileLoadVersion((v) => v + 1);
       return;
     }
@@ -1098,16 +1761,21 @@ export function createWindowStore() {
     const panel = panelOfPane(paneId);
     const samePaneList = containersInPane(paneId);
     const idx = samePaneList.findIndex((c) => c.id === target.id);
+    const wasActiveInPane = getPane(paneId)?.activeContainerId === target.id;
+    const wasActiveEditor = activeEditorId() === target.id;
 
     setContainers((prev) => prev.filter((c) => c.id !== target.id));
 
     const remaining = containersInPane(paneId);
     if (remaining.length > 0) {
-      const next = remaining[Math.min(idx, remaining.length - 1)];
-      updatePane(paneId, { activeContainerId: next.id });
-      if (next.kind === "editor") setActiveEditorId(next.id);
+      if (wasActiveInPane) {
+        const next = remaining[Math.min(idx, remaining.length - 1)];
+        updatePane(paneId, { activeContainerId: next.id });
+        if (wasActiveEditor && next.kind === "editor") setActiveEditorId(next.id);
+      }
     } else if (panesInPanel(panel).length > 1) {
       const sibling = panesInPanel(panel).find((p) => p.id !== paneId);
+      if (panel === "center") removeCenterPaneFromLayout(paneId);
       setPanes((prev) => prev.filter((p) => p.id !== paneId));
       if (sibling && activePaneId() === paneId) {
         focusPane(sibling.id);
@@ -1116,7 +1784,7 @@ export function createWindowStore() {
       updatePane(paneId, { activeContainerId: null });
     }
 
-    if (activeEditorId() === target.id) {
+    if (wasActiveEditor && !editorContainers().some((c) => c.id === activeEditorId())) {
       const fallback = editorContainers()[0];
       if (fallback) {
         setActiveEditorId(fallback.id);
@@ -1124,6 +1792,48 @@ export function createWindowStore() {
       }
     }
     setFileLoadVersion((v) => v + 1);
+  };
+
+  const removeContainer = async (containerId?: string) => {
+    const targetId = containerId ?? activeContainerInPane(activePaneId())?.id;
+    if (!targetId) return;
+    const target = containers().find((c) => c.id === targetId);
+    if (!target) return;
+
+    if (target.kind === "editor") {
+      await closeTab(target.id);
+      return;
+    }
+
+    const paneId = target.paneId;
+    const panel = panelOfPane(paneId);
+    const samePaneList = containersInPane(paneId);
+    const idx = samePaneList.findIndex((c) => c.id === target.id);
+    const wasActive = getPane(paneId)?.activeContainerId === target.id;
+
+    setContainers((prev) => prev.filter((c) => c.id !== target.id));
+
+    const remaining = containersInPane(paneId);
+    if (remaining.length > 0) {
+      if (wasActive) {
+        const next = remaining[Math.min(idx, remaining.length - 1)];
+        updatePane(paneId, { activeContainerId: next.id });
+      }
+    } else if (panesInPanel(panel).length > 1) {
+      const sibling = panesInPanel(panel).find((p) => p.id !== paneId);
+      if (panel === "center") removeCenterPaneFromLayout(paneId);
+      setPanes((prev) => prev.filter((p) => p.id !== paneId));
+      if (sibling && activePaneId() === paneId) {
+        focusPane(sibling.id);
+      }
+    } else {
+      updatePane(paneId, { activeContainerId: null });
+      if (panel !== "center") {
+        setPanelVisible(panel, false);
+        focusMainPanel();
+      }
+    }
+    scheduleLiveSessionSync();
   };
 
   const cycleTabs = (delta: 1 | -1) => {
@@ -1148,72 +1858,123 @@ export function createWindowStore() {
   const nextTab = () => cycleTabs(1);
   const prevTab = () => cycleTabs(-1);
 
-  const openFile = async (path: string, line?: number | null) => {
+  const inFlightOpens = new Set<string>();
+
+  const openFile = async (
+    path: string,
+    line?: number | null,
+    explicitPaneId?: string,
+  ) => {
     const existing = editorContainers().find((c) => c.path === path);
     if (existing) {
-      await selectContainer(existing.id, true);
+      await selectContainer(existing.id, !isMobileUI());
       if (line && line > 0) setPendingJumpLine(line);
+      if (isMobileUI()) setLeftVisible(false);
       return;
     }
 
-    const current = activeEditorContainer();
-    if (current?.dirty && current.path) {
-      await saveContainer(current, true);
-    }
+    if (inFlightOpens.has(path)) return;
+    inFlightOpens.add(path);
 
-    const text = await readNote(path);
-    const reuseEmpty = current && !current.path && (current.content ?? "") === "";
-    if (reuseEmpty && current) {
-      updateContainer(current.id, {
-        path,
-        title: titleFromPath(path),
-        content: text,
-        dirty: false,
-      });
-      setActiveEditorId(current.id);
-      updatePane(current.paneId, { activeContainerId: current.id });
-      setFileLoadVersion((v) => v + 1);
-    } else {
-      const targetPaneId =
-        current?.paneId ?? lastPaneByPanel().center ?? panesInPanel("center")[0]?.id ?? "pane-main-1";
-      const newTab: ContainerTab = {
-        id: `container-editor-${containerCounter++}`,
-        kind: "editor",
-        paneId: targetPaneId,
-        path,
-        title: titleFromPath(path),
-        content: text,
-        dirty: false,
-      };
-      setContainers((prev) => [...prev, newTab]);
-      updatePane(targetPaneId, { activeContainerId: newTab.id });
-      setActiveEditorId(newTab.id);
-      setFileLoadVersion((v) => v + 1);
-    }
+    // Capture intended destination pane BEFORE async read so concurrent focus shifts cannot misplace it
+    const capturedPaneId =
+      explicitPaneId ??
+      activeEditorContainer()?.paneId ??
+      lastPaneByPanel().center ??
+      panesInPanel("center")[0]?.id ??
+      "pane-main-1";
 
-    if (line && line > 0) {
-      setPendingJumpLine(line);
+    try {
+      const current = activeEditorContainer();
+      if (current?.dirty && current.path) {
+        await saveContainer(current, true);
+      }
+
+      const text = await readNote(path);
+
+      // Re-check after async read so rapid double-clicks / repeats never spawn duplicate tabs
+      const alreadyOpened = editorContainers().find((c) => c.path === path);
+      if (alreadyOpened) {
+        await selectContainer(alreadyOpened.id, !isMobileUI());
+        if (line && line > 0) setPendingJumpLine(line);
+        return;
+      }
+
+      const targetPaneId = getPane(capturedPaneId)
+        ? capturedPaneId
+        : (panesInPanel("center")[0]?.id ?? "pane-main-1");
+      const activeInTarget = activeContainerInPane(targetPaneId);
+      const reuseEmpty =
+        activeInTarget &&
+        activeInTarget.kind === "editor" &&
+        !activeInTarget.path &&
+        (activeInTarget.content ?? "") === "";
+
+      if (reuseEmpty && activeInTarget) {
+        updateContainer(activeInTarget.id, {
+          path,
+          title: titleFromPath(path),
+          content: text,
+          dirty: false,
+          isBlank: false,
+          contentRev: (activeInTarget.contentRev ?? 0) + 1,
+        });
+        setPanelVisible(panelOfPane(targetPaneId), true);
+        setActiveEditorId(activeInTarget.id);
+        setActivePaneId(targetPaneId);
+        setLastPaneByPanel((prev) => ({ ...prev, [panelOfPane(targetPaneId)]: targetPaneId }));
+        updatePane(targetPaneId, { activeContainerId: activeInTarget.id });
+        setFileLoadVersion((v) => v + 1);
+      } else {
+        const newTab: ContainerTab = {
+          id: nextUid("container-editor"),
+          kind: "editor",
+          paneId: targetPaneId,
+          path,
+          title: titleFromPath(path),
+          content: text,
+          dirty: false,
+          isBlank: false,
+          contentRev: 1,
+        };
+        setContainers((prev) => [...prev, newTab]);
+        setPanelVisible(panelOfPane(targetPaneId), true);
+        updatePane(targetPaneId, { activeContainerId: newTab.id });
+        setActiveEditorId(newTab.id);
+        setActivePaneId(targetPaneId);
+        setLastPaneByPanel((prev) => ({ ...prev, [panelOfPane(targetPaneId)]: targetPaneId }));
+        setFileLoadVersion((v) => v + 1);
+      }
+
+      if (line && line > 0) {
+        setPendingJumpLine(line);
+      }
+      if (isMobileUI()) {
+        setLeftVisible(false);
+      }
+      const local = await getLocalState();
+      await saveLocalState({ ...local, last_opened_file: path });
+      scheduleLiveSessionSync();
+      pluginRegistry.emit("file:open", { path });
+    } finally {
+      inFlightOpens.delete(path);
     }
-    if (typeof window !== "undefined" && window.innerWidth <= 768) {
-      setLeftVisible(false);
-    }
-    const local = await getLocalState();
-    await saveLocalState({ ...local, last_opened_file: path });
-    scheduleLiveSessionSync();
-    pluginRegistry.emit("file:open", { path });
   };
 
   const onEditorContentChange = (next: string, containerId?: string) => {
     const id = containerId ?? activeEditorId();
-    updateContainer(id, { content: next, dirty: true });
+    const cur = containers().find((c) => c.id === id);
+    const nextRev = (cur?.contentRev ?? 0) + 1;
+    updateContainer(id, { content: next, dirty: true, contentRev: nextRev });
     const delay = config().editor.auto_save_ms;
-    const tab = containers().find((c) => c.id === id);
-    if (delay > 0 && tab?.path) {
-      if (autoSaveTimer !== undefined) window.clearTimeout(autoSaveTimer);
-      autoSaveTimer = window.setTimeout(() => {
+    if (delay > 0 && cur?.path) {
+      clearAutoSave(id);
+      const timer = window.setTimeout(() => {
+        autoSaveTimers.delete(id);
         const latest = containers().find((c) => c.id === id);
-        if (latest) void saveContainer(latest, true);
+        if (latest && latest.dirty && latest.path) void saveContainer(latest, true);
       }, delay);
+      autoSaveTimers.set(id, timer);
     }
   };
 
@@ -1278,15 +2039,29 @@ export function createWindowStore() {
     }
   };
 
+  const remapTabPaths = (oldPrefix: string, newPrefix: string) => {
+    const normOld = oldPrefix.replace(/\/+$/, "");
+    const normNew = newPrefix.replace(/\/+$/, "");
+    setContainers((prev) =>
+      prev.map((c) => {
+        if (!c.path) return c;
+        if (c.path === normOld) {
+          return { ...c, path: normNew, title: titleFromPath(normNew) };
+        }
+        if (c.path.startsWith(`${normOld}/`)) {
+          const nextPath = `${normNew}${c.path.slice(normOld.length)}`;
+          return { ...c, path: nextPath, title: titleFromPath(nextPath) };
+        }
+        return c;
+      }),
+    );
+  };
+
   const renameItem = async (oldPath: string, newName: string) => {
     if (!newName.trim()) return;
     try {
       const updated = await renamePath(oldPath, newName.trim());
-      setContainers((prev) =>
-        prev.map((c) =>
-          c.path === oldPath ? { ...c, path: updated, title: titleFromPath(updated) } : c,
-        ),
-      );
+      remapTabPaths(oldPath, updated);
       await refreshTree();
     } catch (err) {
       showToast(String(err));
@@ -1295,10 +2070,17 @@ export function createWindowStore() {
 
   const deleteItem = async (path: string) => {
     try {
+      const norm = path.replace(/\/+$/, "");
+      const affected = editorContainers().filter(
+        (c) => c.path && (c.path === norm || c.path.startsWith(`${norm}/`)),
+      );
+      // Cancel pending autosave timers BEFORE deleting so a dirty deleted file is never recreated
+      for (const tab of affected) {
+        clearAutoSave(tab.id);
+      }
       await deleteNote(path);
-      const openTab = editorContainers().find((c) => c.path === path);
-      if (openTab) {
-        await closeTab(openTab.id);
+      for (const tab of affected) {
+        await closeTab(tab.id, { skipSave: true, skipConfirm: true });
       }
       await refreshTree();
     } catch (err) {
@@ -1309,6 +2091,16 @@ export function createWindowStore() {
   const moveItems = async (sources: string[], targetDir: string) => {
     try {
       const moved = await movePaths(sources, targetDir);
+      const normTarget = targetDir.replace(/\/+$/, "");
+      for (const src of sources) {
+        const base = src.split("/").pop();
+        if (base) {
+          const expected = `${normTarget}/${base}`;
+          if (moved.includes(expected)) {
+            remapTabPaths(src, expected);
+          }
+        }
+      }
       await refreshTree();
       showToast(`Moved ${moved.length}`);
     } catch (err) {
@@ -1334,6 +2126,204 @@ export function createWindowStore() {
     }
   };
 
+  const revealItem = async (path: string) => {
+    try {
+      await revealInFileManager(path);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const copyToClipboard = async (text: string, label = "Copied") => {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(label);
+    } catch {
+      showToast("Copy failed");
+    }
+  };
+
+  const toRelativePath = (fullPath: string): string => {
+    const root = rootDir();
+    if (!root) return fullPath;
+    const normRoot = root.replace(/\/+$/, "");
+    if (fullPath === normRoot) return ".";
+    if (fullPath.startsWith(`${normRoot}/`)) return fullPath.slice(normRoot.length + 1);
+    return fullPath;
+  };
+
+  const BINARY_EXTENSIONS = new Set([
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "ico", "tiff", "avif",
+    "pdf", "mp4", "mov", "mkv", "webm", "avi", "mp3", "wav", "m4a", "flac", "ogg",
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "app", "exe",
+    "woff", "woff2", "ttf", "otf", "eot", "sqlite", "db", "bin", "o", "a", "so", "dylib",
+  ]);
+
+  const isBinaryFileName = (name: string): boolean => {
+    const idx = name.lastIndexOf(".");
+    if (idx <= 0) return false;
+    return BINARY_EXTENSIONS.has(name.slice(idx + 1).toLowerCase());
+  };
+
+  const isPathManuallyHidden = (fullPath: string): boolean => {
+    const hidden = config().explorer.hidden_paths ?? [];
+    if (hidden.length === 0) return false;
+    const rel = toRelativePath(fullPath);
+    return hidden.includes(rel) || hidden.includes(fullPath);
+  };
+
+  const isExtensionHidden = (name: string): boolean => {
+    const exts = config().explorer.hidden_extensions ?? [];
+    if (exts.length === 0) return false;
+    const idx = name.lastIndexOf(".");
+    if (idx <= 0) return false;
+    const ext = name.slice(idx + 1).toLowerCase();
+    return exts.some((e) => e.replace(/^\./, "").toLowerCase() === ext);
+  };
+
+  const toggleExplorerHidden = async () => {
+    const cur = config();
+    const next = !cur.explorer.show_hidden;
+    await updateConfig({
+      ...cur,
+      explorer: { ...cur.explorer, show_hidden: next },
+    });
+    showToast(next ? "Hidden files: Shown" : "Hidden files: Hidden");
+  };
+
+  const toggleExplorerIgnored = async () => {
+    const cur = config();
+    const next = !cur.explorer.show_ignored;
+    await updateConfig({
+      ...cur,
+      explorer: { ...cur.explorer, show_ignored: next },
+    });
+    showToast(next ? "Gitignored files: Shown" : "Gitignored files: Hidden");
+  };
+
+  const toggleHiddenPath = async (fullPath: string) => {
+    const cur = config();
+    const rel = toRelativePath(fullPath);
+    const prev = cur.explorer.hidden_paths ?? [];
+    const exists = prev.includes(rel) || prev.includes(fullPath);
+    const nextList = exists
+      ? prev.filter((p) => p !== rel && p !== fullPath)
+      : [...prev, rel];
+    await updateConfig({
+      ...cur,
+      explorer: { ...cur.explorer, hidden_paths: nextList },
+    });
+    showToast(exists ? `Unhid ${rel}` : `Hid ${rel} (press H to toggle)`);
+  };
+
+  const toggleHiddenExtension = async (rawExt: string) => {
+    const ext = rawExt.replace(/^\./, "").trim().toLowerCase();
+    if (!ext) return;
+    const cur = config();
+    const prev = (cur.explorer.hidden_extensions ?? []).map((e) =>
+      e.replace(/^\./, "").toLowerCase(),
+    );
+    const exists = prev.includes(ext);
+    const nextList = exists ? prev.filter((e) => e !== ext) : [...prev, ext];
+    await updateConfig({
+      ...cur,
+      explorer: { ...cur.explorer, hidden_extensions: nextList },
+    });
+    showToast(exists ? `Showing .${ext} files` : `Hiding .${ext} files (press H to toggle)`);
+  };
+
+  const openFileInNewTab = async (path: string, targetPaneId?: string) => {
+    // Reuse existing tab for the same canonical path so two tabs never hold diverging buffers
+    const existing = editorContainers().find((c) => c.path === path);
+    if (existing) {
+      await selectContainer(existing.id, !isMobileUI());
+      return;
+    }
+    const paneId =
+      targetPaneId ??
+      (focusedPanel() === "center" ? activePaneId() : lastPaneByPanel().center) ??
+      panesInPanel("center")[0]?.id ??
+      "pane-main-1";
+    const text = await readNote(path);
+    const recheck = editorContainers().find((c) => c.path === path);
+    if (recheck) {
+      await selectContainer(recheck.id, !isMobileUI());
+      return;
+    }
+    const newTab: ContainerTab = {
+      id: nextUid("container-editor"),
+      kind: "editor",
+      paneId,
+      path,
+      title: titleFromPath(path),
+      content: text,
+      dirty: false,
+      isBlank: false,
+      contentRev: 1,
+    };
+    setContainers((prev) => [...prev, newTab]);
+    setPanelVisible(panelOfPane(paneId), true);
+    updatePane(paneId, { activeContainerId: newTab.id });
+    setActiveEditorId(newTab.id);
+    setActivePaneId(paneId);
+    setLastPaneByPanel((prev) => ({ ...prev, [panelOfPane(paneId)]: paneId }));
+    setFileLoadVersion((v) => v + 1);
+    scheduleLiveSessionSync();
+    if (!isMobileUI()) {
+      queueMicrotask(() => editorFocusMap.get(newTab.id)?.());
+    }
+  };
+
+  const openFileInSplit = async (path: string, direction: SplitDirection = "horizontal") => {
+    const mainPaneId =
+      (focusedPanel() === "center" ? activePaneId() : lastPaneByPanel().center) ??
+      panesInPanel("center")[0]?.id ??
+      "pane-main-1";
+
+    const existing = editorContainers().find((c) => c.path === path);
+    if (existing) {
+      // If already open in another pane, focus it cleanly; if in same pane with siblings, move it to a new split
+      if (existing.paneId !== mainPaneId) {
+        await selectContainer(existing.id, !isMobileUI());
+        return;
+      }
+      if (containersInPane(mainPaneId).length > 1) {
+        const pos = direction === "horizontal" ? "right" : "bottom";
+        moveContainerToNewSplit(existing.id, mainPaneId, pos);
+      } else {
+        await selectContainer(existing.id, !isMobileUI());
+      }
+      return;
+    }
+
+    const newPaneId = splitPane(mainPaneId, direction);
+    await openFile(path, null, newPaneId ?? undefined);
+  };
+
+  const closeOtherTabs = async (keepTabId: string) => {
+    const keep = containers().find((c) => c.id === keepTabId);
+    if (!keep) return;
+    const others = containersInPane(keep.paneId).filter(
+      (c) => c.kind === "editor" && c.id !== keepTabId,
+    );
+    for (const c of others) {
+      await closeTab(c.id);
+    }
+    await selectContainer(keepTabId, true);
+  };
+
+  const closeTabsToRight = async (tabId: string) => {
+    const target = containers().find((c) => c.id === tabId);
+    if (!target) return;
+    const list = containersInPane(target.paneId);
+    const idx = list.findIndex((c) => c.id === tabId);
+    if (idx < 0) return;
+    const toClose = list.slice(idx + 1).filter((c) => c.kind === "editor");
+    for (const c of toClose) {
+      await closeTab(c.id);
+    }
+  };
+
   const openFolderPicker = async () => {
     const picked = await pickFolderDialog();
     if (!picked) return;
@@ -1341,7 +2331,9 @@ export function createWindowStore() {
   };
 
   const openAnotherWindow = async (dir?: string | null, file?: string | null) => {
-    await openNewWindow(dir ?? rootDir(), file ?? null);
+    await openNewWindow(dir ?? rootDir(), file ?? null, {
+      inheritedLayout: captureInheritedPanelLayout(),
+    });
   };
 
   const updateConfig = async (next: AppConfig) => {
@@ -1405,7 +2397,27 @@ export function createWindowStore() {
 
   const toggleStatusbar = async () => {
     const cur = config();
-    await updateConfig({ ...cur, ui: { ...cur.ui, show_statusbar: !cur.ui.show_statusbar } });
+    const vis = cur.statusbar?.visibility ?? (cur.ui.show_statusbar ? "always" : "hidden");
+    if (vis === "command" || vis === "hover") {
+      setStatusbarCommandShown((prev) => !prev);
+      return;
+    }
+    const nextVis = vis === "always" ? "hidden" : "always";
+    await updateConfig({
+      ...cur,
+      ui: { ...cur.ui, show_statusbar: nextVis !== "hidden" },
+      statusbar: { ...(cur.statusbar ?? DEFAULT_CONFIG.statusbar), visibility: nextVis },
+    });
+  };
+
+  const toggleAnimations = async () => {
+    const cur = config();
+    const next = !(cur.appearance.animations !== false);
+    await updateConfig({
+      ...cur,
+      appearance: { ...cur.appearance, animations: next },
+    });
+    showToast(next ? "Animations: On" : "Animations: Off");
   };
 
   const openSearch = (mode: SearchMode) => {
@@ -1427,7 +2439,146 @@ export function createWindowStore() {
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setMobileTabsOpen(false);
+    setVaultSetupOpen(false);
+    setShortcutsOpen(false);
     setSettingsOpen(true);
+  };
+
+  const startScratchNote = (containerId?: string) => {
+    const id = containerId ?? activeEditorId();
+    updateContainer(id, { isBlank: false, title: "Untitled" });
+    setFileLoadVersion((v) => v + 1);
+    queueMicrotask(() => editorFocusMap.get(id)?.());
+  };
+
+  const openAddContainerModal = (paneId?: string) => {
+    setSearchModalOpen(false);
+    setCommandPaletteOpen(false);
+    setSettingsOpen(false);
+    setSessionModalOpen(false);
+    setShortcutsOpen(false);
+    setVaultSetupOpen(false);
+    setAddContainerPaneId(paneId ?? activePaneId());
+  };
+
+  const openShortcuts = () => {
+    setSearchModalOpen(false);
+    setCommandPaletteOpen(false);
+    setSettingsOpen(false);
+    setSessionModalOpen(false);
+    setVaultSetupOpen(false);
+    setMobileTabsOpen(false);
+    setShortcutsOpen((prev) => !prev);
+  };
+
+  const openVaultSetup = () => {
+    setSearchModalOpen(false);
+    setCommandPaletteOpen(false);
+    setSettingsOpen(false);
+    setSessionModalOpen(false);
+    setShortcutsOpen(false);
+    setMobileTabsOpen(false);
+    setVaultSetupOpen(true);
+  };
+
+  const refreshVaultInfo = async () => {
+    const info = await getVaultInfo();
+    setVaultInfo(info);
+    return info;
+  };
+
+  const runVaultSetup = async (payload: SetupVaultPayload) => {
+    setSyncStatus("syncing");
+    try {
+      const res = await setupVault(payload);
+      setVaultInfo(res.info);
+      if (res.info.state.vault_path) {
+        await loadFolder(res.info.state.vault_path);
+      }
+      if (res.sync_result) {
+        setSyncStatus("ok");
+        setSyncMessage(res.sync_result.message);
+        showToast(res.sync_result.message);
+      } else {
+        setSyncStatus("idle");
+        setSyncMessage(null);
+        showToast(`Vault ready (${res.info.state.mode})`);
+      }
+      return res;
+    } catch (err) {
+      setSyncStatus("error");
+      setSyncMessage(String(err));
+      throw err;
+    }
+  };
+
+  const saveVaultSyncSettings = async (payload: {
+    syncIntervalMin: number;
+    syncOnStartup: boolean;
+    commitMessageTemplate: string;
+    githubBranch?: string | null;
+    githubToken?: string | null;
+  }) => {
+    const info = await updateVaultSyncSettings(payload);
+    setVaultInfo(info);
+    return info;
+  };
+
+  const clearGithubPat = async () => {
+    const info = await clearGithubToken();
+    setVaultInfo(info);
+    return info;
+  };
+
+  let syncInFlight = false;
+  const syncNow = async (silent = false): Promise<SyncResult | null> => {
+    if (syncInFlight) return null;
+    syncInFlight = true;
+    setSyncStatus("syncing");
+    try {
+      // Flush dirty file-backed editors before syncing so latest edits are committed
+      for (const c of editorContainers()) {
+        if (c.dirty && c.path) {
+          await saveContainer(c, true);
+        }
+      }
+      const res = await syncVaultNow(rootDir());
+      setSyncStatus("ok");
+      setSyncMessage(res.message);
+      await refreshVaultInfo();
+
+      if (res.pulled > 0 || res.deleted_local > 0 || res.conflicts.length > 0) {
+        await refreshTree();
+        // Reload active clean editor tab if its backing file changed
+        const active = activeEditorContainer();
+        if (active?.path && !active.dirty) {
+          try {
+            const latest = await readNote(active.path);
+            if (latest !== active.content) {
+              updateContainer(active.id, { content: latest, dirty: false });
+              setFileLoadVersion((v) => v + 1);
+            }
+          } catch {
+            // File may have been removed remotely
+          }
+        }
+      }
+
+      if (!silent || res.conflicts.length > 0 || res.pulled > 0 || res.pushed > 0) {
+        showToast(res.message);
+      }
+      return res;
+    } catch (err) {
+      const msg = String(err);
+      setSyncStatus("error");
+      setSyncMessage(msg);
+      if (!silent) {
+        showToast(`Sync failed: ${msg}`);
+      }
+      return null;
+    } finally {
+      syncInFlight = false;
+    }
   };
 
   const refreshTrashCount = async () => {
@@ -1468,7 +2619,18 @@ export function createWindowStore() {
       { id: "nib:session-restore-last", title: "Restore Last Session", category: "Session", run: () => void restoreLastSession() },
       { id: "nib:next-tab", title: "Next Container", category: "Container", defaultKeybinding: "Mod-Shift-]", run: () => nextTab() },
       { id: "nib:prev-tab", title: "Previous Container", category: "Container", defaultKeybinding: "Mod-Shift-[", run: () => prevTab() },
-      { id: "nib:split-pane", title: "Split Pane", category: "Pane", run: () => splitPane() },
+      { id: "nib:move-container-next-pane", title: "Move Container to Next Pane", category: "Container", run: () => moveActiveContainerToNextPane() },
+      { id: "nib:add-container", title: "Add Container", category: "Container", run: () => openAddContainerModal() },
+      { id: "nib:remove-container", title: "Remove Container", category: "Container", run: () => void removeContainer() },
+      { id: "nib:split-pane", title: "Split Pane Right", category: "Pane", defaultKeybinding: "Mod-\\", run: () => splitPane(undefined, "horizontal") },
+      { id: "nib:split-pane-vertical", title: "Split Pane Down", category: "Pane", defaultKeybinding: "Mod-Alt-\\", run: () => splitPane(undefined, "vertical") },
+      { id: "nib:close-pane", title: "Close Pane", category: "Pane", defaultKeybinding: "Mod-Shift-\\", run: () => void closePane() },
+      { id: "nib:focus-next-pane", title: "Focus Next Pane", category: "Pane", defaultKeybinding: "Mod-Alt-Right", run: () => focusAdjacentPane(1) },
+      { id: "nib:focus-prev-pane", title: "Focus Previous Pane", category: "Pane", defaultKeybinding: "Mod-Alt-Left", run: () => focusAdjacentPane(-1) },
+      { id: "nib:focus-pane-left", title: "Focus Pane Left", category: "Pane", run: () => focusPaneDirection("left") },
+      { id: "nib:focus-pane-right", title: "Focus Pane Right", category: "Pane", run: () => focusPaneDirection("right") },
+      { id: "nib:focus-pane-up", title: "Focus Pane Up", category: "Pane", run: () => focusPaneDirection("up") },
+      { id: "nib:focus-pane-down", title: "Focus Pane Down", category: "Pane", run: () => focusPaneDirection("down") },
       { id: "nib:new-window", title: "New Window", category: "Window", defaultKeybinding: "Mod-Shift-n", run: () => void openAnotherWindow() },
       { id: "nib:open-folder", title: "Open Folder", category: "File", defaultKeybinding: "Mod-o", run: () => void openFolderPicker() },
       { id: "nib:toggle-left-panel", title: "Toggle Left Side Panel", category: "Panel", defaultKeybinding: "Mod-Shift-s", run: () => void togglePanel("left") },
@@ -1482,8 +2644,14 @@ export function createWindowStore() {
       { id: "nib:resize-panel-down", title: "Resize Panel: Down", category: "Panel", defaultKeybinding: "Ctrl-Alt-j", run: () => resizeFocusedPanel("down") },
       { id: "nib:focus-explorer", title: "Focus Explorer", category: "Container", run: () => focusKind("explorer") },
       { id: "nib:focus-properties", title: "Focus Properties", category: "Container", run: () => focusKind("properties") },
+      { id: "nib:toggle-explorer-hidden", title: "Toggle Hidden Files", category: "Explorer", run: () => void toggleExplorerHidden() },
+      { id: "nib:toggle-explorer-ignored", title: "Toggle Gitignored Files", category: "Explorer", run: () => void toggleExplorerIgnored() },
+      { id: "nib:explorer-change-dir", title: "Explorer: Change Directory", category: "Explorer", run: () => openChangeDirModal() },
+      { id: "nib:explorer-up-dir", title: "Explorer: Parent Directory", category: "Explorer", run: () => void explorerGoUp() },
+      { id: "nib:explorer-reset-dir", title: "Explorer: Reset to Workspace Root", category: "Explorer", run: () => resetExplorerDirectory() },
       { id: "nib:toggle-topbar", title: "Toggle Tab Bar", category: "View", run: () => void toggleTopbar() },
       { id: "nib:toggle-statusbar", title: "Toggle Status Bar", category: "View", run: () => void toggleStatusbar() },
+      { id: "nib:toggle-animations", title: "Toggle Animations", category: "View", run: () => void toggleAnimations() },
       { id: "nib:toggle-vim", title: "Toggle Vim Mode", category: "Editor", defaultKeybinding: "Mod-Shift-v", run: () => void toggleVimMode() },
       { id: "nib:cycle-render-mode", title: "Cycle Render Mode", category: "Editor", defaultKeybinding: "Mod-Shift-m", run: () => void cycleRenderMode() },
       { id: "nib:toggle-editor-width", title: "Toggle Editor Width", category: "Editor", run: () => void toggleEditorWidth() },
@@ -1494,6 +2662,9 @@ export function createWindowStore() {
       { id: "nib:search-files", title: "Find File", category: "Search", defaultKeybinding: "Mod-Shift-o", run: () => openSearch("files") },
       { id: "nib:search-content", title: "Search Content", category: "Search", defaultKeybinding: "Mod-Shift-f", run: () => openSearch("content") },
       { id: "nib:search-tags", title: "Search Tags", category: "Search", defaultKeybinding: "Mod-Shift-t", run: () => openSearch("tags") },
+      { id: "nib:sync-now", title: "Git: Sync Now", category: "Sync", defaultKeybinding: "Mod-Shift-g", run: () => void syncNow(false) },
+      { id: "nib:vault-setup", title: "Vault: Setup / Sync", category: "Sync", run: () => openVaultSetup() },
+      { id: "nib:shortcuts", title: "Keyboard Shortcuts", category: "App", defaultKeybinding: "Mod-/", run: () => openShortcuts() },
     ];
 
     const disposers = defs.map((cmd) => pluginRegistry.registerCommand(cmd));
@@ -1502,36 +2673,180 @@ export function createWindowStore() {
     };
   };
 
+  const findFirstMarkdownFile = (nodes: FileNode[]): string | null => {
+    for (const node of nodes) {
+      if (!node.is_dir && /\.(md|markdown)$/i.test(node.name) && !node.is_hidden && !node.is_ignored) {
+        return node.path;
+      }
+    }
+    for (const node of nodes) {
+      if (node.is_dir && !node.is_hidden && !node.is_ignored) {
+        const found = findFirstMarkdownFile(node.children);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+
   const bootstrap = async () => {
-    const [target, local, initialConfig, paths, creds] = await Promise.all([
+    const [target, local, initialConfig, paths, creds, vInfo] = await Promise.all([
       getWindowLaunchTarget(),
       getLocalState(),
       getConfig(null),
       getConfigPaths(null),
       getStorageCredentialsStatus(),
+      getVaultInfo(),
     ]);
 
-    const isMobile = typeof window !== "undefined" && window.innerWidth <= 768;
-    setLeftVisible(isMobile ? false : local.sidebar_visible);
+    const mobilePlatform = vInfo.platform === "mobile" || isMobileUI();
+    setIsMobile(mobilePlatform);
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.platform = mobilePlatform ? "mobile" : "desktop";
+    }
+    setLeftVisible(mobilePlatform ? false : local.sidebar_visible);
     setLeftPanelWidth(initialConfig.appearance.sidebar_width);
     setRightPanelWidth(initialConfig.appearance.sidebar_width);
     setConfig(initialConfig);
     setConfigPaths(paths);
     setR2CredsStatus(creds);
+    setVaultInfo(vInfo);
     applyThemeTokens(initialConfig);
 
-    if (target.root_dir) {
-      await loadFolder(target.root_dir);
+    // On mobile (iOS), run Obsidian-style first-launch vault setup if uninitialized
+    if (vInfo.platform === "mobile" && !vInfo.state.initialized) {
+      setVaultSetupOpen(true);
+      scheduleLiveSessionSync();
+      return;
+    }
+
+    const initialRoot = target.root_dir ?? vInfo.state.vault_path ?? null;
+    if (initialRoot) {
+      try {
+        await loadFolder(initialRoot);
+      } catch {
+        // Folder may have been moved or not yet created
+      }
     }
 
     await refreshSessions();
 
+    // Inherit panel layout when spawned from a detached tab or "New Window"
+    const inherited = target.inherited_layout;
+    if (inherited && !mobilePlatform) {
+      const nextPanes: PaneNode[] = [];
+      const seenPaneIds = new Set<string>();
+      for (const p of inherited.panes) {
+        const panel = (p.panel as PanelId) || "left";
+        if (panel === "center" || seenPaneIds.has(p.id)) continue;
+        seenPaneIds.add(p.id);
+        nextPanes.push({
+          id: p.id,
+          panel,
+          activeContainerId: p.active_container_id ?? null,
+        });
+      }
+      const ensureSidePane = (panel: PanelId, fallbackId: string) => {
+        if (!nextPanes.some((p) => p.panel === panel)) {
+          nextPanes.push({ id: fallbackId, panel, activeContainerId: null });
+          seenPaneIds.add(fallbackId);
+        }
+      };
+      ensureSidePane("left", "pane-left-1");
+      const mainPane: PaneNode = {
+        id: "pane-main-1",
+        panel: "center",
+        activeContainerId: activeEditorId(),
+      };
+      nextPanes.push(mainPane);
+      ensureSidePane("right", "pane-right-1");
+      ensureSidePane("bottom", "pane-bottom-1");
+
+      const freshMainEditor = makeEmptyEditorContainer("pane-main-1");
+      mainPane.activeContainerId = freshMainEditor.id;
+
+      const nextContainers: ContainerTab[] = [freshMainEditor];
+      const seenContainerIds = new Set<string>([freshMainEditor.id]);
+      for (const c of inherited.containers) {
+        if (c.kind === "editor" || seenContainerIds.has(c.id)) continue;
+        if (!seenPaneIds.has(c.pane_id)) continue;
+        seenContainerIds.add(c.id);
+        nextContainers.push({
+          id: c.id,
+          kind: c.kind,
+          paneId: c.pane_id,
+          title: c.title,
+        });
+      }
+
+      const nextWeights: Record<string, number> = {};
+      for (const p of inherited.panes) {
+        if (p.weight && Number.isFinite(p.weight)) nextWeights[p.id] = p.weight;
+      }
+
+      setPanes(nextPanes);
+      setCenterLayout({ type: "leaf", paneId: "pane-main-1" });
+      setPaneWeights(nextWeights);
+      setContainers(nextContainers);
+      setActiveEditorId(freshMainEditor.id);
+      setActivePaneId("pane-main-1");
+      setLastPaneByPanel({
+        left: nextPanes.find((p) => p.panel === "left")?.id ?? "pane-left-1",
+        center: "pane-main-1",
+        right: nextPanes.find((p) => p.panel === "right")?.id ?? "pane-right-1",
+        bottom: nextPanes.find((p) => p.panel === "bottom")?.id ?? "pane-bottom-1",
+      });
+      setLeftVisible(inherited.left_visible);
+      setRightVisible(inherited.right_visible);
+      setBottomVisible(inherited.bottom_visible);
+      if (inherited.left_width >= 160) setLeftPanelWidth(inherited.left_width);
+      if (inherited.right_width >= 160) setRightPanelWidth(inherited.right_width);
+      if (inherited.bottom_height >= 100) setBottomPanelHeight(inherited.bottom_height);
+      setFileLoadVersion((v) => v + 1);
+    }
+
     if (target.file_path) {
       await openFile(target.file_path);
-    } else if (!isMobile && initialConfig.session?.restore_on_startup) {
+    } else if (target.draft_content !== undefined && target.draft_content !== null) {
+      const ed = activeEditorContainer();
+      if (ed) {
+        updateContainer(ed.id, {
+          title: target.draft_title || "Untitled",
+          content: target.draft_content,
+          dirty: target.draft_content.length > 0,
+          isBlank: false,
+        });
+        setFileLoadVersion((v) => v + 1);
+      }
+    } else if (inherited) {
+      // Spawned explicitly as a fresh window with inherited panels — stay on clean blank tab
+    } else if (mobilePlatform) {
+      // On mobile (Obsidian iOS behavior): reopen last opened note (or first vault note), never auto-create Untitled
+      let opened = false;
+      if (local.last_opened_file) {
+        try {
+          await openFile(local.last_opened_file);
+          opened = true;
+        } catch {
+          opened = false;
+        }
+      }
+      if (!opened) {
+        const firstNote = findFirstMarkdownFile(fileTree());
+        if (firstNote) {
+          try {
+            await openFile(firstNote);
+          } catch {
+            // Stay on clean blank tab if vault has no readable notes
+          }
+        }
+      }
+    } else if (initialConfig.session?.restore_on_startup) {
       const last = await getLastSession();
       if (last && last.containers.length > 0) {
         await applySessionRecord(last);
+        if (vInfo.state.mode === "github" && vInfo.state.initialized && vInfo.state.sync_on_startup) {
+          void syncNow(true);
+        }
         return;
       }
       if (initialConfig.startup_behavior === "last_note" && local.last_opened_file) {
@@ -1547,6 +2862,10 @@ export function createWindowStore() {
       } catch {
         // Stay on clean empty tab
       }
+    }
+
+    if (vInfo.state.mode === "github" && vInfo.state.initialized && vInfo.state.sync_on_startup) {
+      void syncNow(true);
     }
     scheduleLiveSessionSync();
   };
@@ -1601,9 +2920,41 @@ export function createWindowStore() {
     refreshR2CredsStatus,
     saveR2Creds,
     clearR2Creds,
+    vaultInfo,
+    setVaultInfo,
+    refreshVaultInfo,
+    vaultSetupOpen,
+    setVaultSetupOpen,
+    openVaultSetup,
+    shortcutsOpen,
+    setShortcutsOpen,
+    openShortcuts,
+    addContainerPaneId,
+    setAddContainerPaneId,
+    openAddContainerModal,
+    changeDirModalOpen,
+    setChangeDirModalOpen,
+    openChangeDirModal,
+    contextMenu,
+    openContextMenu,
+    closeContextMenu,
+    startScratchNote,
+    runVaultSetup,
+    saveVaultSyncSettings,
+    clearGithubPat,
+    syncStatus,
+    syncMessage,
+    syncNow,
     rootDir,
     fileTree,
+    explorerRootDir,
+    explorerDir,
+    explorerTree,
+    setExplorerDirectory,
+    explorerGoUp,
+    resetExplorerDirectory,
     panes,
+    centerLayout,
     containers,
     panesInPanel,
     containersInPane,
@@ -1626,6 +2977,7 @@ export function createWindowStore() {
     dragState,
     startContainerDrag,
     wasJustDragged,
+    isMobile,
     leftVisible,
     setLeftVisible,
     rightVisible,
@@ -1633,8 +2985,11 @@ export function createWindowStore() {
     bottomVisible,
     setBottomVisible,
     leftPanelWidth,
+    setLeftPanelWidth,
     rightPanelWidth,
+    setRightPanelWidth,
     bottomPanelHeight,
+    setBottomPanelHeight,
     paneWeight,
     resizeFocusedPanel,
     isPanelVisible,
@@ -1651,7 +3006,12 @@ export function createWindowStore() {
     openEmptyTab,
     openContainerKindInPane,
     splitPane,
+    canSplitPanel,
     closePane,
+    focusAdjacentPane,
+    focusPaneDirection,
+    moveActiveContainerToNextPane,
+    removeContainer,
     closeTab,
     nextTab,
     prevTab,
@@ -1698,6 +3058,10 @@ export function createWindowStore() {
     loadFolder,
     refreshTree,
     openFile,
+    openFileInNewTab,
+    openFileInSplit,
+    closeOtherTabs,
+    closeTabsToRight,
     saveActiveFile,
     onEditorContentChange,
     createNewNote,
@@ -1707,6 +3071,16 @@ export function createWindowStore() {
     moveItems,
     copyItems,
     openExternal,
+    revealItem,
+    copyToClipboard,
+    toRelativePath,
+    isBinaryFileName,
+    isPathManuallyHidden,
+    isExtensionHidden,
+    toggleExplorerHidden,
+    toggleExplorerIgnored,
+    toggleHiddenPath,
+    toggleHiddenExtension,
     deleteItem,
     openFolderPicker,
     openAnotherWindow,
@@ -1718,6 +3092,9 @@ export function createWindowStore() {
     focusKind,
     toggleTopbar,
     toggleStatusbar,
+    toggleAnimations,
+    statusbarCommandShown,
+    setStatusbarCommandShown,
     openSearch,
     openCommandPalette,
     openSettings,

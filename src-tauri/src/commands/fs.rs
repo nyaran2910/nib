@@ -1,6 +1,7 @@
 use crate::core::config::expand_tilde;
 use crate::core::search::{SearchHit, SearchMode, TagCount};
 use crate::state::AppState;
+use regex::Regex;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,48 +12,193 @@ pub struct FileNode {
     pub name: String,
     pub path: String,
     pub is_dir: bool,
+    pub is_hidden: bool,
+    pub is_ignored: bool,
     pub children: Vec<FileNode>,
 }
 
-const IGNORED_DIRS: &[&str] = &[".git", ".nib", "node_modules", "target", ".DS_Store"];
+const ALWAYS_NO_RECURSE_DIRS: &[&str] = &[".git"];
+const MAX_ENTRIES_IN_IGNORED_DIR: usize = 120;
 
-fn is_markdown_file(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_lowercase())
-            .as_deref(),
-        Some("md" | "markdown" | "mdx" | "txt")
-    )
+#[derive(Debug, Clone)]
+struct GitIgnoreRule {
+    regex: Regex,
+    negated: bool,
+    dir_only: bool,
+    match_basename: bool,
+    base_rel: String,
 }
 
-fn build_tree(dir: &Path, depth: usize) -> Result<Vec<FileNode>, String> {
-    if depth > 12 {
+fn glob_to_regex(pattern: &str, anchored: bool) -> Option<Regex> {
+    let mut rx = String::new();
+    if anchored {
+        rx.push('^');
+    } else {
+        rx.push_str("(^|/)");
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                if i + 1 < chars.len() && chars[i + 1] == '*' {
+                    if i + 2 < chars.len() && chars[i + 2] == '/' {
+                        rx.push_str("(.*/)?");
+                        i += 3;
+                    } else {
+                        rx.push_str(".*");
+                        i += 2;
+                    }
+                } else {
+                    rx.push_str("[^/]*");
+                    i += 1;
+                }
+            }
+            '?' => {
+                rx.push_str("[^/]");
+                i += 1;
+            }
+            '.' | '+' | '(' | ')' | '|' | '^' | '$' | '{' | '}' | '[' | ']' | '\\' => {
+                rx.push('\\');
+                rx.push(chars[i]);
+                i += 1;
+            }
+            c => {
+                rx.push(c);
+                i += 1;
+            }
+        }
+    }
+    rx.push('$');
+    Regex::new(&rx).ok()
+}
+
+fn load_gitignore_rules(dir: &Path, base_rel: &str) -> Vec<GitIgnoreRule> {
+    let gitignore_path = dir.join(".gitignore");
+    let Ok(raw) = fs::read_to_string(&gitignore_path) else {
+        return Vec::new();
+    };
+    let mut rules = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (negated, mut pat) = if let Some(rest) = trimmed.strip_prefix('!') {
+            (true, rest)
+        } else {
+            (false, trimmed)
+        };
+        let dir_only = pat.ends_with('/');
+        if dir_only {
+            pat = pat.trim_end_matches('/');
+        }
+        let anchored = pat.starts_with('/');
+        if anchored {
+            pat = pat.trim_start_matches('/');
+        }
+        if pat.is_empty() {
+            continue;
+        }
+        let has_slash = pat.contains('/');
+        let match_basename = !anchored && !has_slash;
+        if let Some(regex) = glob_to_regex(pat, anchored || has_slash) {
+            rules.push(GitIgnoreRule {
+                regex,
+                negated,
+                dir_only,
+                match_basename,
+                base_rel: base_rel.to_string(),
+            });
+        }
+    }
+    rules
+}
+
+fn is_gitignored(rules: &[GitIgnoreRule], rel_path: &str, name: &str, is_dir: bool) -> bool {
+    let mut ignored = false;
+    for rule in rules {
+        if rule.dir_only && !is_dir {
+            continue;
+        }
+        let sub_rel = if rule.base_rel.is_empty() {
+            rel_path
+        } else if let Some(rest) = rel_path.strip_prefix(&format!("{}/", rule.base_rel)) {
+            rest
+        } else {
+            continue;
+        };
+        let candidate = if rule.match_basename { name } else { sub_rel };
+        if rule.regex.is_match(candidate) {
+            ignored = !rule.negated;
+        }
+    }
+    ignored
+}
+
+fn build_tree(
+    dir: &Path,
+    rel_prefix: &str,
+    depth: usize,
+    parent_ignored: bool,
+    inherited_rules: &[GitIgnoreRule],
+) -> Result<Vec<FileNode>, String> {
+    if depth > 12 || (parent_ignored && depth > 4) {
         return Ok(Vec::new());
     }
+
+    let mut rules = inherited_rules.to_vec();
+    let local_rules = load_gitignore_rules(dir, rel_prefix);
+    if !local_rules.is_empty() {
+        rules.extend(local_rules);
+    }
+
     let mut dirs = Vec::new();
     let mut files = Vec::new();
 
     let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
+    let mut count = 0usize;
     for entry in entries.flatten() {
+        if parent_ignored && count >= MAX_ENTRIES_IN_IGNORED_DIR {
+            break;
+        }
+        count += 1;
+
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || IGNORED_DIRS.contains(&name.as_str()) {
-            continue;
-        }
-        if path.is_dir() {
-            let children = build_tree(&path, depth + 1).unwrap_or_default();
+        let is_dir = path.is_dir();
+        let rel_path = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+
+        let is_hidden = name.starts_with('.');
+        let is_ignored = parent_ignored
+            || name == ".git"
+            || is_gitignored(&rules, &rel_path, &name, is_dir);
+
+        if is_dir {
+            let children = if ALWAYS_NO_RECURSE_DIRS.contains(&name.as_str()) {
+                Vec::new()
+            } else {
+                build_tree(&path, &rel_path, depth + 1, is_ignored, &rules).unwrap_or_default()
+            };
             dirs.push(FileNode {
                 name,
                 path: path.to_string_lossy().to_string(),
                 is_dir: true,
+                is_hidden,
+                is_ignored,
                 children,
             });
-        } else if is_markdown_file(&path) {
+        } else {
             files.push(FileNode {
                 name,
                 path: path.to_string_lossy().to_string(),
                 is_dir: false,
+                is_hidden,
+                is_ignored,
                 children: Vec::new(),
             });
         }
@@ -81,14 +227,17 @@ pub async fn read_directory_tree(
     }
 
     let root_for_tree = root.clone();
-    let tree = tokio::task::spawn_blocking(move || build_tree(&root_for_tree, 0))
-        .await
-        .map_err(|e| format!("Failed to scan directory: {e}"))??;
-
-    // Index all Markdown files for instant 4-mode fzf fuzzy search
-    if let Ok(mut index) = state.search_index.write() {
-        index.index_directory(&root);
-    }
+    let root_for_index = root.clone();
+    let search_index = std::sync::Arc::clone(&state.search_index);
+    let tree = tokio::task::spawn_blocking(move || -> Result<Vec<FileNode>, String> {
+        let tree = build_tree(&root_for_tree, "", 0, false, &[])?;
+        if let Ok(mut index) = search_index.write() {
+            index.index_directory(&root_for_index);
+        }
+        Ok(tree)
+    })
+    .await
+    .map_err(|e| format!("Failed to scan directory: {e}"))??;
 
     Ok(tree)
 }
@@ -100,7 +249,7 @@ pub async fn refresh_directory_tree(root_path: String) -> Result<Vec<FileNode>, 
     if !root.exists() || !root.is_dir() {
         return Err(format!("Directory does not exist: {}", root.display()));
     }
-    tokio::task::spawn_blocking(move || build_tree(&root, 0))
+    tokio::task::spawn_blocking(move || build_tree(&root, "", 0, false, &[]))
         .await
         .map_err(|e| format!("Failed to refresh directory: {e}"))?
 }
@@ -113,11 +262,26 @@ pub fn suggest_directories(prefix: String) -> Vec<String> {
     let trimmed = prefix.trim();
     let use_tilde = trimmed.is_empty() || trimmed.starts_with('~');
 
-    let expanded = if trimmed.is_empty() {
+    let mut raw_expanded = if trimmed.is_empty() {
         home.clone()
     } else {
         expand_tilde(trimmed)
     };
+    // Normalize `..` / `.` components lexically so Tab completion works cleanly after `../`
+    if trimmed.contains("..") {
+        let mut normalized = PathBuf::new();
+        for comp in raw_expanded.components() {
+            match comp {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        raw_expanded = normalized;
+    }
+    let expanded = raw_expanded;
 
     let (scan_dir, filter) = if expanded.is_dir() && (trimmed.is_empty() || trimmed.ends_with('/')) {
         (expanded, String::new())
@@ -137,7 +301,7 @@ pub fn suggest_directories(prefix: String) -> Vec<String> {
         return Vec::new();
     };
 
-    let mut matches: Vec<String> = entries
+    let mut matches: Vec<(bool, String)> = entries
         .flatten()
         .filter_map(|entry| {
             let p = entry.path();
@@ -152,18 +316,23 @@ pub fn suggest_directories(prefix: String) -> Vec<String> {
             if !filter.is_empty() && !lower.contains(&filter) {
                 return None;
             }
+            let is_prefix = !filter.is_empty() && lower.starts_with(&filter);
             let full = p.to_string_lossy().to_string();
-            if use_tilde && full.starts_with(&home_str) {
-                Some(format!("~{}/", &full[home_str.len()..]))
+            let display = if use_tilde && full.starts_with(&home_str) {
+                format!("~{}/", &full[home_str.len()..])
             } else {
-                Some(format!("{full}/"))
-            }
+                format!("{full}/")
+            };
+            Some((is_prefix, display))
         })
         .collect();
 
-    matches.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
-    matches.truncate(12);
-    matches
+    matches.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+    });
+    matches.truncate(50);
+    matches.into_iter().map(|(_, path)| path).collect()
 }
 
 #[tauri::command]
@@ -268,11 +437,14 @@ pub fn rename_path(
         .parent()
         .ok_or_else(|| "Cannot determine parent directory".to_string())?;
     let mut final_name = clean.to_string();
-    if old.is_file()
-        && !final_name.ends_with(".md")
-        && !final_name.ends_with(".markdown")
-        && !final_name.ends_with(".txt")
-    {
+    let old_is_md = matches!(
+        old.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+            .as_deref(),
+        Some("md" | "markdown")
+    );
+    if old.is_file() && old_is_md && !final_name.contains('.') {
         final_name.push_str(".md");
     }
     let new_path = parent.join(&final_name);
@@ -308,34 +480,44 @@ pub fn delete_note(state: State<'_, AppState>, path: String) -> Result<(), Strin
 }
 
 #[tauri::command]
-pub fn search_notes(
+pub async fn search_notes(
     state: State<'_, AppState>,
     query: String,
     mode: Option<SearchMode>,
     tag_filter: Option<String>,
+    root_dir: Option<String>,
     limit: Option<usize>,
-) -> Vec<SearchHit> {
-    state
-        .search_index
-        .read()
-        .map(|idx| {
-            idx.search(
-                &query,
-                mode.unwrap_or(SearchMode::Omni),
-                tag_filter.as_deref(),
-                limit.unwrap_or(30),
-            )
-        })
-        .unwrap_or_default()
+) -> Result<Vec<SearchHit>, String> {
+    let search_index = std::sync::Arc::clone(&state.search_index);
+    let m = mode.unwrap_or(SearchMode::Omni);
+    let lim = limit.unwrap_or(30);
+    let root_path = root_dir.map(|r| expand_tilde(&r));
+    tokio::task::spawn_blocking(move || {
+        search_index
+            .read()
+            .map(|idx| idx.search(&query, m, tag_filter.as_deref(), root_path.as_deref(), lim))
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| format!("Search task failed: {e}"))
 }
 
 #[tauri::command]
-pub fn list_tags(state: State<'_, AppState>, query: Option<String>) -> Vec<TagCount> {
-    state
-        .search_index
-        .read()
-        .map(|idx| idx.list_tags(query.as_deref()))
-        .unwrap_or_default()
+pub async fn list_tags(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    root_dir: Option<String>,
+) -> Result<Vec<TagCount>, String> {
+    let search_index = std::sync::Arc::clone(&state.search_index);
+    let root_path = root_dir.map(|r| expand_tilde(&r));
+    tokio::task::spawn_blocking(move || {
+        search_index
+            .read()
+            .map(|idx| idx.list_tags(query.as_deref(), root_path.as_deref()))
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| format!("Tag list task failed: {e}"))
 }
 
 /// Opens a file or folder with the OS default application (macOS `open`).
@@ -349,7 +531,41 @@ pub fn open_in_default_app(path: String) -> Result<(), String> {
             .map_err(|e| format!("Failed to open with default app: {e}"))?;
         return Ok(());
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to open with default app: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Reveals a file or folder in the OS file manager (Finder on macOS, Explorer on Windows).
+#[tauri::command]
+pub fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Finder: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .args(["/select,", &path])
+            .spawn()
+            .map_err(|e| format!("Failed to reveal in Explorer: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = path;
         Ok(())
@@ -406,46 +622,85 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Copies one or more files/folders into `target_dir` (Snacks.nvim Explorer `c`).
+/// Runs off the UI thread and prevents infinite self-recursion when copying a directory into itself.
 #[tauri::command]
-pub fn copy_paths(
+pub async fn copy_paths(
     state: State<'_, AppState>,
     sources: Vec<String>,
     target_dir: String,
 ) -> Result<Vec<String>, String> {
-    let dest_dir = PathBuf::from(&target_dir);
-    if !dest_dir.is_dir() {
-        return Err(format!("Target is not a directory: {target_dir}"));
-    }
-    let mut copied = Vec::new();
-    for src_str in sources {
-        let src = PathBuf::from(&src_str);
-        let Some(stem) = src.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let ext = src.extension().and_then(|s| s.to_str());
-        let mut dest = dest_dir.join(src.file_name().unwrap_or_default());
-        let mut counter = 1;
-        while dest.exists() {
-            let candidate = match ext {
-                Some(e) => format!("{stem}-copy-{counter}.{e}"),
-                None => format!("{stem}-copy-{counter}"),
-            };
-            dest = dest_dir.join(candidate);
-            counter += 1;
+    let search_index = std::sync::Arc::clone(&state.search_index);
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let dest_dir = PathBuf::from(&target_dir);
+        if !dest_dir.is_dir() {
+            return Err(format!("Target is not a directory: {target_dir}"));
         }
-        if src.is_dir() {
-            copy_dir_recursive(&src, &dest)
-                .map_err(|e| format!("Failed to copy dir {}: {e}", src.display()))?;
-        } else {
-            fs::copy(&src, &dest)
-                .map_err(|e| format!("Failed to copy {}: {e}", src.display()))?;
-            if let Ok(mut idx) = state.search_index.write() {
-                if let Ok(content) = fs::read_to_string(&dest) {
-                    idx.upsert(&dest, &content);
+        let canon_dest_dir = dest_dir.canonicalize().unwrap_or_else(|_| dest_dir.clone());
+        let mut copied = Vec::new();
+        for src_str in sources {
+            let src = PathBuf::from(&src_str);
+            let canon_src = src.canonicalize().unwrap_or_else(|_| src.clone());
+            if src.is_dir() && (canon_dest_dir == canon_src || canon_dest_dir.starts_with(&canon_src)) {
+                return Err(format!(
+                    "Cannot copy folder \"{}\" into itself",
+                    src.file_name().and_then(|s| s.to_str()).unwrap_or(&src_str)
+                ));
+            }
+            let Some(stem) = src.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let ext = src.extension().and_then(|s| s.to_str());
+            let mut dest = dest_dir.join(src.file_name().unwrap_or_default());
+            let mut counter = 1;
+            while dest.exists() {
+                let candidate = match ext {
+                    Some(e) => format!("{stem}-copy-{counter}.{e}"),
+                    None => format!("{stem}-copy-{counter}"),
+                };
+                dest = dest_dir.join(candidate);
+                counter += 1;
+            }
+            if src.is_dir() {
+                copy_dir_recursive(&src, &dest)
+                    .map_err(|e| format!("Failed to copy dir {}: {e}", src.display()))?;
+            } else {
+                fs::copy(&src, &dest)
+                    .map_err(|e| format!("Failed to copy {}: {e}", src.display()))?;
+                if let Ok(mut idx) = search_index.write() {
+                    if let Ok(content) = fs::read_to_string(&dest) {
+                        idx.upsert(&dest, &content);
+                    }
                 }
             }
+            copied.push(dest.to_string_lossy().to_string());
         }
-        copied.push(dest.to_string_lossy().to_string());
+        Ok(copied)
+    })
+    .await
+    .map_err(|e| format!("Copy task failed: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gitignore_rules_match_globs_dirs_and_negations() {
+        let dir = std::env::temp_dir().join(format!("nib-gi-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(".gitignore"),
+            "# comment\nnode_modules/\n*.log\n!important.log\n/dist\n",
+        )
+        .unwrap();
+        let rules = load_gitignore_rules(&dir, "");
+        assert!(is_gitignored(&rules, "node_modules", "node_modules", true));
+        assert!(!is_gitignored(&rules, "node_modules", "node_modules", false));
+        assert!(is_gitignored(&rules, "debug.log", "debug.log", false));
+        assert!(is_gitignored(&rules, "sub/error.log", "error.log", false));
+        assert!(!is_gitignored(&rules, "important.log", "important.log", false));
+        assert!(is_gitignored(&rules, "dist", "dist", true));
+        assert!(!is_gitignored(&rules, "src/dist", "dist", true));
+        let _ = fs::remove_dir_all(&dir);
     }
-    Ok(copied)
 }

@@ -27,6 +27,21 @@ export interface AppearanceConfig {
   theme: "system" | "light" | "dark" | string;
   sidebar_width: number;
   panel_resize_step: number;
+  animations: boolean;
+}
+
+export type StatusBarVisibility = "always" | "hover" | "command" | "hidden";
+export type StatusBarAlign = "left" | "center" | "right";
+
+export interface StatusBarItemConfig {
+  id: string;
+  visible: boolean;
+  align: StatusBarAlign | string;
+}
+
+export interface StatusBarConfig {
+  visibility: StatusBarVisibility | string;
+  items: StatusBarItemConfig[];
 }
 
 export interface UiVisibilityConfig {
@@ -43,6 +58,10 @@ export interface UiVisibilityConfig {
 
 export interface ExplorerConfig {
   keymap_mode: "vim" | "emacs" | "standard" | string;
+  show_hidden: boolean;
+  show_ignored: boolean;
+  hidden_extensions: string[];
+  hidden_paths: string[];
 }
 
 export interface PropertiesConfig {
@@ -87,6 +106,7 @@ export interface SessionRecord {
   left_width: number;
   right_width: number;
   bottom_height: number;
+  center_layout?: unknown | null;
   created_at: string;
   updated_at: string;
 }
@@ -113,6 +133,49 @@ export interface StorageCredentialsStatus {
   has_access_key_id: boolean;
   access_key_id_preview?: string | null;
   has_secret_access_key: boolean;
+  has_github_token?: boolean;
+  github_token_preview?: string | null;
+}
+
+export type VaultMode = "local" | "icloud" | "github";
+
+export interface VaultSyncState {
+  initialized: boolean;
+  mode: VaultMode | string;
+  vault_path?: string | null;
+  github_repo?: string | null;
+  github_branch: string;
+  sync_interval_min: number;
+  sync_on_startup: boolean;
+  commit_message_template: string;
+  last_sync_sha?: string | null;
+  last_synced_at?: string | null;
+}
+
+export interface VaultInfo {
+  state: VaultSyncState;
+  platform: "desktop" | "mobile" | string;
+  suggested_local_path: string;
+  suggested_icloud_path?: string | null;
+  icloud_available: boolean;
+  has_github_token: boolean;
+  github_token_preview?: string | null;
+}
+
+export interface SyncResult {
+  pulled: number;
+  pushed: number;
+  deleted_local: number;
+  deleted_remote: number;
+  conflicts: string[];
+  head_sha?: string | null;
+  synced_at: string;
+  message: string;
+}
+
+export interface SetupVaultResult {
+  info: VaultInfo;
+  sync_result?: SyncResult | null;
 }
 
 export interface UploadedAsset {
@@ -129,6 +192,7 @@ export interface AppConfig {
   editor: EditorConfig;
   appearance: AppearanceConfig;
   ui: UiVisibilityConfig;
+  statusbar: StatusBarConfig;
   explorer: ExplorerConfig;
   properties: PropertiesConfig;
   session: SessionConfig;
@@ -152,12 +216,28 @@ export interface FileNode {
   name: string;
   path: string;
   is_dir: boolean;
+  is_hidden?: boolean;
+  is_ignored?: boolean;
   children: FileNode[];
+}
+
+export interface InheritedPanelLayout {
+  left_visible: boolean;
+  right_visible: boolean;
+  bottom_visible: boolean;
+  left_width: number;
+  right_width: number;
+  bottom_height: number;
+  panes: SessionPaneState[];
+  containers: SessionContainerState[];
 }
 
 export interface WindowLaunchTarget {
   root_dir?: string | null;
   file_path?: string | null;
+  draft_title?: string | null;
+  draft_content?: string | null;
+  inherited_layout?: InheritedPanelLayout | null;
 }
 
 export interface SearchHit {
@@ -190,19 +270,22 @@ export const DEFAULT_CONFIG: AppConfig = {
     render_mode: "rich",
     line_number_mode: "relative",
     editor_width: "centered",
-    font_family: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
-    mono_font_family: "'SF Mono', ui-monospace, Menlo, Monaco, monospace",
+    font_family:
+      "ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', Roboto, 'Inter', sans-serif",
+    mono_font_family:
+      "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace",
     font_size: 16,
     line_height: 1.7,
     tab_size: 2,
     yank_highlight_ms: 220,
     auto_save_ms: 1200,
-    show_frontmatter_in_editor: true,
+    show_frontmatter_in_editor: false,
   },
   appearance: {
     theme: "system",
     sidebar_width: 248,
     panel_resize_step: 5,
+    animations: true,
   },
   ui: {
     show_topbar: true,
@@ -215,8 +298,33 @@ export const DEFAULT_CONFIG: AppConfig = {
     show_statusbar: true,
     show_sidebar_search: true,
   },
+  statusbar: {
+    visibility: "always",
+    items: [
+      { id: "session", visible: true, align: "left" },
+      { id: "folder", visible: true, align: "left" },
+      { id: "sync", visible: true, align: "left" },
+      { id: "vim_mode", visible: true, align: "left" },
+      { id: "cursor", visible: true, align: "left" },
+      { id: "word_count", visible: true, align: "right" },
+      { id: "search", visible: true, align: "right" },
+      { id: "command_palette", visible: true, align: "right" },
+      { id: "new_window", visible: true, align: "right" },
+      { id: "render_mode", visible: true, align: "right" },
+      { id: "vim_toggle", visible: true, align: "right" },
+      { id: "shortcuts", visible: true, align: "right" },
+      { id: "panel_left", visible: true, align: "right" },
+      { id: "panel_bottom", visible: true, align: "right" },
+      { id: "panel_right", visible: true, align: "right" },
+      { id: "settings", visible: true, align: "right" },
+    ],
+  },
   explorer: {
     keymap_mode: "vim",
+    show_hidden: false,
+    show_ignored: false,
+    hidden_extensions: [],
+    hidden_paths: [],
   },
   properties: {
     keymap_mode: "vim",
@@ -235,6 +343,11 @@ export const DEFAULT_CONFIG: AppConfig = {
     "nib:sessions": "Mod-Shift-l",
     "nib:next-tab": "Mod-Shift-]",
     "nib:prev-tab": "Mod-Shift-[",
+    "nib:split-pane": "Mod-\\",
+    "nib:split-pane-vertical": "Mod-Alt-\\",
+    "nib:close-pane": "Mod-Shift-\\",
+    "nib:focus-next-pane": "Mod-Alt-Right",
+    "nib:focus-prev-pane": "Mod-Alt-Left",
     "nib:new-window": "Mod-Shift-n",
     "nib:open-folder": "Mod-o",
     "nib:toggle-left-panel": "Mod-Shift-s",
@@ -252,6 +365,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     "nib:search-files": "Mod-Shift-o",
     "nib:search-content": "Mod-Shift-f",
     "nib:search-tags": "Mod-Shift-t",
+    "nib:sync-now": "Mod-Shift-g",
+    "nib:shortcuts": "Mod-/",
   },
   storage: {
     provider: "local_folder",
@@ -393,6 +508,11 @@ export async function openInDefaultApp(path: string): Promise<void> {
   return invoke("open_in_default_app", { path });
 }
 
+export async function revealInFileManager(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("reveal_in_file_manager", { path });
+}
+
 export async function deleteNote(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("delete_note", { path });
@@ -413,6 +533,7 @@ export async function searchNotes(
   mode: SearchMode,
   tagFilter?: string | null,
   limit = 30,
+  rootDir?: string | null,
 ): Promise<SearchHit[]> {
   if (!isTauriRuntime()) {
     return [];
@@ -421,13 +542,20 @@ export async function searchNotes(
     query,
     mode,
     tagFilter: tagFilter ?? null,
+    rootDir: rootDir ?? null,
     limit,
   });
 }
 
-export async function listTags(query?: string | null): Promise<TagCount[]> {
+export async function listTags(
+  query?: string | null,
+  rootDir?: string | null,
+): Promise<TagCount[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<TagCount[]>("list_tags", { query: query ?? null });
+  return invoke<TagCount[]>("list_tags", {
+    query: query ?? null,
+    rootDir: rootDir ?? null,
+  });
 }
 
 export async function getStorageCredentialsStatus(): Promise<StorageCredentialsStatus> {
@@ -493,11 +621,28 @@ export async function readImageDataUrl(path: string): Promise<string> {
   return invoke<string>("read_image_data_url", { path });
 }
 
-export async function openNewWindow(rootDir?: string | null, filePath?: string | null): Promise<string> {
+export interface OpenNewWindowOptions {
+  draftTitle?: string | null;
+  draftContent?: string | null;
+  inheritedLayout?: InheritedPanelLayout | null;
+  screenX?: number | null;
+  screenY?: number | null;
+}
+
+export async function openNewWindow(
+  rootDir?: string | null,
+  filePath?: string | null,
+  options?: OpenNewWindowOptions,
+): Promise<string> {
   if (!isTauriRuntime()) return "browser-preview";
   return invoke<string>("open_new_window", {
     rootDir: rootDir ?? null,
     filePath: filePath ?? null,
+    draftTitle: options?.draftTitle ?? null,
+    draftContent: options?.draftContent ?? null,
+    inheritedLayout: options?.inheritedLayout ?? null,
+    screenX: options?.screenX ?? null,
+    screenY: options?.screenY ?? null,
   });
 }
 
@@ -563,4 +708,111 @@ export async function saveSessionSnapshot(
 export async function deleteSessionRecord(sessionId: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("delete_session", { sessionId });
+}
+
+export const DEFAULT_VAULT_INFO: VaultInfo = {
+  state: {
+    initialized: false,
+    mode: "local",
+    vault_path: null,
+    github_repo: null,
+    github_branch: "main",
+    sync_interval_min: 5,
+    sync_on_startup: true,
+    commit_message_template: "sync: {{date}} ({{device}})",
+    last_sync_sha: null,
+    last_synced_at: null,
+  },
+  platform: "desktop",
+  suggested_local_path: "~/Documents/Nib",
+  suggested_icloud_path: null,
+  icloud_available: false,
+  has_github_token: false,
+  github_token_preview: null,
+};
+
+export async function getVaultInfo(): Promise<VaultInfo> {
+  if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
+  return invoke<VaultInfo>("get_vault_info");
+}
+
+export interface SetupVaultPayload {
+  mode: VaultMode;
+  vaultPath?: string | null;
+  githubRepo?: string | null;
+  githubBranch?: string | null;
+  githubToken?: string | null;
+  syncIntervalMin?: number;
+  syncOnStartup?: boolean;
+  commitMessageTemplate?: string;
+}
+
+export async function setupVault(payload: SetupVaultPayload): Promise<SetupVaultResult> {
+  if (!isTauriRuntime()) {
+    return {
+      info: {
+        ...structuredClone(DEFAULT_VAULT_INFO),
+        state: {
+          ...DEFAULT_VAULT_INFO.state,
+          initialized: true,
+          mode: payload.mode,
+          vault_path: payload.vaultPath ?? "~/Documents/Nib",
+          github_repo: payload.githubRepo ?? null,
+          github_branch: payload.githubBranch ?? "main",
+          sync_interval_min: payload.syncIntervalMin ?? 5,
+          sync_on_startup: payload.syncOnStartup ?? true,
+          commit_message_template: payload.commitMessageTemplate ?? "sync: {{date}} ({{device}})",
+        },
+      },
+      sync_result: null,
+    };
+  }
+  return invoke<SetupVaultResult>("setup_vault", {
+    mode: payload.mode,
+    vaultPath: payload.vaultPath ?? null,
+    githubRepo: payload.githubRepo ?? null,
+    githubBranch: payload.githubBranch ?? null,
+    githubToken: payload.githubToken ?? null,
+    syncIntervalMin: payload.syncIntervalMin ?? null,
+    syncOnStartup: payload.syncOnStartup ?? null,
+    commitMessageTemplate: payload.commitMessageTemplate ?? null,
+  });
+}
+
+export async function updateVaultSyncSettings(payload: {
+  syncIntervalMin: number;
+  syncOnStartup: boolean;
+  commitMessageTemplate: string;
+  githubBranch?: string | null;
+  githubToken?: string | null;
+}): Promise<VaultInfo> {
+  if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
+  return invoke<VaultInfo>("update_vault_sync_settings", {
+    syncIntervalMin: payload.syncIntervalMin,
+    syncOnStartup: payload.syncOnStartup,
+    commitMessageTemplate: payload.commitMessageTemplate,
+    githubBranch: payload.githubBranch ?? null,
+    githubToken: payload.githubToken ?? null,
+  });
+}
+
+export async function clearGithubToken(): Promise<VaultInfo> {
+  if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
+  return invoke<VaultInfo>("clear_github_token");
+}
+
+export async function syncVaultNow(targetDir?: string | null): Promise<SyncResult> {
+  if (!isTauriRuntime()) {
+    return {
+      pulled: 0,
+      pushed: 0,
+      deleted_local: 0,
+      deleted_remote: 0,
+      conflicts: [],
+      head_sha: null,
+      synced_at: new Date().toISOString(),
+      message: "Up to date",
+    };
+  }
+  return invoke<SyncResult>("sync_vault_now", { targetDir: targetDir ?? null });
 }

@@ -1,16 +1,33 @@
 use crate::core::config::{load_effective_config, load_local_state, AppConfig, LocalState};
 use crate::core::images::ImageRefManager;
 use crate::core::search::SearchIndex;
-use crate::core::sessions::SessionManager;
+use crate::core::sessions::{SessionContainerState, SessionManager, SessionPaneState};
 use crate::core::watcher::WatcherManager;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InheritedPanelLayout {
+    pub left_visible: bool,
+    pub right_visible: bool,
+    pub bottom_visible: bool,
+    pub left_width: u16,
+    pub right_width: u16,
+    pub bottom_height: u16,
+    pub panes: Vec<SessionPaneState>,
+    pub containers: Vec<SessionContainerState>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WindowLaunchTarget {
     pub root_dir: Option<String>,
     pub file_path: Option<String>,
+    pub draft_title: Option<String>,
+    pub draft_content: Option<String>,
+    pub inherited_layout: Option<InheritedPanelLayout>,
 }
 
 /// Centralized application state managed once by Tauri across all WebView windows.
@@ -19,7 +36,7 @@ pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub local_state: RwLock<LocalState>,
     pub watchers: Mutex<WatcherManager>,
-    pub search_index: RwLock<SearchIndex>,
+    pub search_index: Arc<RwLock<SearchIndex>>,
     pub image_refs: Mutex<ImageRefManager>,
     pub sessions: Mutex<SessionManager>,
     pub window_targets: Mutex<HashMap<String, WindowLaunchTarget>>,
@@ -34,7 +51,7 @@ impl AppState {
             config: RwLock::new(config),
             local_state: RwLock::new(local_state),
             watchers: Mutex::new(WatcherManager::new()),
-            search_index: RwLock::new(SearchIndex::new()),
+            search_index: Arc::new(RwLock::new(SearchIndex::new())),
             image_refs: Mutex::new(ImageRefManager::new()),
             sessions: Mutex::new(sessions),
             window_targets: Mutex::new(HashMap::new()),

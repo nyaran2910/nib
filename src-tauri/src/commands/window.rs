@@ -1,9 +1,9 @@
 use crate::core::config::expand_tilde;
-use crate::state::{AppState, WindowLaunchTarget};
+use crate::state::{AppState, InheritedPanelLayout, WindowLaunchTarget};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-/// Opens a brand-new independent full Nib window (with its own sidebar + editor).
+/// Opens a brand-new independent full Nib window (inheriting panel layout when provided).
 /// Multiple windows share the same Rust `AppState` (watchers, search index, config).
 #[tauri::command]
 pub fn open_new_window(
@@ -11,8 +11,25 @@ pub fn open_new_window(
     state: State<'_, AppState>,
     root_dir: Option<String>,
     file_path: Option<String>,
+    draft_title: Option<String>,
+    draft_content: Option<String>,
+    inherited_layout: Option<InheritedPanelLayout>,
+    screen_x: Option<f64>,
+    screen_y: Option<f64>,
 ) -> Result<String, String> {
-    spawn_window(&app, &state, root_dir, file_path)
+    spawn_window_with_options(
+        &app,
+        &state,
+        WindowLaunchTarget {
+            root_dir,
+            file_path,
+            draft_title,
+            draft_content,
+            inherited_layout,
+        },
+        screen_x,
+        screen_y,
+    )
 }
 
 pub fn spawn_window(
@@ -21,29 +38,51 @@ pub fn spawn_window(
     root_dir: Option<String>,
     file_path: Option<String>,
 ) -> Result<String, String> {
+    spawn_window_with_options(
+        app,
+        state,
+        WindowLaunchTarget {
+            root_dir,
+            file_path,
+            ..Default::default()
+        },
+        None,
+        None,
+    )
+}
+
+pub fn spawn_window_with_options(
+    app: &AppHandle,
+    state: &AppState,
+    mut target: WindowLaunchTarget,
+    #[allow(unused_variables)] screen_x: Option<f64>,
+    #[allow(unused_variables)] screen_y: Option<f64>,
+) -> Result<String, String> {
     let label = format!("nib-win-{}", uuid::Uuid::new_v4().simple());
 
     // If only a single .md file is given, derive its parent folder as the sidebar root
-    let resolved_root = root_dir.or_else(|| {
-        file_path
+    target.root_dir = target.root_dir.or_else(|| {
+        target
+            .file_path
             .as_deref()
             .and_then(|fp| PathBuf::from(fp).parent().map(|p| p.to_string_lossy().to_string()))
     });
 
     if let Ok(mut targets) = state.window_targets.lock() {
-        targets.insert(
-            label.clone(),
-            WindowLaunchTarget {
-                root_dir: resolved_root,
-                file_path,
-            },
-        );
+        targets.insert(label.clone(), target);
     }
 
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Nib")
         .inner_size(1120.0, 760.0)
         .min_inner_size(640.0, 420.0);
+
+    #[cfg(desktop)]
+    if let (Some(sx), Some(sy)) = (screen_x, screen_y) {
+        if sx.is_finite() && sy.is_finite() {
+            builder = builder.position((sx - 180.0).max(20.0), (sy - 30.0).max(20.0));
+        }
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -71,17 +110,28 @@ pub fn get_window_launch_target(
         }
     }
 
-    // Fallback to default_directory from ~/.config/nib/config.toml (expanding `~`)
-    let default_dir = state
-        .config
+    // Fallback to device-local vault path first, then global default_directory from config.toml
+    let vault_dir = state
+        .local_state
         .read()
         .ok()
-        .and_then(|c| c.default_directory.clone())
+        .and_then(|s| s.vault.vault_path.clone())
+        .filter(|s| !s.trim().is_empty())
         .map(|raw| expand_tilde(&raw).to_string_lossy().to_string());
+
+    let default_dir = vault_dir.or_else(|| {
+        state
+            .config
+            .read()
+            .ok()
+            .and_then(|c| c.default_directory.clone())
+            .map(|raw| expand_tilde(&raw).to_string_lossy().to_string())
+    });
 
     WindowLaunchTarget {
         root_dir: default_dir,
         file_path: None,
+        ..Default::default()
     }
 }
 
