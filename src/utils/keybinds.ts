@@ -100,9 +100,11 @@ export function parseKeybinding(binding: string): ParsedKeybinding | null {
     rest = rest.slice(dash + 1);
   }
 
-  const key = rest.trim().toLowerCase();
-  if (!key) return null;
-  return { mod, ctrl, shift, alt, key };
+  const token = rest.trim();
+  if (!token) return null;
+  // "G" on its own is Shift-g; with other modifiers the case never mattered
+  if (/^[A-Z]$/.test(token) && !mod && !ctrl && !alt) shift = true;
+  return { mod, ctrl, shift, alt, key: token.toLowerCase() };
 }
 
 function matchesKeyToken(e: KeyboardEvent, key: string): boolean {
@@ -132,6 +134,12 @@ export function matchesKeybinding(e: KeyboardEvent, binding: string): boolean {
   const isMac = isMacPlatform();
   const hasMod = isMac ? e.metaKey : e.ctrlKey;
   const hasCtrl = isMac ? e.ctrlKey : e.ctrlKey && !parsed.mod;
+  // "?" or ":" already say which key was typed, whatever Shift it took on this keyboard layout
+  if (/^[^a-z0-9\s]$/.test(parsed.key) && !PUNCT_CODE_MAP[parsed.key]) {
+    return (
+      e.key === parsed.key && hasMod === parsed.mod && hasCtrl === parsed.ctrl && e.altKey === parsed.alt
+    );
+  }
 
   if (parsed.mod && parsed.ctrl) {
     return (
@@ -151,32 +159,18 @@ export function matchesKeybinding(e: KeyboardEvent, binding: string): boolean {
   );
 }
 
-/**
- * Captures a dispatchable keyboard chord.
- * Requires at least Cmd/Ctrl (`Mod` or `Ctrl`) so Shift-only / Option-only typing chords are never bound.
- */
-export function eventToBindingString(e: KeyboardEvent): string | null {
+/** Writes the pressed keys the way bindings are stored, e.g. "Mod-Shift-f", "j" or "Space". */
+export function eventToChord(e: KeyboardEvent): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
   const isMac = isMacPlatform();
   const parts: string[] = [];
 
-  let hasPrimaryMod = false;
   if (isMac) {
-    if (e.metaKey) {
-      parts.push("Mod");
-      hasPrimaryMod = true;
-    }
-    if (e.ctrlKey) {
-      parts.push("Ctrl");
-      hasPrimaryMod = true;
-    }
-  } else {
-    if (e.ctrlKey) {
-      parts.push("Mod");
-      hasPrimaryMod = true;
-    }
+    if (e.metaKey) parts.push("Mod");
+    if (e.ctrlKey) parts.push("Ctrl");
+  } else if (e.ctrlKey) {
+    parts.push("Mod");
   }
-  if (!hasPrimaryMod) return null;
 
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
@@ -201,6 +195,27 @@ export function eventToBindingString(e: KeyboardEvent): string | null {
   return parts.join("-");
 }
 
+/** Splits "Ctrl-x Ctrl-s" into its chords. */
+export const splitSequence = (keys: string): string[] => keys.trim().split(/\s+/).filter(Boolean);
+
+/** True for a chord that would type or edit text: no Cmd, Ctrl or Alt held, and not an F key. */
+export function isPlainChord(chord: string): boolean {
+  const parsed = parseKeybinding(chord);
+  return Boolean(
+    parsed && !parsed.mod && !parsed.ctrl && !parsed.alt && !/^f([1-9]|1[0-2])$/.test(parsed.key),
+  );
+}
+
+const NAMED_CAPS: Record<string, string> = {
+  escape: "Esc",
+  pagedown: "PgDn",
+  pageup: "PgUp",
+  home: "Home",
+  end: "End",
+  delete: "Del",
+};
+
+/** Key caps of one chord, e.g. ["⌘", "S"]. */
 export function formatKeyCaps(binding: string, macOverride?: boolean): string[] {
   const parsed = parseKeybinding(binding);
   if (!parsed) return [];
@@ -220,14 +235,16 @@ export function formatKeyCaps(binding: string, macOverride?: boolean): string[] 
   else if (k === "backspace") caps.push(isMac ? "⌫" : "Backspace");
   else if (k === "space") caps.push("Space");
   else if (k === "tab") caps.push("Tab");
+  else if (NAMED_CAPS[k]) caps.push(NAMED_CAPS[k]);
   else caps.push(k.length === 1 ? k.toUpperCase() : k.toUpperCase());
   return caps;
 }
 
 export function formatShortcutInline(binding: string): string {
-  const caps = formatKeyCaps(binding);
-  if (caps.length === 0) return "";
-  return isMacPlatform() ? caps.join("") : caps.join("+");
+  const joiner = isMacPlatform() ? "" : "+";
+  return splitSequence(binding)
+    .map((chord) => formatKeyCaps(chord).join(joiner))
+    .join(" ");
 }
 
 const QUERY_MOD_ALIAS: Record<string, string> = {
@@ -278,6 +295,9 @@ const QUERY_MOD_ALIAS: Record<string, string> = {
  * against a stored keybinding string (e.g. "Mod-Shift-f", "Mod-Alt-Right").
  */
 export function matchesKeybindQuery(binding: string, rawQuery: string): boolean {
+  const chords = splitSequence(binding);
+  if (chords.length > 1) return chords.some((chord) => matchesKeybindQuery(chord, rawQuery));
+
   const q = rawQuery.trim().toLowerCase();
   if (!q || !binding) return false;
 

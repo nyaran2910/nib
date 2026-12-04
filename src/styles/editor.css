@@ -28,6 +28,63 @@
   padding-right: 28px;
 }
 
+/* Shown when the open file was deleted on another device or outside Nib */
+.nib-missing-note {
+  flex-shrink: 0;
+  padding: 4px 28px 6px;
+}
+
+.nib-missing-note.nib-width-centered {
+  padding-inline: max(32px, calc((100% - 760px) / 2));
+}
+
+.nib-missing-note-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  background: var(--nib-bg-elevated);
+  color: var(--nib-text-secondary);
+  font-size: 13px;
+}
+
+.nib-missing-note-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.nib-missing-note-btn {
+  appearance: none;
+  border: none;
+  background: var(--nib-surface-control-hover);
+  color: var(--nib-text);
+  font: inherit;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+html[data-platform="mobile"] .nib-missing-note {
+  position: sticky;
+  top: calc(var(--nib-safe-top) + 56px);
+  z-index: 5;
+  padding: 4px max(16px, var(--nib-safe-right)) 8px max(16px, var(--nib-safe-left));
+}
+
+html[data-platform="mobile"] .nib-missing-note-bar {
+  font-size: 15px;
+  padding: 9px 9px 9px 14px;
+  border-radius: 14px;
+}
+
+html[data-platform="mobile"] .nib-missing-note-btn {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+}
+
 .nib-editor-inline-title {
   width: 100%;
   border: none;
@@ -68,6 +125,9 @@
 }
 
 .nib-cm-host .cm-scroller {
+  /* CodeMirror sets its own monospace font and line height here, over the ones from Settings */
+  font-family: inherit;
+  line-height: inherit;
   overflow: auto;
   align-items: flex-start;
 }

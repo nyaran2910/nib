@@ -2,111 +2,59 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Columns2,
   CopyPlus,
-  FilePlus,
-  FileText,
-  Files,
   FolderOpen,
-  FolderPlus,
   Plus,
-  Puzzle,
   Rows2,
   Search,
-  Settings,
-  SlidersHorizontal,
+  Settings2,
   Trash2,
   X,
 } from "lucide-solid";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import { pluginRegistry } from "../plugins/registry";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { ContainerIcon } from "../containers/ContainerIcon";
+import { ContainerView } from "../containers/ContainerView";
+import { containerCatalog, containerDefinition } from "../containers/catalog";
+import { t } from "../i18n";
 import { isTauriRuntime } from "../state/ipc";
 import type {
   CenterLayoutNode,
-  ContainerKind,
   ContainerTab,
   PanelId,
   WindowStore,
 } from "../state/store";
 import { formatShortcutInline } from "../utils/keybinds";
+import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { isMobileUI } from "../utils/longPress";
 import type { ContextMenuItem } from "./ContextMenu";
-import { EditorView } from "./EditorView";
-import { ExplorerPane } from "./ExplorerPane";
-import { PropertiesPanel } from "./PropertiesPanel";
 
-const BUILTIN_CONTAINERS: Array<{ kind: ContainerKind; title: string; keywords: string }> = [
-  { kind: "editor", title: "Editor", keywords: "editor markdown note write text" },
-  { kind: "explorer", title: "Explorer", keywords: "explorer files folder tree sidebar" },
-  { kind: "properties", title: "Properties", keywords: "properties frontmatter yaml metadata tags" },
-];
-
-function PluginContainerView(props: { tab: () => ContainerTab; paneId: string }) {
-  let hostEl: HTMLDivElement | undefined;
-  let cleanup: (() => void) | void;
-
-  onMount(() => {
-    const def = pluginRegistry.getContainer(props.tab().kind);
-    if (hostEl && def) {
-      cleanup = def.mount(hostEl, {
-        containerId: props.tab().id,
-        paneId: props.paneId,
-        api: pluginRegistry.createAPI(`container:${props.tab().kind}`),
-      });
-    }
-    onCleanup(() => {
-      if (typeof cleanup === "function") cleanup();
-    });
-  });
-
-  return <div class="nib-plugin-container" ref={hostEl} />;
-}
-
+/** Shown in an empty pane: choose what goes in it. */
 function ContainerPicker(props: { store: WindowStore; paneId: string; isFocused: () => boolean }) {
   let inputRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
-  const [selectedIdx, setSelectedIdx] = createSignal(0);
-  const [pluginVer, setPluginVer] = createSignal(0);
-  const unsub = pluginRegistry.onChange(() => setPluginVer((v) => v + 1));
-  onCleanup(unsub);
 
-  const allContainers = createMemo(() => {
-    pluginVer();
-    const custom = pluginRegistry.getContainers().map((c) => ({
-      kind: c.kind as ContainerKind,
-      title: c.title,
-      keywords: (c.keywords ?? [c.title, c.kind]).join(" "),
-    }));
-    return [...BUILTIN_CONTAINERS, ...custom];
-  });
-
-  const filtered = createMemo(() => {
+  const matches = createMemo(() => {
     const q = query().trim().toLowerCase();
-    const list = allContainers();
-    if (!q) return list;
-    return list.filter((c) => `${c.title} ${c.keywords}`.toLowerCase().includes(q));
+    return containerCatalog().filter((c) =>
+      [c.title, t(c.title), ...(c.keywords ?? [])].join(" ").toLowerCase().includes(q),
+    );
   });
-
+  const cursor = createListCursor(
+    props.store.keymap,
+    () => matches().length,
+    () => (query() ? setQuery("") : props.store.focusMainPanel()),
+  );
   createEffect(() => {
-    filtered();
-    setSelectedIdx(0);
+    matches();
+    cursor.reset();
   });
-
   createEffect(() => {
     if (props.isFocused() && document.activeElement !== inputRef) {
       queueMicrotask(() => inputRef?.focus());
     }
   });
 
-  const openChosen = (kind?: ContainerKind) => {
-    const chosen = kind ?? filtered()[selectedIdx()]?.kind;
-    if (!chosen) return;
-    props.store.openContainerKindInPane(props.paneId, chosen);
-  };
-
-  const renderIcon = (kind: ContainerKind) => {
-    if (kind === "editor") return <FileText size={14} />;
-    if (kind === "explorer") return <Files size={14} />;
-    if (kind === "properties") return <SlidersHorizontal size={14} />;
-    return <Puzzle size={14} />;
+  const choose = (kind: string | undefined) => {
+    if (kind) props.store.openContainerKindInPane(props.paneId, kind);
   };
 
   return (
@@ -118,7 +66,7 @@ function ContainerPicker(props: { store: WindowStore; paneId: string; isFocused:
             ref={inputRef}
             class="nib-container-picker-input"
             type="text"
-            placeholder="Container…"
+            placeholder={t("Container…")}
             value={query()}
             onFocus={() => {
               if (props.store.activePaneId() !== props.paneId) {
@@ -127,40 +75,23 @@ function ContainerPicker(props: { store: WindowStore; paneId: string; isFocused:
             }}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
-              const list = filtered();
-              if (e.key === "Escape") {
-                e.preventDefault();
-                if (query().length > 0) setQuery("");
-                else props.store.focusMainPanel();
-                return;
-              }
-              if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
-                e.preventDefault();
-                if (list.length > 0) setSelectedIdx((i) => (i + 1) % list.length);
-                return;
-              }
-              if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
-                e.preventDefault();
-                if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
-                return;
-              }
-              if (e.key === "Enter") {
-                e.preventDefault();
-                openChosen();
-              }
+              if (isComposingKey(e) || cursor.handleKey(e)) return;
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              choose(matches()[cursor.index()]?.kind);
             }}
           />
         </div>
-        <div class="nib-container-picker-list">
-          <For each={filtered()}>
+        <div class="nib-container-picker-list" ref={cursor.listRef}>
+          <For each={matches()}>
             {(item, idx) => (
               <button
-                class={`nib-container-picker-item ${idx() === selectedIdx() ? "is-active" : ""}`}
-                onMouseEnter={() => setSelectedIdx(idx())}
-                onClick={() => openChosen(item.kind)}
+                class={`nib-container-picker-item ${idx() === cursor.index() ? "is-active" : ""}`}
+                onMouseMove={() => cursor.hover(idx())}
+                onClick={() => choose(item.kind)}
               >
-                {renderIcon(item.kind)}
-                <span>{item.title}</span>
+                <ContainerIcon kind={item.kind} size={14} />
+                <span>{t(item.title)}</span>
               </button>
             )}
           </For>
@@ -221,68 +152,67 @@ function PaneView(props: {
     });
   });
 
-  const openTabContextMenu = (e: MouseEvent, t: ContainerTab) => {
+  const openTabContextMenu = (e: MouseEvent, tab: ContainerTab) => {
     e.preventDefault();
     e.stopPropagation();
-    const kb = props.store.config().keybindings;
-    const sc = (id: string, fallback: string) => formatShortcutInline(kb[id] ?? fallback);
+    const sc = (id: string) => formatShortcutInline(props.store.keymap.keyOf(id));
 
-    if (t.kind === "editor") {
+    if (tab.kind === "editor") {
       const samePaneTabs = tabIds();
-      const tabIdx = samePaneTabs.indexOf(t.id);
+      const tabIdx = samePaneTabs.indexOf(tab.id);
       const hasOthers = samePaneTabs.length > 1;
       const hasRight = tabIdx >= 0 && tabIdx < samePaneTabs.length - 1;
       const items: ContextMenuItem[] = [
         {
-          label: "Close",
-          shortcut: sc("nib:close-tab", "Mod-w"),
+          label: t("Close"),
+          shortcut: sc("nib:close-tab"),
           icon: () => <X size={13} />,
-          onSelect: () => void props.store.closeTab(t.id),
+          onSelect: () => void props.store.closeTab(tab.id),
         },
         {
-          label: "Close Other Tabs",
+          label: t("Close Other Tabs"),
           disabled: !hasOthers,
-          onSelect: () => void props.store.closeOtherTabs(t.id),
+          onSelect: () => void props.store.closeOtherTabs(tab.id),
         },
         {
-          label: "Close Tabs to the Right",
+          label: t("Close Tabs to the Right"),
           disabled: !hasRight,
-          onSelect: () => void props.store.closeTabsToRight(t.id),
+          onSelect: () => void props.store.closeTabsToRight(tab.id),
         },
         { type: "separator" },
         {
-          label: "Split Right",
-          shortcut: sc("nib:split-pane", "Mod-\\"),
+          label: t("Split Right"),
+          shortcut: sc("nib:split-pane"),
           icon: () => <Columns2 size={13} />,
           onSelect: () => props.store.splitPane(props.paneId, "horizontal"),
         },
         {
-          label: "Split Down",
-          shortcut: sc("nib:split-pane-vertical", "Mod-Alt-\\"),
+          label: t("Split Down"),
+          shortcut: sc("nib:split-pane-vertical"),
           icon: () => <Rows2 size={13} />,
           onSelect: () => props.store.splitPane(props.paneId, "vertical"),
         },
         {
-          label: "Open in New Window",
+          label: t("Open in New Window"),
           icon: () => <CopyPlus size={13} />,
-          onSelect: () => void props.store.openAnotherWindow(props.store.rootDir(), t.path ?? null),
+          onSelect: () => void props.store.openAnotherWindow(props.store.rootDir(), tab.path ?? null),
         },
       ];
-      if (t.path) {
-        const p = t.path;
+      if (tab.path) {
+        const p = tab.path;
         items.push(
           { type: "separator" },
           {
-            label: "Copy Path",
-            onSelect: () => void props.store.copyToClipboard(p, "Copied path"),
+            label: t("Copy Path"),
+            onSelect: () => void props.store.copyToClipboard(p, t("Copied path")),
           },
           {
-            label: "Copy Relative Path",
+            label: t("Copy Relative Path"),
             onSelect: () =>
-              void props.store.copyToClipboard(props.store.toRelativePath(p), "Copied relative path"),
+              void props.store.copyToClipboard(props.store.toRelativePath(p), t("Copied relative path")),
           },
           {
-            label: "Reveal in Finder",
+            label: t("Reveal in Finder"),
             icon: () => <FolderOpen size={13} />,
             onSelect: () => void props.store.revealItem(p),
           },
@@ -294,31 +224,31 @@ function PaneView(props: {
 
     const curPanel = panel();
     const targets: Array<{ id: PanelId; label: string }> = [
-      { id: "left", label: "Move to Left Panel" },
-      { id: "center", label: "Move to Main Panel" },
-      { id: "right", label: "Move to Right Panel" },
-      { id: "bottom", label: "Move to Bottom Panel" },
+      { id: "left", label: t("Move to Left Panel") },
+      { id: "center", label: t("Move to Main Panel") },
+      { id: "right", label: t("Move to Right Panel") },
+      { id: "bottom", label: t("Move to Bottom Panel") },
     ];
     const items: ContextMenuItem[] = [
       {
-        label: "Add Container…",
+        label: t("Add Container…"),
         icon: () => <Plus size={13} />,
-        onSelect: () => props.store.openAddContainerModal(props.paneId),
+        onSelect: () => props.store.openAddContainer(props.paneId),
       },
       { type: "separator" },
       ...targets
         .filter((x) => x.id !== curPanel)
         .map((x) => ({
           label: x.label,
-          onSelect: () => props.store.moveContainerToPanel(t.id, x.id),
+          onSelect: () => props.store.moveContainerToPanel(tab.id, x.id),
         })),
     ];
     if (canSplitHere()) {
       items.push(
         { type: "separator" },
         {
-          label: "Split Stacked Pane",
-          shortcut: sc("nib:split-pane", "Mod-\\"),
+          label: t("Split Stacked Pane"),
+          shortcut: sc("nib:split-pane"),
           icon: () => <Rows2 size={13} />,
           onSelect: () => props.store.splitPane(props.paneId, "vertical"),
         },
@@ -326,19 +256,30 @@ function PaneView(props: {
     }
     if (props.totalPanes() > 1) {
       items.push({
-        label: "Close Pane",
-        shortcut: sc("nib:close-pane", "Mod-Shift-\\"),
+        label: t("Close Pane"),
+        shortcut: sc("nib:close-pane"),
         icon: () => <X size={13} />,
         onSelect: () => void props.store.closePane(props.paneId),
       });
     }
+    const definition = containerDefinition(tab.kind);
+    if (definition?.settings?.length || definition?.actions?.length) {
+      items.push(
+        { type: "separator" },
+        {
+          label: t("{name} Settings…", { name: t(definition.title) }),
+          icon: () => <Settings2 size={13} />,
+          onSelect: () => props.store.openSettings({ container: tab.kind }),
+        },
+      );
+    }
     items.push(
       { type: "separator" },
       {
-        label: "Remove Container",
+        label: t("Remove Container"),
         danger: true,
         icon: () => <Trash2 size={13} />,
-        onSelect: () => void props.store.removeContainer(t.id),
+        onSelect: () => void props.store.removeContainer(tab.id),
       },
     );
     props.store.openContextMenu(e.clientX, e.clientY, items);
@@ -349,44 +290,43 @@ function PaneView(props: {
     if (target?.closest("[role='tab']")) return;
     e.preventDefault();
     e.stopPropagation();
-    const kb = props.store.config().keybindings;
-    const sc = (id: string, fallback: string) => formatShortcutInline(kb[id] ?? fallback);
+    const sc = (id: string) => formatShortcutInline(props.store.keymap.keyOf(id));
     const items: ContextMenuItem[] = [];
 
     if (panel() === "center") {
       items.push(
         {
-          label: "New Tab",
-          shortcut: sc("nib:new-tab", "Mod-t"),
+          label: t("New Tab"),
+          shortcut: sc("nib:new-tab"),
           icon: () => <Plus size={13} />,
           onSelect: () => props.store.openEmptyTab(props.paneId),
         },
         { type: "separator" },
         {
-          label: "Split Right",
-          shortcut: sc("nib:split-pane", "Mod-\\"),
+          label: t("Split Right"),
+          shortcut: sc("nib:split-pane"),
           icon: () => <Columns2 size={13} />,
           onSelect: () => props.store.splitPane(props.paneId, "horizontal"),
         },
         {
-          label: "Split Down",
-          shortcut: sc("nib:split-pane-vertical", "Mod-Alt-\\"),
+          label: t("Split Down"),
+          shortcut: sc("nib:split-pane-vertical"),
           icon: () => <Rows2 size={13} />,
           onSelect: () => props.store.splitPane(props.paneId, "vertical"),
         },
       );
     } else {
       items.push({
-        label: "Add Container…",
+        label: t("Add Container…"),
         icon: () => <Plus size={13} />,
-        onSelect: () => props.store.openAddContainerModal(props.paneId),
+        onSelect: () => props.store.openAddContainer(props.paneId),
       });
       if (canSplitHere()) {
         items.push(
           { type: "separator" },
           {
-            label: "Split Stacked Pane",
-            shortcut: sc("nib:split-pane", "Mod-\\"),
+            label: t("Split Stacked Pane"),
+            shortcut: sc("nib:split-pane"),
             icon: () => <Rows2 size={13} />,
             onSelect: () => props.store.splitPane(props.paneId, "vertical"),
           },
@@ -398,8 +338,8 @@ function PaneView(props: {
       items.push(
         { type: "separator" },
         {
-          label: "Close Pane",
-          shortcut: sc("nib:close-pane", "Mod-Shift-\\"),
+          label: t("Close Pane"),
+          shortcut: sc("nib:close-pane"),
           icon: () => <X size={13} />,
           onSelect: () => void props.store.closePane(props.paneId),
         },
@@ -407,12 +347,6 @@ function PaneView(props: {
     }
 
     props.store.openContextMenu(e.clientX, e.clientY, items);
-  };
-
-  const renderNonEditorIcon = (kind: ContainerTab["kind"]) => {
-    if (kind === "explorer") return <Files size={15} />;
-    if (kind === "properties") return <SlidersHorizontal size={15} />;
-    return <Puzzle size={15} />;
   };
 
   return (
@@ -445,19 +379,19 @@ function PaneView(props: {
           <div class="nib-tabs-strip" role="tablist" ref={tabStripRef}>
             <For each={tabIds()}>
               {(tabId) => {
-                const tab = () => getTab(tabId);
+                const entry = () => getTab(tabId);
                 const isActive = () => activeTab()?.id === tabId;
-                const isEditor = () => tab()?.kind === "editor";
+                const isEditor = () => entry()?.kind === "editor";
                 const isBeingDragged = () => props.store.dragState()?.containerId === tabId;
                 return (
-                  <Show when={tab()}>
-                    {(t) => (
+                  <Show when={entry()}>
+                    {(tab) => (
                       <div
                         role="tab"
                         data-tab-id={tabId}
                         aria-selected={isActive()}
-                        class={`nib-tab ${isEditor() && !isVerticalTabs() ? "nib-tab-editor" : "nib-tab-icon-only"} ${isActive() ? "is-active" : ""} ${isBeingDragged() ? "is-dragging" : ""}`}
-                        onContextMenu={(e) => openTabContextMenu(e, t())}
+                        class={`nib-tab ${isEditor() && !isVerticalTabs() ? "nib-tab-editor" : "nib-tab-icon-only"} ${isActive() ? "is-active" : ""} ${isBeingDragged() ? "is-dragging" : ""} ${tab().missing ? "is-missing" : ""}`}
+                        onContextMenu={(e) => openTabContextMenu(e, tab())}
                         onPointerDown={(e) => props.store.startContainerDrag(tabId, e)}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -471,25 +405,21 @@ function PaneView(props: {
                             void props.store.closeTab(tabId);
                           }
                         }}
-                        title={t().path ?? t().title}
+                        title={tab().path ?? t(tab().title)}
                       >
                         <Show
                           when={isEditor() && !isVerticalTabs()}
                           fallback={
-                            isEditor() ? (
-                              <FileText size={15} />
-                            ) : (
-                              renderNonEditorIcon(t().kind)
-                            )
+                            <ContainerIcon kind={tab().kind} size={15} />
                           }
                         >
-                          <span class="nib-tab-title">{t().title}</span>
-                          <Show when={t().dirty}>
+                          <span class="nib-tab-title">{tab().title}</span>
+                          <Show when={tab().dirty}>
                             <span class="nib-dirty-dot" />
                           </Show>
                           <button
                             class="nib-tab-close"
-                            title="Close"
+                            title={t("Close")}
                             onClick={(e) => {
                               e.stopPropagation();
                               void props.store.closeTab(tabId);
@@ -515,7 +445,7 @@ function PaneView(props: {
           <Show when={panel() === "center" && tabIds().length > 0}>
             <button
               class="nib-icon-btn nib-tab-new"
-              title="New Tab"
+              title={t("New Tab")}
               onClick={(e) => {
                 e.stopPropagation();
                 props.store.openEmptyTab(props.paneId);
@@ -538,28 +468,7 @@ function PaneView(props: {
             />
           }
         >
-          {(tab) => (
-            <Show
-              when={tab().kind === "editor"}
-              fallback={
-                <Show
-                  when={tab().kind === "explorer"}
-                  fallback={
-                    <Show
-                      when={tab().kind === "properties"}
-                      fallback={<PluginContainerView tab={tab} paneId={props.paneId} />}
-                    >
-                      <PropertiesPanel store={props.store} paneId={props.paneId} />
-                    </Show>
-                  }
-                >
-                  <ExplorerPane store={props.store} paneId={props.paneId} />
-                </Show>
-              }
-            >
-              <EditorView store={props.store} tab={tab} />
-            </Show>
-          )}
+          {(tab) => <ContainerView store={props.store} paneId={props.paneId} tab={tab} />}
         </Show>
       </div>
 
@@ -737,45 +646,6 @@ export function DockPanel(props: { store: WindowStore; panel: PanelId }) {
                   )}
                 </For>
               </div>
-
-              {/* Mobile-only quick actions in slide-over drawer (desktop controls live cleanly in StatusBar) */}
-              <Show when={props.panel === "left"}>
-                <div class="nib-sidebar-footer nib-mobile-only">
-                  <div class="nib-sidebar-footer-group">
-                    <button
-                      class="nib-icon-btn"
-                      title="New Note"
-                      onClick={() => props.store.setSidebarCreateMode("note")}
-                    >
-                      <FilePlus size={17} />
-                    </button>
-                    <button
-                      class="nib-icon-btn"
-                      title="New Folder"
-                      onClick={() => props.store.setSidebarCreateMode("folder")}
-                    >
-                      <FolderPlus size={17} />
-                    </button>
-                    <button
-                      class="nib-icon-btn"
-                      title="Search"
-                      onClick={() => props.store.openSearch("omni")}
-                    >
-                      <Search size={17} />
-                    </button>
-                  </div>
-
-                  <div class="nib-sidebar-footer-group">
-                    <button
-                      class="nib-icon-btn"
-                      title="Settings"
-                      onClick={() => props.store.openSettings()}
-                    >
-                      <Settings size={17} />
-                    </button>
-                  </div>
-                </div>
-              </Show>
             </div>
           </div>
         }

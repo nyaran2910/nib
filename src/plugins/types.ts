@@ -12,11 +12,26 @@ export interface NibPluginManifest {
   main: string;
 }
 
+export type NibKeymapPreset = "default" | "hybrid" | "vim" | "emacs";
+
+/** One key sequence ("Mod-s", "Ctrl-x Ctrl-s", "g g") or several, for every preset or per preset. */
+export type NibKeys = string | string[];
+export type NibPresetKeys = NibKeys | Partial<Record<NibKeymapPreset, NibKeys>>;
+
 export interface NibCommand {
   id: string;
   title: string;
   category?: string;
+  /** Key used in every preset */
   defaultKeybinding?: string;
+  /** Keys per preset, in addition to `defaultKeybinding` */
+  keys?: NibPresetKeys;
+  /** Where the keys apply, e.g. "editor", "!input" or "vim.normal || explorer" */
+  when?: string;
+  /** Set for actions of a container: they only run while that container has the focus */
+  container?: string;
+  /** Runs once however long the key is held */
+  noRepeat?: boolean;
   run: (ctx: NibCommandContext) => void | Promise<void>;
 }
 
@@ -25,17 +40,79 @@ export interface NibCommandContext {
   getActiveFilePath: () => string | null;
 }
 
+export type NibSettingValue = boolean | number | string | string[];
+
+interface NibSettingBase {
+  key: string;
+  label: string;
+  /** Extra words that find the setting in search */
+  keywords?: string;
+  /** Show the setting on one platform only */
+  platform?: "desktop" | "mobile";
+}
+
+/** A setting a container declares; Nib draws the control and stores the value in config.toml. */
+export type NibContainerSetting =
+  | (NibSettingBase & { type: "toggle"; default: boolean })
+  | (NibSettingBase & {
+      type: "select";
+      default: string;
+      options: Array<{ value: string; label: string }>;
+    })
+  | (NibSettingBase & { type: "number"; default: number; min?: number; max?: number; step?: number })
+  | (NibSettingBase & { type: "text"; default: string; placeholder?: string })
+  | (NibSettingBase & {
+      type: "list";
+      default: string[];
+      placeholder?: string;
+      /** Common values offered as chips */
+      suggestions?: string[];
+      /** Cleans up typed text; return "" to reject it */
+      normalize?: (value: string) => string;
+    })
+  | (NibSettingBase & {
+      /** Draws its own control */
+      type: "custom";
+      default: NibSettingValue;
+      mount: (
+        el: HTMLElement,
+        field: { get: () => NibSettingValue; set: (value: NibSettingValue) => void },
+      ) => void | Disposable;
+    });
+
+export interface NibContainerSettings {
+  get: <T extends NibSettingValue>(key: string) => T;
+  set: (key: string, value: NibSettingValue) => Promise<void>;
+  onChange: (handler: () => void) => Disposable;
+}
+
+/** Something the user can do inside a container, with keys that can be changed in Settings. */
+export interface NibContainerAction {
+  id: string;
+  title: string;
+  keys?: NibPresetKeys;
+  noRepeat?: boolean;
+}
+
 export interface NibContainerMountContext {
   containerId: string;
   paneId: string;
   api: NibPluginAPI;
+  settings: NibContainerSettings;
+  /** Connects the actions declared in the definition to this instance of the container */
+  onAction: (handlers: Record<string, () => void>) => void;
 }
 
 export interface NibContainerDefinition {
   kind: string;
   title: string;
+  description?: string;
   keywords?: string[];
+  /** SVG markup, drawn at the size of the surrounding icons */
+  icon?: string;
   singleton?: boolean;
+  settings?: NibContainerSetting[];
+  actions?: NibContainerAction[];
   mount: (el: HTMLElement, ctx: NibContainerMountContext) => void | Disposable;
 }
 
@@ -107,7 +184,8 @@ export interface NibPluginAPI {
 
   containers: {
     register: (definition: NibContainerDefinition) => Disposable;
-    list: () => NibContainerDefinition[];
+    list: () => Array<Pick<NibContainerDefinition, "kind" | "title" | "description" | "settings">>;
+    settings: (kind: string) => NibContainerSettings;
   };
 
   editor: {

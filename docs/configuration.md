@@ -23,10 +23,10 @@
 | キー | 値 | デフォルト |
 | --- | --- | --- |
 | `editor.render_mode` | `"rich"` / `"minimal"` / `"raw"` | `"rich"` |
-| `editor.line_number_mode` | `"relative"` / `"absolute"` / `"off"` | `"relative"` |
+| `editor.line_number_mode` | `"relative"` / `"absolute"` / `"off"` | `"off"` |
 | `editor.editor_width` | `"centered"` / `"full"` | `"centered"` |
-| `editor.show_frontmatter_in_editor` | `true` / `false` | `true` |
-| `editor.vim_mode` | `true` / `false` | `true` |
+| `editor.show_frontmatter_in_editor` | `true` / `false` | `false` |
+| `editor.vim_mode` | `true` / `false` | プリセットによる |
 
 ## Panel トグル＆フォーカス仕様
 
@@ -36,31 +36,84 @@ Left / Right / Bottom Panel のマスターコマンドは以下の 3 状態遷�
 2. **開いていてフォーカス外** → その Panel へフォーカスを移動する。
 3. **開いていてフォーカス中** → その Panel を閉じ、Main Panel へフォーカスを戻す。
 
-## デフォルトコマンド一覧
+## 言語
 
-| Command ID | 説明 | デフォルトキー |
+`language` は `"system"`（デフォルト。OS の言語に従う）/ `"en"` / `"ja"` です。UI の文言は英語の原文をキーにした辞書（`src/i18n/ja.ts`）で訳します。言語を増やすときは、辞書を 1 つ作って `src/i18n/index.ts` の `LANGUAGES` に足します。訳がない文言は英語で表示されます。訳の漏れは `pnpm check:i18n` で確認できます。
+
+## コンテナの設定
+
+コンテナの設定は種類ごとに `[containers.<種類>]` に保存します。どんな項目があるかはコンテナ自身が宣言し、設定画面 → `Containers` の表示もその宣言から作られます（[`plugins.md`](./plugins.md)）。
+
+```toml
+[containers.explorer]
+sort = "modified"          # name / name_desc / modified
+show_archived = false
+hidden_extensions = ["sh"]
+
+[containers.properties]
+layout = "columns"         # columns / stacked
+```
+
+以前の `[explorer]` / `[properties]` は、読み込み時に自動でこの形に移ります。
+
+`tags` に `archive` を持つノートは Explorer に表示されません。右クリック → `Archive` で付け外しし、`nib:toggle-archived` で表示を切り替えます。
+
+## キーバインド
+
+### プリセット
+
+| `keymap.preset` | 内容 |
+| --- | --- |
+| `default` | マウスと `Cmd` のショートカットだけ。新規インストール時の既定 |
+| `hybrid` | Vim 操作に、`Ctrl+N` / `Ctrl+P` / `Ctrl+F` / `Ctrl+B` などの Emacs 風キーを加えたもの |
+| `vim` | Neovim 風。`Space` がリーダーキーで、`Space f f` / `Space e` / `Space g g` など |
+| `emacs` | `Ctrl-x Ctrl-s` / `Ctrl-x 3` / `Alt-x` など |
+
+`Cmd` のショートカットはどのプリセットでも使えます。プリセットができる前の設定ファイルは `hybrid` として読み込み、自分で変えたキーだけを引き継ぎます。
+
+### 書き方
+
+```toml
+[keymap]
+preset = "hybrid"
+
+[keymap.bindings."nib:rename-note"]
+keys = ["F2", "Ctrl-x Ctrl-r"]   # 複数指定でき、空白で区切ると続けて押すキーになる
+
+[keymap.bindings."nib:search-omni"]
+keys = ["Mod-k"]
+when = "!editor"                 # 使える場所
+
+[keymap.bindings."explorer:down"]
+keys = ["j", "Down"]             # コンテナの操作も同じ書き方
+
+[containers.explorer]
+keymap = "vim"                   # このコンテナだけ別のプリセットにする
+keys_first = false               # true（既定）なら、アプリ全体のキーより優先する
+```
+
+`when` は VS Code と同じ考え方で、`&&` `||` `!` を使えます。使える名前は、フォーカス中のコンテナの種類（`editor` / `explorer` / `properties` など）、`input`（その他の入力欄）、`list`（検索などのリスト）、`vim.normal` / `vim.insert` / `vim.visual` です。
+
+文字キーで始まるキーは、文字を入力している間は働きません。続けて押すキーは、最初のキーのあと少し待つと候補が表示されます。
+
+すべて設定画面 → `Keybinds`（コンテナの操作は `Containers` の各コンテナ）から変更できます。
+
+### 主なコマンド
+
+| Command ID | 説明 | キー |
 | --- | --- | --- |
-| `nib:save` | 現在のノートを保存 | `Mod-s` |
-| `nib:new-note` | 新規ノートを作成 | `Mod-n` |
-| `nib:new-tab` | 新規空タブを開く | `Mod-t` |
-| `nib:close-tab` | 現在のタブを閉じる | `Mod-w` |
-| `nib:next-tab` | 次の Container へ切替（`Ctrl+Tab` も常時有効） | `Mod-Shift-]` |
-| `nib:prev-tab` | 前の Container へ切替（`Ctrl+Shift+Tab` も常時有効） | `Mod-Shift-[` |
-| `nib:split-pane` | アクティブな Pane を分割 | — |
-| `nib:new-window` | 新しい独立ウィンドウを開く | `Mod-Shift-n` |
-| `nib:open-folder` | フォルダを開く | `Mod-o` |
-| `nib:toggle-left-panel` | Left Side Panel トグル＆フォーカス | `Mod-Shift-s` |
-| `nib:toggle-right-panel` | Right Side Panel トグル＆フォーカス | `Mod-Shift-.` |
-| `nib:toggle-bottom-panel` | Bottom Panel トグル＆フォーカス | `Mod-Shift-b` |
-| `nib:focus-explorer` | Explorer Container へフォーカス | —（任意設定） |
-| `nib:focus-properties` | Properties Container へフォーカス | —（任意設定） |
-| `nib:toggle-vim` | Vim モード / 通常モード切替 | `Mod-Shift-v` |
-| `nib:cycle-render-mode` | Render モード巡回 (`rich` → `minimal` → `raw`) | `Mod-Shift-m` |
-| `nib:toggle-editor-width` | 表示幅切替 (`centered` ↔ `full`) | — |
-| `nib:cycle-line-numbers` | 行番号モード巡回 (`relative` → `absolute` → `off`) | — |
-| `nib:open-settings` | 設定画面を開く | `Mod-,` |
-| `nib:command-palette` | コマンドパレットを開く | `Mod-Shift-p` |
-| `nib:search-omni` | Omni Search | `Mod-k` |
-| `nib:search-files` | ファイル名検索 | `Mod-Shift-o` |
-| `nib:search-content` | 本文検索 | `Mod-Shift-f` |
-| `nib:search-tags` | タグ検索 | `Mod-Shift-t` |
+| `nib:rename-note` | 開いているノートのタイトルを選択して名前を変更 | `F2` |
+| `nib:delete-note` | 開いているノートを削除 | `Mod-Shift-Backspace` |
+| `nib:duplicate-note` | 複製 | `Mod-Shift-d` |
+| `nib:move-note` | フォルダへ移動 | — |
+| `nib:archive-note` | アーカイブ／解除 | — |
+| `nib:go-back` / `nib:go-forward` | 見ていたノートへ戻る／進む | `Ctrl--` / `Ctrl-Shift--` |
+| `nib:reopen-tab` | 閉じたタブを開く | — |
+| `nib:toggle-bold` / `nib:toggle-italic` / `nib:toggle-code` | 太字／斜体／コード | `Mod-b` / `Mod-i` / `Mod-e` |
+| `nib:heading-1` … `nib:heading-6` | 見出し | `Mod-Alt-1` … `Mod-Alt-6` |
+| `nib:toggle-task` | タスクの追加／チェック | `Mod-l` |
+| `nib:insert-link` / `nib:insert-date` | リンク／日付を挿入 | `Mod-Shift-k` / — |
+| `nib:search-omni` / `nib:search-files` / `nib:search-content` | 検索 | `Mod-k` / `Mod-Shift-o` / `Mod-Shift-f` |
+| `nib:command-palette` | コマンドパレット（すべてのコマンドを実行できる） | `Mod-Shift-p` |
+
+全コマンドとキーの一覧は `Mod-/` で開きます。

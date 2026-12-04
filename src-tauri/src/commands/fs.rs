@@ -1,9 +1,10 @@
 use crate::core::config::expand_tilde;
-use crate::core::search::{SearchHit, SearchMode, TagCount};
+use crate::core::search::{SearchHit, SearchIndex, SearchMode, TagCount};
 use crate::state::AppState;
 use regex::Regex;
 use serde::Serialize;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
@@ -14,6 +15,10 @@ pub struct FileNode {
     pub is_dir: bool,
     pub is_hidden: bool,
     pub is_ignored: bool,
+    /// Last modification in Unix milliseconds
+    pub modified: u64,
+    /// Carries the archive tag
+    pub is_archived: bool,
     pub children: Vec<FileNode>,
 }
 
@@ -173,6 +178,12 @@ fn build_tree(
             format!("{rel_prefix}/{name}")
         };
 
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
         let is_hidden = name.starts_with('.');
         let is_ignored = parent_ignored
             || name == ".git"
@@ -190,6 +201,8 @@ fn build_tree(
                 is_dir: true,
                 is_hidden,
                 is_ignored,
+                modified,
+                is_archived: false,
                 children,
             });
         } else {
@@ -199,6 +212,8 @@ fn build_tree(
                 is_dir: false,
                 is_hidden,
                 is_ignored,
+                modified,
+                is_archived: false,
                 children: Vec::new(),
             });
         }
@@ -208,6 +223,16 @@ fn build_tree(
     files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     dirs.extend(files);
     Ok(dirs)
+}
+
+fn mark_archived(nodes: &mut [FileNode], index: &SearchIndex) {
+    for node in nodes {
+        if node.is_dir {
+            mark_archived(&mut node.children, index);
+        } else {
+            node.is_archived = index.is_archived(Path::new(&node.path));
+        }
+    }
 }
 
 #[tauri::command]
@@ -230,9 +255,10 @@ pub async fn read_directory_tree(
     let root_for_index = root.clone();
     let search_index = std::sync::Arc::clone(&state.search_index);
     let tree = tokio::task::spawn_blocking(move || -> Result<Vec<FileNode>, String> {
-        let tree = build_tree(&root_for_tree, "", 0, false, &[])?;
+        let mut tree = build_tree(&root_for_tree, "", 0, false, &[])?;
         if let Ok(mut index) = search_index.write() {
             index.index_directory(&root_for_index);
+            mark_archived(&mut tree, &index);
         }
         Ok(tree)
     })
@@ -242,14 +268,25 @@ pub async fn read_directory_tree(
     Ok(tree)
 }
 
-/// Rebuilds only the directory tree without incrementing watcher ref-count or re-indexing all files.
+/// Rebuilds the directory tree and catches the search index up, without another watcher.
 #[tauri::command]
-pub async fn refresh_directory_tree(root_path: String) -> Result<Vec<FileNode>, String> {
+pub async fn refresh_directory_tree(
+    state: State<'_, AppState>,
+    root_path: String,
+) -> Result<Vec<FileNode>, String> {
     let root = expand_tilde(&root_path);
     if !root.exists() || !root.is_dir() {
         return Err(format!("Directory does not exist: {}", root.display()));
     }
-    tokio::task::spawn_blocking(move || build_tree(&root, "", 0, false, &[]))
+    let search_index = std::sync::Arc::clone(&state.search_index);
+    tokio::task::spawn_blocking(move || {
+        let mut tree = build_tree(&root, "", 0, false, &[])?;
+        if let Ok(mut index) = search_index.write() {
+            index.refresh(&root);
+            mark_archived(&mut tree, &index);
+        }
+        Ok(tree)
+    })
         .await
         .map_err(|e| format!("Failed to refresh directory: {e}"))?
 }
@@ -362,17 +399,35 @@ pub fn read_note(state: State<'_, AppState>, path: String) -> Result<String, Str
     Ok(content)
 }
 
+/// Replaces the content of an existing file and returns whether it was still there to replace.
+fn write_existing(path: &Path, content: &str) -> std::io::Result<bool> {
+    let mut file = match fs::OpenOptions::new().write(true).truncate(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    file.write_all(content.as_bytes())?;
+    Ok(true)
+}
+
+/// Saves a note. Without `create`, a note that was deleted elsewhere (another device, Finder) stays
+/// deleted and `false` is returned, so an open tab never brings it back by accident.
 #[tauri::command]
 pub fn write_note(
     state: State<'_, AppState>,
     path: String,
     content: String,
-) -> Result<(), String> {
+    create: bool,
+) -> Result<bool, String> {
     let p = PathBuf::from(&path);
-    if let Some(parent) = p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
+    if create {
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
+        }
+        fs::write(&p, &content).map_err(|e| format!("Failed to write file: {e}"))?;
+    } else if !write_existing(&p, &content).map_err(|e| format!("Failed to write file: {e}"))? {
+        return Ok(false);
     }
-    fs::write(&p, &content).map_err(|e| format!("Failed to write file: {e}"))?;
 
     if let Ok(mut index) = state.search_index.write() {
         index.upsert(&p, &content);
@@ -386,7 +441,17 @@ pub fn write_note(
         let _trashed = refs.update_document(&p, &content, retention);
     }
 
-    Ok(())
+    Ok(true)
+}
+
+/// Reads an open note again, or `None` when the file no longer exists.
+#[tauri::command]
+pub fn reread_note(path: String) -> Result<Option<String>, String> {
+    match fs::read_to_string(&path) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read file: {e}")),
+    }
 }
 
 #[tauri::command]

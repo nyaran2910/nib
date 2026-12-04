@@ -1,7 +1,6 @@
 import { Check } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import type { WindowStore } from "../state/store";
-import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
 import { isMobileUI } from "../utils/longPress";
 import { createPresence } from "../utils/presence";
 
@@ -22,51 +21,39 @@ export interface ContextMenuState {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  /** Grow upwards from the point instead of downwards */
+  side?: "above" | "below";
 }
 
 export function ContextMenu(props: { store: WindowStore }) {
   let menuRef: HTMLDivElement | undefined;
-  let backdropRef: HTMLDivElement | undefined;
-  let groupRef: HTMLDivElement | undefined;
-  const [pos, setPos] = createSignal<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [pos, setPos] = createSignal({ x: 0, y: 0, origin: "0 0" });
   const [activeIdx, setActiveIdx] = createSignal<number>(-1);
 
   const menu = () => props.store.contextMenu();
-  const isSheet = () => isMobileUI();
   const presence = createPresence(() => Boolean(menu()));
-  // Keeps the items on screen while the sheet slides away
+  // Keeps the items on screen while the menu fades away
   const shownMenu = createMemo<ContextMenuState | null>((prev) => menu() ?? prev, null);
-
-  const sheetDrag = createBottomSheetDrag(() => menuRef, {
-    onDismiss: () => props.store.closeContextMenu(),
-    getScrollEl: () => groupRef,
-    getBackdropEl: () => backdropRef,
-    isDisabled: () => !isSheet(),
-  });
 
   createEffect(() => {
     const m = menu();
     if (!m) return;
     setActiveIdx(-1);
-    setPos({ x: m.x, y: m.y });
-
-    if (!isSheet()) {
-      // Clamp desktop popover inside viewport after render
-      queueMicrotask(() => {
-        if (!menuRef) return;
-        const rect = menuRef.getBoundingClientRect();
-        const pad = 8;
-        const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
-        const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
-        setPos({
-          x: Math.max(pad, Math.min(m.x, maxX)),
-          y: Math.max(pad, Math.min(m.y, maxY)),
-        });
-      });
-    }
+    // Placed once its size is known: inside the window, growing out of the point that was pressed
+    queueMicrotask(() => {
+      if (!menuRef) return;
+      const { offsetWidth: width, offsetHeight: height } = menuRef;
+      const style = getComputedStyle(menuRef);
+      const inset = (side: string) => parseFloat(style.getPropertyValue(`scroll-margin-${side}`)) || 8;
+      const top = m.side === "above" ? m.y - height : m.y;
+      const x = Math.max(inset("left"), Math.min(m.x, window.innerWidth - width - inset("right")));
+      const y = Math.max(inset("top"), Math.min(top, window.innerHeight - height - inset("bottom")));
+      setPos({ x, y, origin: `${m.x - x}px ${m.y - y}px` });
+    });
 
     const close = () => props.store.closeContextMenu();
     const onPointerDown = (e: PointerEvent) => {
+      if (isMobileUI()) return;
       if (menuRef && !menuRef.contains(e.target as Node)) {
         close();
       }
@@ -149,7 +136,7 @@ export function ContextMenu(props: { store: WindowStore }) {
                   </Show>
                 </span>
                 <span class="nib-context-label">{act.label}</span>
-                <Show when={act.shortcut && !isSheet()}>
+                <Show when={act.shortcut && !isMobileUI()}>
                   <span class="nib-context-shortcut">{act.shortcut}</span>
                 </Show>
               </button>
@@ -163,53 +150,25 @@ export function ContextMenu(props: { store: WindowStore }) {
   return (
     <Show when={presence.mounted() && shownMenu()}>
       {(m) => (
-        <Show
-          when={isSheet()}
-          fallback={
-            <div
-              ref={menuRef}
-              class="nib-context-menu"
-              role="menu"
-              style={{ left: `${pos().x}px`, top: `${pos().y}px` }}
-              onContextMenu={(e) => e.preventDefault()}
-            >
-              {renderItems(m().items)}
-            </div>
-          }
-        >
+        <>
+          {/* Catches the tap that closes the menu, so it does not also press what is underneath */}
+          <Show when={isMobileUI()}>
+            <div class="nib-context-catcher" onClick={() => props.store.closeContextMenu()} />
+          </Show>
           <div
-            ref={backdropRef}
-            class={`nib-action-sheet-backdrop ${presence.closingClass()}`}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) props.store.closeContextMenu();
+            ref={menuRef}
+            class={`nib-context-menu ${presence.closingClass()}`}
+            role="menu"
+            style={{
+              left: `${pos().x}px`,
+              top: `${pos().y}px`,
+              "transform-origin": pos().origin,
             }}
+            onContextMenu={(e) => e.preventDefault()}
           >
-            <div
-              ref={menuRef}
-              class="nib-action-sheet-wrap"
-              role="menu"
-              onContextMenu={(e) => e.preventDefault()}
-              onTouchStart={sheetDrag.onTouchStart}
-              onTouchMove={sheetDrag.onTouchMove}
-              onTouchEnd={sheetDrag.onTouchEnd}
-              onTouchCancel={sheetDrag.onTouchCancel}
-            >
-              <div class="nib-action-sheet-group" ref={groupRef}>
-                <div class="nib-ios-sheet-handle-zone">
-                  <div class="nib-ios-sheet-handle" />
-                </div>
-                {renderItems(m().items)}
-              </div>
-              <button
-                type="button"
-                class="nib-action-sheet-cancel"
-                onClick={() => props.store.closeContextMenu()}
-              >
-                Cancel
-              </button>
-            </div>
+            {renderItems(m().items)}
           </div>
-        </Show>
+        </>
       )}
     </Show>
   );

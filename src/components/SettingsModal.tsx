@@ -7,15 +7,18 @@ import {
   Keyboard,
   Layers,
   Layout,
-  Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Sliders,
   X,
 } from "lucide-solid";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
-import { pluginRegistry } from "../plugins/registry";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { ContainerSettings, containerSettingsText } from "../containers/ContainerSettings";
+import { commandCatalog } from "../containers/catalog";
+import { LANGUAGES, language, t } from "../i18n";
+import { describeSync, translateError } from "../i18n/messages";
+import { KeybindList, matchesCommandQuery } from "../keymap/KeybindList";
+import { PresetPicker } from "../keymap/PresetPicker";
 import {
   DEFAULT_CONFIG,
   pickFolderDialog,
@@ -28,17 +31,11 @@ import {
 } from "../state/ipc";
 import type { WindowStore } from "../state/store";
 import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
-import {
-  eventToBindingString,
-  formatKeyCaps,
-  isMacPlatform,
-  matchesKeybindQuery,
-} from "../utils/keybinds";
 import { isMobileUI } from "../utils/longPress";
 import { createPresence } from "../utils/presence";
 import { STATUSBAR_ITEM_META } from "./StatusBar";
 
-type SectionId = "general" | "sync" | "ui" | "editor" | "explorer" | "sessions" | "storage" | "keybinds";
+type SectionId = "general" | "sync" | "ui" | "editor" | "containers" | "sessions" | "storage" | "keybinds";
 
 const FONT_PRESETS: Array<{ label: string; value: string }> = [
   {
@@ -77,34 +74,18 @@ const MONO_PRESETS: Array<{ label: string; value: string }> = [
   },
 ];
 
-const COMMON_HIDDEN_EXTENSIONS = [
-  "png",
-  "jpg",
-  "jpeg",
-  "webp",
-  "gif",
-  "svg",
-  "pdf",
-  "json",
-  "toml",
-  "yaml",
-  "log",
-  "lock",
-  "zip",
-  "mp4",
-  "mp3",
-];
-
 const SECTIONS: Array<{ id: SectionId; label: string; keywords: string }> = [
-  { id: "general", label: "General", keywords: "general theme light dark system animations motion transition startup empty last tab directory panel resize step" },
+  { id: "general", label: "General", keywords: "general language theme light dark system animations motion transition startup empty last tab directory panel resize step" },
   { id: "sync", label: "Vault & Sync", keywords: "vault sync git github icloud local repo url token pat branch interval commit message startup" },
   { id: "ui", label: "UI", keywords: "ui tabbar topbar statusbar status bar hover command hidden align order left center right sidebar search render vim window settings visibility" },
   { id: "editor", label: "Editor", keywords: "editor vim render rich minimal raw frontmatter properties font family mono size line numbers relative absolute width centered full auto save" },
-  { id: "explorer", label: "Explorer & Containers", keywords: "containers explorer properties keymap vim emacs standard hidden ignored dotfile gitignore file types extensions hide" },
+  { id: "containers", label: "Containers", keywords: "containers" },
   { id: "sessions", label: "Sessions", keywords: "session tmux resurrect restore startup auto save interval ring buffer history" },
   { id: "storage", label: "Images", keywords: "image storage folder webp quality cloudflare r2 bucket key trash" },
   { id: "keybinds", label: "Keybinds", keywords: "keybind keybinding hotkey shortcut command mac windows" },
 ];
+
+const MOBILE_SECTIONS = new Set<SectionId>(["general", "sync", "editor", "containers", "storage"]);
 
 export function SettingsModal(props: { store: WindowStore }) {
   let searchInputRef: HTMLInputElement | undefined;
@@ -126,10 +107,7 @@ export function SettingsModal(props: { store: WindowStore }) {
   const [r2AccessKey, setR2AccessKey] = createSignal("");
   const [r2SecretKey, setR2SecretKey] = createSignal("");
   const [credMessage, setCredMessage] = createSignal<string | null>(null);
-  const [cmdVersion, setCmdVersion] = createSignal(0);
-  const [recordingKeybindId, setRecordingKeybindId] = createSignal<string | null>(null);
   const [keybindFilter, setKeybindFilter] = createSignal("");
-  const [customExtDraft, setCustomExtDraft] = createSignal("");
 
   // Device-local Vault & Sync draft state (stored in state.json / credentials.json, never in config.toml)
   const [vaultMode, setVaultMode] = createSignal<VaultMode>("local");
@@ -143,19 +121,17 @@ export function SettingsModal(props: { store: WindowStore }) {
   const [vaultStatusMsg, setVaultStatusMsg] = createSignal<string | null>(null);
   const [vaultBusy, setVaultBusy] = createSignal(false);
 
-  const unsub = pluginRegistry.onChange(() => setCmdVersion((v) => v + 1));
-  onCleanup(unsub);
-
   createEffect(() => {
     if (props.store.settingsOpen()) {
       setDraft(structuredClone(props.store.config()));
+      const { section, container } = props.store.settingsTarget();
+      const start = container ? "containers" : SECTIONS.find((s) => s.id === section)?.id;
+      if (start) setActiveSection(start);
       setSearch("");
       setPane("nav");
       setFocusedRowIdx(0);
       setDirDropdownOpen(false);
-      setRecordingKeybindId(null);
       setKeybindFilter("");
-      setCustomExtDraft("");
       setR2AccessKey("");
       setR2SecretKey("");
       setCredMessage(null);
@@ -198,7 +174,7 @@ export function SettingsModal(props: { store: WindowStore }) {
   const visibleSections = createMemo(() => {
     const mobile = isMobileSettings();
     return mobile
-      ? SECTIONS.filter((s) => s.id === "general" || s.id === "sync" || s.id === "editor" || s.id === "storage")
+      ? SECTIONS.filter((s) => MOBILE_SECTIONS.has(s.id))
       : SECTIONS;
   });
 
@@ -206,20 +182,18 @@ export function SettingsModal(props: { store: WindowStore }) {
   const isSearching = () => qLower().length > 0;
   const rowMatches = (text: string) => isSearching() && text.toLowerCase().includes(qLower());
 
+  /** Actions inside a container are set in that container's own group */
+  const appCommands = () => commandCatalog().filter((c) => !c.container);
+
   const matchingSections = createMemo(() => {
     const q = qLower();
     const base = visibleSections();
     if (!q) return base;
     return base.filter((s) => {
       if (s.label.toLowerCase().includes(q) || s.keywords.includes(q)) return true;
+      if (s.id === "containers") return containerSettingsText().includes(q);
       if (s.id === "keybinds") {
-        return pluginRegistry.getCommands().some((c) => {
-          const binding = draft().keybindings[c.id] ?? "";
-          return (
-            `${c.category ?? ""} ${c.title} ${c.id}`.toLowerCase().includes(q) ||
-            matchesKeybindQuery(binding, q)
-          );
-        });
+        return appCommands().some((c) => matchesCommandQuery(draft(), c, q));
       }
       return false;
     });
@@ -232,18 +206,9 @@ export function SettingsModal(props: { store: WindowStore }) {
     }
   });
 
-  const filteredCommands = createMemo(() => {
-    cmdVersion();
-    const q = qLower() || keybindFilter().trim().toLowerCase();
-    return pluginRegistry.getCommands().filter((cmd) => {
-      if (!q) return true;
-      const binding = draft().keybindings[cmd.id] ?? "";
-      return (
-        `${cmd.category ?? ""} ${cmd.title} ${cmd.id}`.toLowerCase().includes(q) ||
-        matchesKeybindQuery(binding, q)
-      );
-    });
-  });
+  const filteredCommands = createMemo(() =>
+    appCommands().filter((c) => matchesCommandQuery(draft(), c, qLower() || keybindFilter())),
+  );
 
   const showSection = (id: SectionId) =>
     isSearching() ? matchingSections().some((s) => s.id === id) : activeSection() === id;
@@ -328,9 +293,11 @@ export function SettingsModal(props: { store: WindowStore }) {
       setVaultPathDraft(res.info.state.vault_path ?? "");
       setGithubRepoDraft(res.info.state.github_repo ?? "");
       setGithubTokenDraft("");
-      setVaultStatusMsg(res.sync_result?.message ?? `Vault active (${res.info.state.mode})`);
+      setVaultStatusMsg(
+        res.sync_result ? describeSync(res.sync_result) : t("Vault is ready"),
+      );
     } catch (err) {
-      setVaultStatusMsg(String(err));
+      setVaultStatusMsg(translateError(err));
     } finally {
       setVaultBusy(false);
     }
@@ -339,7 +306,7 @@ export function SettingsModal(props: { store: WindowStore }) {
   const handleClearGithubToken = async () => {
     await props.store.clearGithubPat();
     setGithubTokenDraft("");
-    setVaultStatusMsg("Token cleared");
+    setVaultStatusMsg(t("Token cleared"));
   };
 
   const handleBrowseVaultPath = async () => {
@@ -351,67 +318,12 @@ export function SettingsModal(props: { store: WindowStore }) {
     await props.store.saveR2Creds(r2AccessKey().trim() || null, r2SecretKey().trim() || null);
     setR2AccessKey("");
     setR2SecretKey("");
-    setCredMessage("Saved locally");
+    setCredMessage(t("Saved locally"));
   };
 
   const handleClearCreds = async () => {
     await props.store.clearR2Creds();
-    setCredMessage("Cleared");
-  };
-
-  const updateKeybinding = (action: string, value: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      // Persist explicit "" so cleared defaults are NOT re-populated by Rust on next startup
-      keybindings: { ...prev.keybindings, [action]: value.trim() },
-    }));
-  };
-
-  const resetAllKeybindings = () => {
-    setDraft((prev) => ({
-      ...prev,
-      keybindings: structuredClone(DEFAULT_CONFIG.keybindings),
-    }));
-    props.store.showToast("Keybinds reset to defaults");
-  };
-
-  const toggleDraftHiddenExt = (rawExt: string) => {
-    const ext = rawExt.replace(/^\./, "").trim().toLowerCase();
-    if (!ext) return;
-    setDraft((prev) => {
-      const current = (prev.explorer.hidden_extensions ?? []).map((e) =>
-        e.replace(/^\./, "").toLowerCase(),
-      );
-      const exists = current.includes(ext);
-      const next = exists ? current.filter((e) => e !== ext) : [...current, ext];
-      return { ...prev, explorer: { ...prev.explorer, hidden_extensions: next } };
-    });
-  };
-
-  const addCustomHiddenExt = () => {
-    const raw = customExtDraft()
-      .split(/[,\s]+/)
-      .map((s) => s.replace(/^\./, "").trim().toLowerCase())
-      .filter(Boolean);
-    if (raw.length === 0) return;
-    setDraft((prev) => {
-      const set = new Set(
-        (prev.explorer.hidden_extensions ?? []).map((e) => e.replace(/^\./, "").toLowerCase()),
-      );
-      for (const ext of raw) set.add(ext);
-      return { ...prev, explorer: { ...prev.explorer, hidden_extensions: Array.from(set) } };
-    });
-    setCustomExtDraft("");
-  };
-
-  const removeDraftHiddenPath = (targetPath: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      explorer: {
-        ...prev.explorer,
-        hidden_paths: (prev.explorer.hidden_paths ?? []).filter((p) => p !== targetPath),
-      },
-    }));
+    setCredMessage(t("Cleared"));
   };
 
   const getDraftStatusBarItems = (): StatusBarItemConfig[] =>
@@ -547,40 +459,7 @@ export function SettingsModal(props: { store: WindowStore }) {
     }));
   };
 
-  // Live Obsidian-style keybind capture while a keybind row is recording
-  createEffect(() => {
-    const recId = recordingKeybindId();
-    if (!recId) return;
-    const onCapture = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.key === "Escape") {
-        setRecordingKeybindId(null);
-        return;
-      }
-      if (e.key === "Backspace" || e.key === "Delete") {
-        updateKeybinding(recId, "");
-        setRecordingKeybindId(null);
-        return;
-      }
-      const captured = eventToBindingString(e);
-      if (captured) {
-        const dup = Object.entries(draft().keybindings).find(
-          ([id, val]) => id !== recId && val.toLowerCase() === captured.toLowerCase(),
-        );
-        updateKeybinding(recId, captured);
-        if (dup) {
-          props.store.showToast(`Conflict: also bound to ${dup[0]}`);
-        }
-        setRecordingKeybindId(null);
-      }
-    };
-    window.addEventListener("keydown", onCapture, true);
-    onCleanup(() => window.removeEventListener("keydown", onCapture, true));
-  });
-
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (recordingKeybindId()) return;
     const activeEl = document.activeElement as HTMLElement | null;
     const inSearch = activeEl === searchInputRef;
     const inRowControl = Boolean(
@@ -726,7 +605,7 @@ export function SettingsModal(props: { store: WindowStore }) {
         return <Layout size={14} />;
       case "editor":
         return <Code2 size={14} />;
-      case "explorer":
+      case "containers":
         return <FolderTree size={14} />;
       case "sessions":
         return <Layers size={14} />;
@@ -753,8 +632,13 @@ export function SettingsModal(props: { store: WindowStore }) {
           ref={sheetRef}
           class="nib-settings-window"
           role="dialog"
-          aria-label="Settings"
+          aria-label={t("Settings")}
+          tabIndex={-1}
           onKeyDown={handleKeyDown}
+          onClick={() => {
+            // WebKit does not focus a clicked button, and without focus in here Esc would not close
+            if (!isMobileSettings() && !sheetRef?.contains(document.activeElement)) sheetRef?.focus();
+          }}
           onTouchStart={sheetDrag.onTouchStart}
           onTouchMove={sheetDrag.onTouchMove}
           onTouchEnd={sheetDrag.onTouchEnd}
@@ -769,15 +653,15 @@ export function SettingsModal(props: { store: WindowStore }) {
               class="nib-mobile-cancel-btn"
               onClick={() => props.store.setSettingsOpen(false)}
             >
-              Cancel
+              {t("Cancel")}
             </button>
-            <span class="nib-settings-mobile-title">Settings</span>
+            <span class="nib-settings-mobile-title">{t("Settings")}</span>
             <button
               type="button"
               class="nib-mobile-done-btn"
               onClick={() => void handleSave()}
             >
-              Done
+              {t("Done")}
             </button>
           </div>
           <aside class="nib-settings-nav">
@@ -791,7 +675,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                 autocorrect="off"
                 spellcheck={false}
                 enterkeyhint="search"
-                placeholder="Search…"
+                placeholder={t("Search…")}
                 value={search()}
                 onFocus={() => setPane("nav")}
                 onInput={(e) => setSearch(e.currentTarget.value)}
@@ -810,7 +694,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     }}
                   >
                     {renderSectionIcon(sec.id)}
-                    <span>{sec.label}</span>
+                    <span>{t(sec.label)}</span>
                   </button>
                 )}
               </For>
@@ -821,8 +705,8 @@ export function SettingsModal(props: { store: WindowStore }) {
             <div class="nib-modal-header">
               <span>
                 {isSearching()
-                  ? `Search`
-                  : SECTIONS.find((s) => s.id === activeSection())?.label}
+                  ? t("Search")
+                  : t(SECTIONS.find((s) => s.id === activeSection())?.label ?? "")}
               </span>
               <button
                 class="nib-icon-btn"
@@ -840,9 +724,28 @@ export function SettingsModal(props: { store: WindowStore }) {
                 <section class="nib-settings-section">
                   <div
                     data-setting-row
+                    class={`nib-setting-row ${rowMatches("language 日本語 english japanese") ? "is-search-match" : ""}`}
+                  >
+                    <span>{t("Language")}</span>
+                    <select
+                      class="nib-input"
+                      value={draft().language}
+                      onChange={(e) => setDraft((p) => ({ ...p, language: e.currentTarget.value }))}
+                    >
+                      <For each={LANGUAGES}>
+                        {(option) => (
+                          <option value={option.value} selected={option.value === draft().language}>
+                            {t(option.label)}
+                          </option>
+                        )}
+                      </For>
+                    </select>
+                  </div>
+                  <div
+                    data-setting-row
                     class={`nib-setting-row ${rowMatches("theme light dark system") ? "is-search-match" : ""}`}
                   >
-                    <span>Theme</span>
+                    <span>{t("Theme")}</span>
                     <select
                       class="nib-input"
                       value={draft().appearance.theme}
@@ -853,9 +756,9 @@ export function SettingsModal(props: { store: WindowStore }) {
                         }))
                       }
                     >
-                      <option value="system">System</option>
-                      <option value="light">Light</option>
-                      <option value="dark">Dark</option>
+                      <option value="system">{t("System")}</option>
+                      <option value="light">{t("Light")}</option>
+                      <option value="dark">{t("Dark")}</option>
                     </select>
                   </div>
 
@@ -863,7 +766,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("animations motion transitions smooth") ? "is-search-match" : ""}`}
                   >
-                    <span>Animations</span>
+                    <span>{t("Animations")}</span>
                     <input
                       type="checkbox"
                       checked={draft().appearance.animations !== false}
@@ -880,7 +783,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row nib-desktop-only ${rowMatches("startup empty tab last note open") ? "is-search-match" : ""}`}
                   >
-                    <span>On startup</span>
+                    <span>{t("On startup")}</span>
                     <select
                       class="nib-input"
                       value={draft().startup_behavior}
@@ -888,8 +791,8 @@ export function SettingsModal(props: { store: WindowStore }) {
                         setDraft((p) => ({ ...p, startup_behavior: e.currentTarget.value }))
                       }
                     >
-                      <option value="empty">Empty tab</option>
-                      <option value="last_note">Last opened note</option>
+                      <option value="empty">{t("Empty tab")}</option>
+                      <option value="last_note">{t("Last opened note")}</option>
                     </select>
                   </div>
 
@@ -897,12 +800,12 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row nib-desktop-only ${rowMatches("default directory startup folder path") ? "is-search-match" : ""}`}
                   >
-                    <span>Default directory</span>
+                    <span>{t("Default directory")}</span>
                     <div class="nib-dir-autocomplete">
                       <input
                         class="nib-input nib-input-mono"
                         type="text"
-                        placeholder="~/Notes"
+                        placeholder={t("~/Notes")}
                         style={{ width: "240px" }}
                         value={draft().default_directory ?? ""}
                         onFocus={(e) => void updateDirSuggestions(e.currentTarget.value)}
@@ -955,7 +858,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row nib-desktop-only ${rowMatches("panel resize step px") ? "is-search-match" : ""}`}
                   >
-                    <span>Panel resize step (px)</span>
+                    <span>{t("Panel resize step (px)")}</span>
                     <input
                       class="nib-input"
                       type="number"
@@ -983,7 +886,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("tab bar topbar") ? "is-search-match" : ""}`}
                   >
-                    <span>Tab bar</span>
+                    <span>{t("Tab bar")}</span>
                     <input
                       type="checkbox"
                       checked={draft().ui.show_topbar}
@@ -999,7 +902,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("sidebar search") ? "is-search-match" : ""}`}
                   >
-                    <span>Sidebar search</span>
+                    <span>{t("Sidebar search")}</span>
                     <input
                       type="checkbox"
                       checked={draft().ui.show_sidebar_search}
@@ -1016,7 +919,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("status bar visibility always hover command hidden") ? "is-search-match" : ""}`}
                   >
-                    <span>Status bar visibility</span>
+                    <span>{t("Status bar visibility")}</span>
                     <select
                       class="nib-input"
                       value={draft().statusbar?.visibility ?? "always"}
@@ -1024,22 +927,22 @@ export function SettingsModal(props: { store: WindowStore }) {
                         updateStatusBarVisibility(e.currentTarget.value as StatusBarVisibility)
                       }
                     >
-                      <option value="always">Always visible</option>
-                      <option value="hover">Show on bottom hover</option>
-                      <option value="command">Show on command only</option>
-                      <option value="hidden">Always hidden</option>
+                      <option value="always">{t("Always visible")}</option>
+                      <option value="hover">{t("Show on bottom hover")}</option>
+                      <option value="command">{t("Show on command only")}</option>
+                      <option value="hidden">{t("Always hidden")}</option>
                     </select>
                   </div>
 
                   <div class="nib-sb-editor">
                     <div class="nib-sb-editor-header">
-                      <span class="nib-sb-editor-title">Status bar layout &amp; items</span>
+                      <span class="nib-sb-editor-title">{t("Status bar layout & items")}</span>
                       <button
                         type="button"
                         class="nib-secondary-btn nib-sb-reset-btn"
                         onClick={resetStatusBarItems}
                       >
-                        Reset
+                        {t("Reset")}
                       </button>
                     </div>
                     <div
@@ -1056,7 +959,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                             <div
                               data-setting-row
                               data-sb-item-id={item.id}
-                              class={`nib-setting-row nib-sb-item-row ${!item.visible ? "is-disabled" : ""} ${isDragging() ? "is-dragging" : ""} ${rowMatches(`status bar ${meta().label} ${meta().description} ${item.id}`) ? "is-search-match" : ""}`}
+                              class={`nib-setting-row nib-sb-item-row ${!item.visible ? "is-disabled" : ""} ${isDragging() ? "is-dragging" : ""} ${rowMatches(`status bar ${meta().label} ${t(meta().label)} ${item.id}`) ? "is-search-match" : ""}`}
                               style={
                                 isDragging()
                                   ? {
@@ -1066,13 +969,13 @@ export function SettingsModal(props: { store: WindowStore }) {
                               }
                             >
                               <div class="nib-sb-item-left">
-                                <span class="nib-sb-item-label" title={meta().description}>
-                                  {meta().label}
+                                <span class="nib-sb-item-label" title={t(meta().description)}>
+                                  {t(meta().label)}
                                 </span>
                               </div>
 
                               <div class="nib-sb-item-controls">
-                                <div class="nib-sb-align-seg" role="group" aria-label="Alignment">
+                                <div class="nib-sb-align-seg" role="group" aria-label={t("Alignment")}>
                                   <For each={["left", "center", "right"] as StatusBarAlign[]}>
                                     {(a) => (
                                       <button
@@ -1088,7 +991,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                                 <input
                                   type="checkbox"
                                   checked={item.visible}
-                                  aria-label={`Show ${meta().label}`}
+                                  aria-label={t("Show {name}", { name: t(meta().label) })}
                                   onChange={(e) =>
                                     patchStatusBarItem(item.id, {
                                       visible: e.currentTarget.checked,
@@ -1098,8 +1001,8 @@ export function SettingsModal(props: { store: WindowStore }) {
                                 <button
                                   type="button"
                                   class="nib-sb-drag-handle"
-                                  title="Drag to reorder"
-                                  aria-label={`Reorder ${meta().label}`}
+                                  title={t("Drag to reorder")}
+                                  aria-label={t("Reorder {name}", { name: t(meta().label) })}
                                   onPointerDown={(e) => startStatusBarDrag(item.id, e)}
                                   onKeyDown={(e) => {
                                     if (e.key === "ArrowUp") {
@@ -1133,7 +1036,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("render mode rich minimal raw markdown") ? "is-search-match" : ""}`}
                   >
-                    <span>Render mode</span>
+                    <span>{t("Render mode")}</span>
                     <select
                       class="nib-input"
                       value={draft().editor.render_mode}
@@ -1144,16 +1047,16 @@ export function SettingsModal(props: { store: WindowStore }) {
                         }))
                       }
                     >
-                      <option value="rich">Rich</option>
-                      <option value="minimal">Minimal</option>
-                      <option value="raw">Raw</option>
+                      <option value="rich">{t("Rich")}</option>
+                      <option value="minimal">{t("Minimal")}</option>
+                      <option value="raw">{t("Raw")}</option>
                     </select>
                   </div>
                   <div
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("editor width centered full page") ? "is-search-match" : ""}`}
                   >
-                    <span>Editor width</span>
+                    <span>{t("Editor width")}</span>
                     <select
                       class="nib-input"
                       value={draft().editor.editor_width}
@@ -1164,15 +1067,15 @@ export function SettingsModal(props: { store: WindowStore }) {
                         }))
                       }
                     >
-                      <option value="centered">Centered</option>
-                      <option value="full">Full width</option>
+                      <option value="centered">{t("Centered")}</option>
+                      <option value="full">{t("Full width")}</option>
                     </select>
                   </div>
                   <div
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("line numbers relative absolute off") ? "is-search-match" : ""}`}
                   >
-                    <span>Line numbers</span>
+                    <span>{t("Line numbers")}</span>
                     <select
                       class="nib-input"
                       value={draft().editor.line_number_mode}
@@ -1183,16 +1086,16 @@ export function SettingsModal(props: { store: WindowStore }) {
                         }))
                       }
                     >
-                      <option value="relative">Relative</option>
-                      <option value="absolute">Absolute</option>
-                      <option value="off">Off</option>
+                      <option value="relative">{t("Relative")}</option>
+                      <option value="absolute">{t("Absolute")}</option>
+                      <option value="off">{t("Off")}</option>
                     </select>
                   </div>
                   <div
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("vim mode") ? "is-search-match" : ""}`}
                   >
-                    <span>Vim mode</span>
+                    <span>{t("Vim mode")}</span>
                     <input
                       type="checkbox"
                       checked={draft().editor.vim_mode}
@@ -1208,7 +1111,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("font family typeface sans inter hiragino serif") ? "is-search-match" : ""}`}
                   >
-                    <span>Font family</span>
+                    <span>{t("Font family")}</span>
                     <select
                       class="nib-input"
                       value={
@@ -1224,7 +1127,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       }
                     >
                       <For each={FONT_PRESETS}>
-                        {(preset) => <option value={preset.value}>{preset.label}</option>}
+                        {(preset) => <option value={preset.value}>{t(preset.label)}</option>}
                       </For>
                     </select>
                   </div>
@@ -1232,7 +1135,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("monospace code font jetbrains sf mono") ? "is-search-match" : ""}`}
                   >
-                    <span>Monospace font</span>
+                    <span>{t("Monospace font")}</span>
                     <select
                       class="nib-input"
                       value={
@@ -1248,7 +1151,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       }
                     >
                       <For each={MONO_PRESETS}>
-                        {(preset) => <option value={preset.value}>{preset.label}</option>}
+                        {(preset) => <option value={preset.value}>{t(preset.label)}</option>}
                       </For>
                     </select>
                   </div>
@@ -1256,7 +1159,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("font size") ? "is-search-match" : ""}`}
                   >
-                    <span>Font size</span>
+                    <span>{t("Font size")}</span>
                     <input
                       class="nib-input"
                       type="number"
@@ -1276,7 +1179,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("frontmatter properties editor") ? "is-search-match" : ""}`}
                   >
-                    <span>Show frontmatter in editor</span>
+                    <span>{t("Show frontmatter in editor")}</span>
                     <input
                       type="checkbox"
                       checked={draft().editor.show_frontmatter_in_editor}
@@ -1292,7 +1195,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("auto save delay") ? "is-search-match" : ""}`}
                   >
-                    <span>Auto-save (ms)</span>
+                    <span>{t("Auto-save (ms)")}</span>
                     <input
                       class="nib-input"
                       type="number"
@@ -1315,176 +1218,15 @@ export function SettingsModal(props: { store: WindowStore }) {
                 </section>
               </Show>
 
-              <Show when={showSection("explorer")}>
-                <section class="nib-settings-section">
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("explorer keymap vim emacs standard") ? "is-search-match" : ""}`}
-                  >
-                    <span>Explorer keymap</span>
-                    <select
-                      class="nib-input"
-                      value={draft().explorer.keymap_mode}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          explorer: { ...p.explorer, keymap_mode: e.currentTarget.value },
-                        }))
-                      }
-                    >
-                      <option value="vim">Vim</option>
-                      <option value="emacs">Emacs</option>
-                      <option value="standard">Standard</option>
-                    </select>
-                  </div>
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("properties keymap vim standard") ? "is-search-match" : ""}`}
-                  >
-                    <span>Properties keymap</span>
-                    <select
-                      class="nib-input"
-                      value={draft().properties.keymap_mode}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          properties: { ...p.properties, keymap_mode: e.currentTarget.value },
-                        }))
-                      }
-                    >
-                      <option value="vim">Vim</option>
-                      <option value="standard">Standard</option>
-                    </select>
-                  </div>
-
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("show hidden dotfiles .config H") ? "is-search-match" : ""}`}
-                  >
-                    <span>Show hidden files & dotfiles (H)</span>
-                    <input
-                      type="checkbox"
-                      checked={draft().explorer.show_hidden}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          explorer: { ...p.explorer, show_hidden: e.currentTarget.checked },
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("show gitignored files .gitignore I") ? "is-search-match" : ""}`}
-                  >
-                    <span>Show gitignored files (I)</span>
-                    <input
-                      type="checkbox"
-                      checked={draft().explorer.show_ignored}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          explorer: { ...p.explorer, show_ignored: e.currentTarget.checked },
-                        }))
-                      }
-                    />
-                  </div>
-
-                  <div class="nib-setting-block">
-                    <div class="nib-setting-block-header">
-                      <span>Hidden file types</span>
-                      <span class="nib-setting-hint">Toggle with H in Explorer</span>
-                    </div>
-                    <div class="nib-ext-chips">
-                      <For
-                        each={Array.from(
-                          new Set([
-                            ...COMMON_HIDDEN_EXTENSIONS,
-                            ...(draft().explorer.hidden_extensions ?? []).map((e) =>
-                              e.replace(/^\./, "").toLowerCase(),
-                            ),
-                          ]),
-                        )}
-                      >
-                        {(ext) => {
-                          const isHidden = () =>
-                            (draft().explorer.hidden_extensions ?? []).some(
-                              (e) => e.replace(/^\./, "").toLowerCase() === ext,
-                            );
-                          return (
-                            <button
-                              type="button"
-                              class={`nib-ext-chip ${isHidden() ? "is-selected" : ""}`}
-                              onClick={() => toggleDraftHiddenExt(ext)}
-                            >
-                              .{ext}
-                            </button>
-                          );
-                        }}
-                      </For>
-                    </div>
-                    <div class="nib-ext-add-row">
-                      <input
-                        class="nib-input nib-input-mono"
-                        type="text"
-                        placeholder="Add extension (e.g. bak, csv)"
-                        value={customExtDraft()}
-                        onInput={(e) => setCustomExtDraft(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            addCustomHiddenExt();
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        class="nib-secondary-btn"
-                        onClick={addCustomHiddenExt}
-                      >
-                        <span style={{ display: "inline-flex", "align-items": "center", gap: "4px" }}>
-                          <Plus size={12} />
-                          Add
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div class="nib-setting-block">
-                    <div class="nib-setting-block-header">
-                      <span>Hidden files & folders</span>
-                      <span class="nib-setting-hint">Right-click in Explorer to hide</span>
-                    </div>
-                    <Show
-                      when={(draft().explorer.hidden_paths ?? []).length > 0}
-                      fallback={
-                        <div class="nib-setting-hint" style={{ padding: "4px 2px" }}>
-                          No manually hidden files or folders.
-                        </div>
-                      }
-                    >
-                      <div class="nib-hidden-path-list">
-                        <For each={draft().explorer.hidden_paths ?? []}>
-                          {(p) => (
-                            <div class="nib-hidden-path-row">
-                              <span class="nib-hidden-path-text">{p}</span>
-                              <button
-                                type="button"
-                                class="nib-row-btn"
-                                title="Unhide"
-                                onClick={() => removeDraftHiddenPath(p)}
-                              >
-                                <X size={12} />
-                              </button>
-                            </div>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-                  </div>
-                </section>
+              <Show when={showSection("containers")}>
+                <ContainerSettings
+                  config={draft()}
+                  onChange={setDraft}
+                  onMessage={props.store.showToast}
+                  query={qLower()}
+                  mobile={isMobileSettings()}
+                  target={props.store.settingsTarget().container}
+                />
               </Show>
 
               <Show when={showSection("sessions")}>
@@ -1493,7 +1235,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("restore last session startup") ? "is-search-match" : ""}`}
                   >
-                    <span>Restore last session on startup</span>
+                    <span>{t("Restore last session on startup")}</span>
                     <input
                       type="checkbox"
                       checked={draft().session.restore_on_startup}
@@ -1509,7 +1251,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("auto save interval minutes resurrect") ? "is-search-match" : ""}`}
                   >
-                    <span>Auto-save interval (min, 0 = off)</span>
+                    <span>{t("Auto-save interval (min, 0 = off)")}</span>
                     <input
                       class="nib-input"
                       type="number"
@@ -1532,7 +1274,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("ring buffer history size") ? "is-search-match" : ""}`}
                   >
-                    <span>Auto history size</span>
+                    <span>{t("Auto history size")}</span>
                     <input
                       class="nib-input"
                       type="number"
@@ -1560,15 +1302,15 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("vault storage mode github icloud local") ? "is-search-match" : ""}`}
                   >
-                    <span>Vault mode</span>
+                    <span>{t("Vault mode")}</span>
                     <select
                       class="nib-input"
                       value={vaultMode()}
                       onChange={(e) => setVaultMode(e.currentTarget.value as VaultMode)}
                     >
-                      <option value="github">GitHub Sync</option>
-                      <option value="icloud">iCloud Drive</option>
-                      <option value="local">Local folder</option>
+                      <option value="github">{t("GitHub Sync")}</option>
+                      <option value="icloud">{t("iCloud Drive")}</option>
+                      <option value="local">{t("Local folder")}</option>
                     </select>
                   </div>
 
@@ -1577,7 +1319,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       data-setting-row
                       class={`nib-setting-row ${rowMatches("vault folder path local") ? "is-search-match" : ""}`}
                     >
-                      <span>Vault folder</span>
+                      <span>{t("Vault folder")}</span>
                       <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
                         <input
                           class="nib-input"
@@ -1590,7 +1332,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         <button
                           type="button"
                           class="nib-secondary-btn"
-                          title="Choose Folder"
+                          title={t("Choose Folder")}
                           onClick={() => void handleBrowseVaultPath()}
                         >
                           <FolderOpen size={13} />
@@ -1604,7 +1346,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       <span class="nib-setting-hint">
                         {props.store.vaultInfo().icloud_available
                           ? props.store.vaultInfo().suggested_icloud_path
-                          : "iCloud Drive requires an iCloud-signed build on iOS (personal sideloads use GitHub or Local)."}
+                          : t("iCloud Drive requires an iCloud-signed build on iOS (personal sideloads use GitHub or Local).")}
                       </span>
                     </div>
                   </Show>
@@ -1615,7 +1357,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("github repo url repository") ? "is-search-match" : ""}`}
                       >
-                        <span>Repository URL</span>
+                        <span>{t("Repository URL")}</span>
                         <input
                           class="nib-input"
                           type="url"
@@ -1634,7 +1376,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("github branch main") ? "is-search-match" : ""}`}
                       >
-                        <span>Branch</span>
+                        <span>{t("Branch")}</span>
                         <input
                           class="nib-input"
                           type="text"
@@ -1652,7 +1394,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("github token pat auth") ? "is-search-match" : ""}`}
                       >
-                        <span>Personal Access Token</span>
+                        <span>{t("Personal Access Token")}</span>
                         <div class="nib-setting-inline-group" style={{ display: "flex", gap: "6px", "align-items": "center" }}>
                           <input
                             class="nib-input"
@@ -1663,8 +1405,8 @@ export function SettingsModal(props: { store: WindowStore }) {
                             style={{ width: "184px" }}
                             placeholder={
                               props.store.vaultInfo().has_github_token
-                                ? props.store.vaultInfo().github_token_preview ?? "Stored"
-                                : "ghp_… / github_pat_…"
+                                ? props.store.vaultInfo().github_token_preview ?? t("Stored")
+                                : t("ghp_… / github_pat_…")
                             }
                             value={githubTokenDraft()}
                             onInput={(e) => setGithubTokenDraft(e.currentTarget.value)}
@@ -1675,7 +1417,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                               class="nib-secondary-btn"
                               onClick={() => void handleClearGithubToken()}
                             >
-                              Clear
+                              {t("Clear")}
                             </button>
                           </Show>
                         </div>
@@ -1685,7 +1427,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("auto sync interval minutes") ? "is-search-match" : ""}`}
                       >
-                        <span>Auto-sync interval (min)</span>
+                        <span>{t("Auto-sync interval (min)")}</span>
                         <input
                           class="nib-input"
                           type="number"
@@ -1703,7 +1445,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("sync on startup launch") ? "is-search-match" : ""}`}
                       >
-                        <span>Sync on startup</span>
+                        <span>{t("Sync on startup")}</span>
                         <input
                           type="checkbox"
                           checked={syncOnStartupDraft()}
@@ -1715,12 +1457,12 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("commit message template") ? "is-search-match" : ""}`}
                       >
-                        <span>Commit message</span>
+                        <span>{t("Commit message")}</span>
                         <input
                           class="nib-input"
                           type="text"
                           style={{ width: "240px" }}
-                          placeholder="sync: {{date}} ({{device}})"
+                          placeholder={t("sync: {{date}} ({{device}})")}
                           value={commitTemplateDraft()}
                           onInput={(e) => setCommitTemplateDraft(e.currentTarget.value)}
                         />
@@ -1732,8 +1474,12 @@ export function SettingsModal(props: { store: WindowStore }) {
                     <span class="nib-setting-hint">
                       {vaultStatusMsg() ??
                         (props.store.vaultInfo().state.last_synced_at
-                          ? `Last synced: ${new Date(props.store.vaultInfo().state.last_synced_at!).toLocaleTimeString()}`
-                          : "Stored locally in state.json (not in config.toml)")}
+                          ? t("Last synced: {time}", {
+                            time: new Date(
+                              props.store.vaultInfo().state.last_synced_at!,
+                            ).toLocaleTimeString(language()),
+                          })
+                          : t("Stored locally in state.json (not in config.toml)"))}
                     </span>
                     <div style={{ display: "flex", gap: "8px" }}>
                       <Show
@@ -1753,7 +1499,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                               size={12}
                               class={props.store.syncStatus() === "syncing" ? "nib-spin" : ""}
                             />
-                            Sync Now
+                            {t("Sync Now")}
                           </span>
                         </button>
                       </Show>
@@ -1767,10 +1513,10 @@ export function SettingsModal(props: { store: WindowStore }) {
                         onClick={() => void handleApplyVault()}
                       >
                         {vaultBusy()
-                          ? "Applying…"
+                          ? t("Applying…")
                           : vaultMode() === "github"
-                            ? "Connect & Sync"
-                            : "Apply Vault"}
+                            ? t("Connect & Sync")
+                            : t("Apply Vault")}
                       </button>
                     </div>
                   </div>
@@ -1783,7 +1529,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("storage destination local folder cloudflare r2") ? "is-search-match" : ""}`}
                   >
-                    <span>Storage</span>
+                    <span>{t("Storage")}</span>
                     <select
                       class="nib-input"
                       value={draft().storage.provider}
@@ -1794,8 +1540,8 @@ export function SettingsModal(props: { store: WindowStore }) {
                         }))
                       }
                     >
-                      <option value="local_folder">Local folder</option>
-                      <option value="r2">Cloudflare R2</option>
+                      <option value="local_folder">{t("Local folder")}</option>
+                      <option value="r2">{t("Cloudflare R2")}</option>
                     </select>
                   </div>
 
@@ -1804,7 +1550,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       data-setting-row
                       class={`nib-setting-row ${rowMatches("images folder subfolder") ? "is-search-match" : ""}`}
                     >
-                      <span>Images folder</span>
+                      <span>{t("Images folder")}</span>
                       <input
                         class="nib-input"
                         type="text"
@@ -1828,7 +1574,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("webp convert") ? "is-search-match" : ""}`}
                   >
-                    <span>WebP conversion</span>
+                    <span>{t("WebP conversion")}</span>
                     <input
                       type="checkbox"
                       checked={draft().storage.auto_convert_webp}
@@ -1846,7 +1592,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                       data-setting-row
                       class={`nib-setting-row ${rowMatches("webp quality") ? "is-search-match" : ""}`}
                     >
-                      <span>WebP quality</span>
+                      <span>{t("WebP quality")}</span>
                       <input
                         class="nib-input"
                         type="number"
@@ -1876,7 +1622,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("r2 account id cloudflare") ? "is-search-match" : ""}`}
                       >
-                        <span>Account ID</span>
+                        <span>{t("Account ID")}</span>
                         <input
                           class="nib-input"
                           type="text"
@@ -1898,7 +1644,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("r2 bucket cloudflare") ? "is-search-match" : ""}`}
                       >
-                        <span>Bucket</span>
+                        <span>{t("Bucket")}</span>
                         <input
                           class="nib-input"
                           type="text"
@@ -1920,7 +1666,7 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("r2 public url cloudflare") ? "is-search-match" : ""}`}
                       >
-                        <span>Public URL</span>
+                        <span>{t("Public URL")}</span>
                         <input
                           class="nib-input"
                           type="url"
@@ -1943,13 +1689,13 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("r2 access key id cloudflare") ? "is-search-match" : ""}`}
                       >
-                        <span>Access Key ID</span>
+                        <span>{t("Access Key ID")}</span>
                         <input
                           class="nib-input"
                           type="password"
                           placeholder={
                             props.store.r2CredsStatus().has_access_key_id
-                              ? props.store.r2CredsStatus().access_key_id_preview ?? "Stored"
+                              ? props.store.r2CredsStatus().access_key_id_preview ?? t("Stored")
                               : ""
                           }
                           style={{ width: "220px" }}
@@ -1962,12 +1708,12 @@ export function SettingsModal(props: { store: WindowStore }) {
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("r2 secret access key cloudflare") ? "is-search-match" : ""}`}
                       >
-                        <span>Secret Key</span>
+                        <span>{t("Secret Key")}</span>
                         <input
                           class="nib-input"
                           type="password"
                           placeholder={
-                            props.store.r2CredsStatus().has_secret_access_key ? "Stored" : ""
+                            props.store.r2CredsStatus().has_secret_access_key ? t("Stored") : ""
                           }
                           style={{ width: "220px" }}
                           value={r2SecretKey()}
@@ -1979,13 +1725,13 @@ export function SettingsModal(props: { store: WindowStore }) {
                         <span class="nib-setting-hint">{credMessage() ?? ""}</span>
                         <div style={{ display: "flex", gap: "8px" }}>
                           <button class="nib-secondary-btn" onClick={() => void handleClearCreds()}>
-                            Clear
+                            {t("Clear")}
                           </button>
                           <button
                             class="nib-secondary-btn"
                             onClick={() => void handleSaveCredsOnly()}
                           >
-                            Save Keys
+                            {t("Save Keys")}
                           </button>
                         </div>
                       </div>
@@ -1996,12 +1742,12 @@ export function SettingsModal(props: { store: WindowStore }) {
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("trash purge image") ? "is-search-match" : ""}`}
                   >
-                    <span>Trash ({props.store.trashedCount()})</span>
+                    <span>{t("Trash ({count})", { count: props.store.trashedCount() })}</span>
                     <button
                       class="nib-secondary-btn"
                       onClick={() => void props.store.purgeTrash()}
                     >
-                      Purge
+                      {t("Purge")}
                     </button>
                   </div>
                 </section>
@@ -2009,13 +1755,16 @@ export function SettingsModal(props: { store: WindowStore }) {
 
               <Show when={showSection("keybinds")}>
                 <section class="nib-settings-section">
+                  <Show when={!isSearching()}>
+                    <PresetPicker config={draft()} onChange={setDraft} />
+                  </Show>
                   <div class="nib-keybinds-toolbar">
                     <div class="nib-keybinds-filter-wrap">
                       <Search size={13} class="nib-settings-search-ico" />
                       <input
                         class="nib-keybinds-filter-input"
                         type="text"
-                        placeholder={`Filter commands or keys (e.g. ${isMacPlatform() ? "cmd f" : "ctrl f"})…`}
+                        placeholder={t("Filter by command or key…")}
                         value={keybindFilter()}
                         onInput={(e) => setKeybindFilter(e.currentTarget.value)}
                       />
@@ -2023,89 +1772,22 @@ export function SettingsModal(props: { store: WindowStore }) {
                     <button
                       type="button"
                       class="nib-secondary-btn"
-                      onClick={resetAllKeybindings}
+                      disabled={Object.keys(draft().keymap.bindings).length === 0}
+                      onClick={() =>
+                        setDraft((prev) => ({ ...prev, keymap: { ...prev.keymap, bindings: {} } }))
+                      }
                     >
-                      Reset all
+                      {t("Reset all")}
                     </button>
                   </div>
-
-                  <div class="nib-keybinds-list">
-                    <For each={filteredCommands()}>
-                      {(cmd) => {
-                        const binding = () => draft().keybindings[cmd.id] ?? "";
-                        const defaultBinding = () =>
-                          DEFAULT_CONFIG.keybindings[cmd.id] ?? cmd.defaultKeybinding ?? "";
-                        const caps = () => formatKeyCaps(binding());
-                        const isRec = () => recordingKeybindId() === cmd.id;
-                        const isModified = () => binding() !== defaultBinding();
-
-                        return (
-                          <div
-                            data-setting-row
-                            class={`nib-setting-row nib-keybind-row ${rowMatches(`${cmd.category ?? ""} ${cmd.title} ${cmd.id}`) || (isSearching() && matchesKeybindQuery(binding(), qLower())) ? "is-search-match" : ""}`}
-                          >
-                            <div class="nib-shortcut-info">
-                              <Show when={cmd.category}>
-                                <span class="nib-shortcut-cat">{cmd.category}</span>
-                              </Show>
-                              <span class="nib-shortcut-title">{cmd.title}</span>
-                            </div>
-
-                            <div class="nib-shortcut-controls">
-                              <button
-                                type="button"
-                                class={`nib-keybind-pill-btn ${isRec() ? "is-recording" : ""} ${caps().length === 0 ? "is-unset" : ""}`}
-                                title="Click and press shortcut keys (Backspace to clear, Esc to cancel)"
-                                onClick={() => setRecordingKeybindId(isRec() ? null : cmd.id)}
-                              >
-                                <Show
-                                  when={!isRec()}
-                                  fallback={
-                                    <span class="nib-keybind-rec-label">
-                                      <Keyboard size={11} />
-                                      <span>Press keys…</span>
-                                    </span>
-                                  }
-                                >
-                                  <Show
-                                    when={caps().length > 0}
-                                    fallback={<span>Blank</span>}
-                                  >
-                                    <span class="nib-keycap-group">
-                                      <For each={caps()}>
-                                        {(cap) => <kbd class="nib-keycap">{cap}</kbd>}
-                                      </For>
-                                    </span>
-                                  </Show>
-                                </Show>
-                              </button>
-
-                              <Show when={isModified() && !isRec()}>
-                                <button
-                                  type="button"
-                                  class="nib-row-btn"
-                                  title="Reset to default"
-                                  onClick={() => updateKeybinding(cmd.id, defaultBinding())}
-                                >
-                                  <RotateCcw size={12} />
-                                </button>
-                              </Show>
-                              <Show when={binding() && !isRec()}>
-                                <button
-                                  type="button"
-                                  class="nib-row-btn"
-                                  title="Clear keybind"
-                                  onClick={() => updateKeybinding(cmd.id, "")}
-                                >
-                                  <X size={12} />
-                                </button>
-                              </Show>
-                            </div>
-                          </div>
-                        );
-                      }}
-                    </For>
-                  </div>
+                  <KeybindList
+                    showCategory
+                    config={draft()}
+                    commands={filteredCommands()}
+                    allCommands={commandCatalog()}
+                    onChange={setDraft}
+                    onMessage={props.store.showToast}
+                  />
                 </section>
               </Show>
             </div>
@@ -2122,10 +1804,10 @@ export function SettingsModal(props: { store: WindowStore }) {
                     props.store.focusEditor();
                   }}
                 >
-                  Cancel
+                  {t("Cancel")}
                 </button>
                 <button class="nib-primary-btn" onClick={() => void handleSave()}>
-                  Save
+                  {t("Save")}
                 </button>
               </div>
             </div>

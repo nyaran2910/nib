@@ -5,6 +5,7 @@ use sha1::{Digest, Sha1};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncResult {
@@ -224,7 +225,9 @@ pub fn scan_local_blobs(root: &Path) -> Result<HashMap<String, String>, String> 
     }
     fn walk(root: &Path, dir: &Path, out: &mut HashMap<String, String>) -> Result<(), String> {
         let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read {}: {e}", dir.display()))?;
-        for entry in entries.flatten() {
+        for entry in entries {
+            // An unreadable entry must not look like a deleted note
+            let entry = entry.map_err(|e| format!("Failed to read {}: {e}", dir.display()))?;
             let path = entry.path();
             let rel = path
                 .strip_prefix(root)
@@ -838,6 +841,13 @@ struct GhShaObj {
 #[derive(Deserialize)]
 struct GhTreeResponse {
     tree: Vec<GhTreeEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct GhRepoResponse {
+    default_branch: String,
 }
 
 #[derive(Deserialize)]
@@ -906,6 +916,8 @@ fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
     }
     reqwest::Client::builder()
         .default_headers(headers)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
@@ -963,11 +975,10 @@ async fn gh_post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
 
 async fn download_gh_blob(
     client: &reqwest::Client,
-    owner: &str,
-    repo: &str,
+    repo_api: &str,
     sha: &str,
 ) -> Result<Vec<u8>, String> {
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/git/blobs/{sha}");
+    let url = format!("{repo_api}/git/blobs/{sha}");
     let resp = client
         .get(&url)
         .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
@@ -988,19 +999,30 @@ async fn download_gh_blob(
     Ok(bytes.to_vec())
 }
 
+/// Whether a note is still what the sync was planned with (`None`: not there). It is not when the
+/// user typed in it meanwhile; leaving it alone lets the next sync see the edit.
+fn unchanged_since_scan(path: &Path, scanned: Option<&String>) -> bool {
+    match (fs::read(path), scanned) {
+        (Ok(bytes), Some(sha)) => git_blob_sha1(&bytes) == *sha,
+        (Err(_), None) => true,
+        _ => false,
+    }
+}
+
+/// Downloads notes over their scanned version and returns the ones that were written.
 async fn download_blobs_concurrent(
     client: &reqwest::Client,
-    owner: &str,
-    repo: &str,
+    repo_api: &str,
     items: Vec<(String, String)>,
     vault_dir: &Path,
-) -> Result<usize, String> {
+    scanned: &HashMap<String, String>,
+) -> Result<Vec<(String, String)>, String> {
     use std::sync::Arc;
     use tokio::sync::Semaphore;
     use tokio::task::JoinSet;
 
     if items.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let sem = Arc::new(Semaphore::new(16));
@@ -1008,31 +1030,33 @@ async fn download_blobs_concurrent(
 
     for (rel, sha) in items {
         let client = client.clone();
-        let owner = owner.to_string();
-        let repo = repo.to_string();
+        let repo_api = repo_api.to_string();
         let full = vault_dir.join(&rel);
+        let before = scanned.get(&rel).cloned();
         let sem = Arc::clone(&sem);
         set.spawn(async move {
             let _permit = sem
                 .acquire_owned()
                 .await
                 .map_err(|e| format!("Download semaphore error: {e}"))?;
-            let data = download_gh_blob(&client, &owner, &repo, &sha).await?;
+            let data = download_gh_blob(&client, &repo_api, &sha).await?;
+            if !unchanged_since_scan(&full, before.as_ref()) {
+                return Ok(None);
+            }
             if let Some(parent) = full.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create folder for {rel}: {e}"))?;
             }
             fs::write(&full, data).map_err(|e| format!("Failed to write {rel}: {e}"))?;
-            Ok::<(), String>(())
+            Ok::<_, String>(Some((rel, sha)))
         });
     }
 
-    let mut count = 0usize;
+    let mut written = Vec::new();
     while let Some(res) = set.join_next().await {
-        res.map_err(|e| format!("Download task failed: {e}"))??;
-        count += 1;
+        written.extend(res.map_err(|e| format!("Download task failed: {e}"))??);
     }
-    Ok(count)
+    Ok(written)
 }
 
 #[allow(dead_code)]
@@ -1045,20 +1069,56 @@ pub async fn sync_github_api_vault(
     commit_msg: &str,
     base_blobs: &HashMap<String, String>,
 ) -> Result<SyncResult, String> {
-    // A vanished vault folder is not "the user deleted every note": forget the last sync and
-    // download everything again instead of pushing the deletions.
-    let no_base = HashMap::new();
-    let base_blobs = if vault_dir.exists() { base_blobs } else { &no_base };
+    let repo_api = format!("https://api.github.com/repos/{owner}/{repo}");
+    sync_with_api(&repo_api, vault_dir, branch, token, commit_msg, base_blobs).await
+}
+
+/// GitHub answers 404 both for a missing branch and for a repository it will not show. `Ok` means
+/// the repository is there and only lacks its first commit.
+async fn check_missing_ref(
+    client: &reqwest::Client,
+    repo_api: &str,
+    branch: &str,
+) -> Result<(), String> {
+    let mut parts = repo_api.rsplit('/');
+    let (repo, owner) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let name = format!("{owner}/{repo}");
+    match gh_get_json::<GhRepoResponse>(client, repo_api).await? {
+        (_, Some(found), _) if found.default_branch == branch => Ok(()),
+        (_, Some(found), _) => Err(format!(
+            "{name} has no branch \"{branch}\". Its default branch is \"{}\".",
+            found.default_branch
+        )),
+        (404, _, _) => Err(format!("{name} was not found, or the token has no access to it.")),
+        (status, _, err) => Err(format!("Failed to access {name} ({status}): {err}")),
+    }
+}
+
+async fn sync_with_api(
+    repo_api: &str,
+    vault_dir: &Path,
+    branch: &str,
+    token: Option<&str>,
+    commit_msg: &str,
+    base_blobs: &HashMap<String, String>,
+) -> Result<SyncResult, String> {
     fs::create_dir_all(vault_dir)
         .map_err(|e| format!("Failed to create vault directory: {e}"))?;
 
     let client = gh_client(token)?;
-    let ref_url = format!("https://api.github.com/repos/{owner}/{repo}/git/ref/heads/{branch}");
+    let ref_url = format!("{repo_api}/git/ref/heads/{branch}");
     let (ref_status, ref_opt, ref_err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+    if ref_status == 404 {
+        check_missing_ref(&client, repo_api, branch).await?;
+    }
 
     let local_blobs = scan_local_blobs(vault_dir)?;
+    // An emptied or vanished vault folder is not "the user deleted every note": forget the last
+    // sync and download everything again instead of pushing the deletions.
+    let no_base = HashMap::new();
+    let base_blobs = if local_blobs.is_empty() { &no_base } else { base_blobs };
 
-    // Handle brand-new empty repository (404 / 409)
+    // Brand-new repository without any commit
     if ref_status == 404 || ref_status == 409 {
         if local_blobs.is_empty() {
             return Ok(SyncResult {
@@ -1082,7 +1142,11 @@ pub async fn sync_github_api_vault(
         let first = &paths[0];
         let bytes = fs::read(vault_dir.join(first))
             .map_err(|e| format!("Failed to read {first}: {e}"))?;
-        let put_url = format!("https://api.github.com/repos/{owner}/{repo}/contents/{first}");
+        let mut put_url = reqwest::Url::parse(&format!("{repo_api}/contents"))
+            .map_err(|e| format!("Invalid repository address: {e}"))?;
+        if let Ok(mut segments) = put_url.path_segments_mut() {
+            segments.extend(first.split('/'));
+        }
         let req = GhPutContentsReq {
             message: commit_msg.to_string(),
             content: base64::engine::general_purpose::STANDARD.encode(&bytes),
@@ -1090,7 +1154,7 @@ pub async fn sync_github_api_vault(
         };
         let payload = serde_json::to_vec(&req).map_err(|e| e.to_string())?;
         let resp = client
-            .put(&put_url)
+            .put(put_url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(payload)
             .send()
@@ -1107,10 +1171,9 @@ pub async fn sync_github_api_vault(
         }
         let mut seeded_base = HashMap::new();
         seeded_base.insert(first.clone(), local_blobs[first].clone());
-        return Box::pin(sync_github_api_vault(
+        return Box::pin(sync_with_api(
+            repo_api,
             vault_dir,
-            owner,
-            repo,
             branch,
             token,
             commit_msg,
@@ -1120,12 +1183,12 @@ pub async fn sync_github_api_vault(
     }
 
     let remote_commit_sha = ref_opt
-        .ok_or_else(|| format!("Failed to access {owner}/{repo} ({ref_status}): {ref_err}"))?
+        .ok_or_else(|| format!("Failed to access the repository ({ref_status}): {ref_err}"))?
         .object
         .sha;
 
     let commit_url =
-        format!("https://api.github.com/repos/{owner}/{repo}/git/commits/{remote_commit_sha}");
+        format!("{repo_api}/git/commits/{remote_commit_sha}");
     let (c_status, commit_opt, c_err) = gh_get_json::<GhCommitResponse>(&client, &commit_url).await?;
     let base_tree_sha = commit_opt
         .ok_or_else(|| format!("Failed to read commit ({c_status}): {c_err}"))?
@@ -1133,9 +1196,14 @@ pub async fn sync_github_api_vault(
         .sha;
 
     let tree_url =
-        format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{base_tree_sha}?recursive=1");
+        format!("{repo_api}/git/trees/{base_tree_sha}?recursive=1");
     let (t_status, tree_opt, t_err) = gh_get_json::<GhTreeResponse>(&client, &tree_url).await?;
     let tree_resp = tree_opt.ok_or_else(|| format!("Failed to read tree ({t_status}): {t_err}"))?;
+
+    if tree_resp.truncated {
+        // Whatever GitHub left out would otherwise look deleted
+        return Err("The repository has too many files to sync on this device.".to_string());
+    }
 
     let mut remote_blobs = HashMap::new();
     for entry in tree_resp.tree {
@@ -1146,7 +1214,13 @@ pub async fn sync_github_api_vault(
 
     let plan = compute_sync_plan(base_blobs, &local_blobs, &remote_blobs);
 
-    let mut next_blobs = local_blobs;
+    // What both sides agree on after this sync. A note changed meanwhile keeps its old entry, so
+    // the next sync still knows which side moved.
+    let mut next_blobs = local_blobs.clone();
+    let keep_old_entry = |next: &mut HashMap<String, String>, rel: &str| match base_blobs.get(rel) {
+        Some(sha) => next.insert(rel.to_string(), sha.clone()),
+        None => next.remove(rel),
+    };
     let mut pulled = 0usize;
     let mut deleted_local = 0usize;
     let mut conflicts = Vec::new();
@@ -1158,18 +1232,23 @@ pub async fn sync_github_api_vault(
         .iter()
         .filter_map(|rel| remote_blobs.get(rel).map(|sha| (rel.clone(), sha.clone())))
         .collect();
-    pulled += download_blobs_concurrent(&client, owner, repo, pull_items.clone(), vault_dir).await?;
-    for (rel, sha) in pull_items {
-        next_blobs.insert(rel, sha);
+    for (rel, _) in &pull_items {
+        keep_old_entry(&mut next_blobs, rel);
     }
+    let written =
+        download_blobs_concurrent(&client, repo_api, pull_items, vault_dir, &local_blobs).await?;
+    pulled += written.len();
+    next_blobs.extend(written);
 
     // 2. Delete files removed remotely (only unmodified local files reach here)
     for rel in &plan.delete_local {
         let full = vault_dir.join(rel);
-        if full.exists() {
-            let _ = fs::remove_file(&full);
-            deleted_local += 1;
+        if !unchanged_since_scan(&full, local_blobs.get(rel)) {
+            keep_old_entry(&mut next_blobs, rel);
+            continue;
         }
+        fs::remove_file(&full).map_err(|e| format!("Failed to delete {rel}: {e}"))?;
+        deleted_local += 1;
         next_blobs.remove(rel);
     }
 
@@ -1196,12 +1275,14 @@ pub async fn sync_github_api_vault(
             conflict_pull_items.push((rel.clone(), sha.clone()));
         }
     }
-    pulled +=
-        download_blobs_concurrent(&client, owner, repo, conflict_pull_items.clone(), vault_dir)
-            .await?;
-    for (rel, sha) in conflict_pull_items {
-        next_blobs.insert(rel, sha);
+    for (rel, _) in &conflict_pull_items {
+        keep_old_entry(&mut next_blobs, rel);
     }
+    let written =
+        download_blobs_concurrent(&client, repo_api, conflict_pull_items, vault_dir, &local_blobs)
+            .await?;
+    pulled += written.len();
+    next_blobs.extend(written);
 
     // 4. Push local additions / edits / conflict copies / deletions as one atomic commit
     let mut final_sha = remote_commit_sha.clone();
@@ -1219,7 +1300,7 @@ pub async fn sync_github_api_vault(
 
         let sem = Arc::new(Semaphore::new(12));
         let mut upload_set = JoinSet::new();
-        let blob_url = format!("https://api.github.com/repos/{owner}/{repo}/git/blobs");
+        let blob_url = format!("{repo_api}/git/blobs");
 
         for rel in &upload_paths {
             let client = client.clone();
@@ -1271,7 +1352,7 @@ pub async fn sync_github_api_vault(
             deleted_remote += 1;
         }
 
-        let create_tree_url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees");
+        let create_tree_url = format!("{repo_api}/git/trees");
         let new_tree: GhShaObj = gh_post_json(
             &client,
             &create_tree_url,
@@ -1282,7 +1363,7 @@ pub async fn sync_github_api_vault(
         )
         .await?;
 
-        let create_commit_url = format!("https://api.github.com/repos/{owner}/{repo}/git/commits");
+        let create_commit_url = format!("{repo_api}/git/commits");
         let new_commit: GhShaObj = gh_post_json(
             &client,
             &create_commit_url,
@@ -1295,7 +1376,7 @@ pub async fn sync_github_api_vault(
         .await?;
 
         let update_ref_url =
-            format!("https://api.github.com/repos/{owner}/{repo}/git/refs/heads/{branch}");
+            format!("{repo_api}/git/refs/heads/{branch}");
         let payload = serde_json::to_vec(&GhUpdateRefReq {
             sha: new_commit.sha.clone(),
             force: false,
@@ -1428,3 +1509,7 @@ mod tests {
         assert_eq!(plan.conflicts, vec!["conflict.md"]);
     }
 }
+
+#[cfg(test)]
+#[path = "git_sync_api_tests.rs"]
+mod api_tests;

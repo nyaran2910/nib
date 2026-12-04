@@ -1,9 +1,11 @@
 import { syntaxTree } from "@codemirror/language";
 import {
+  Annotation,
+  EditorSelection,
+  EditorState,
   RangeSetBuilder,
   StateEffect,
   StateField,
-  type EditorState,
   type Extension,
   type Transaction,
 } from "@codemirror/state";
@@ -16,6 +18,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import katex from "katex";
+import { t } from "../i18n";
 import { readImageDataUrl, resolveImageSrc, type RenderMode } from "../state/ipc";
 import { isMobileUI } from "../utils/longPress";
 
@@ -262,7 +265,7 @@ class ImagePreviewWidget extends WidgetType {
             img.remove();
             const err = document.createElement("div");
             err.className = "cm-rm-image-error";
-            err.textContent = `Image unavailable: ${this.rawSrc}`;
+            err.textContent = t("Image unavailable: {path}", { path: this.rawSrc });
             wrapper.prepend(err);
           });
         return;
@@ -270,7 +273,7 @@ class ImagePreviewWidget extends WidgetType {
       img.remove();
       const err = document.createElement("div");
       err.className = "cm-rm-image-error";
-      err.textContent = `Image unavailable: ${this.rawSrc}`;
+      err.textContent = t("Image unavailable: {path}", { path: this.rawSrc });
       wrapper.prepend(err);
     };
     wrapper.appendChild(img);
@@ -411,25 +414,52 @@ function getFrontmatterEndLine(state: EditorState): number {
   return 0;
 }
 
-function createHideFrontmatterField(): StateField<DecorationSet> {
+/** Marks a change that comes from outside the editor's text, such as the Properties container */
+export const externalEdit = Annotation.define<boolean>();
+
+/** End of the hidden frontmatter including its line break, or 0 without one. */
+function getFrontmatterEnd(state: EditorState): number {
+  const endLine = getFrontmatterEndLine(state);
+  return endLine > 0 ? Math.min(state.doc.length, state.doc.line(endLine).to + 1) : 0;
+}
+
+/** Hides the frontmatter and keeps it out of reach: selecting all and typing must not wipe
+ *  properties nobody can see. */
+function createHiddenFrontmatter(): Extension {
   const build = (state: EditorState): DecorationSet => {
-    const fmEndLine = getFrontmatterEndLine(state);
-    if (fmEndLine <= 0) return Decoration.none;
-    const endLine = state.doc.line(fmEndLine);
-    const hideTo = Math.min(state.doc.length, endLine.to + (fmEndLine < state.doc.lines ? 1 : 0));
-    const builder = new RangeSetBuilder<Decoration>();
-    builder.add(0, hideTo, Decoration.replace({ block: true }));
-    return builder.finish();
+    const end = getFrontmatterEnd(state);
+    return end > 0 ? Decoration.set(Decoration.replace({ block: true }).range(0, end)) : Decoration.none;
   };
-  return StateField.define<DecorationSet>({
-    create(state) {
-      return build(state);
-    },
-    update(decos, tr) {
-      return tr.docChanged ? build(tr.state) : decos;
-    },
+  const field = StateField.define<DecorationSet>({
+    create: build,
+    update: (decos, tr) => (tr.docChanged ? build(tr.state) : decos),
     provide: (f) => EditorView.decorations.from(f),
   });
+  const mayChangeAll = (tr: Transaction) =>
+    Boolean(tr.annotation(externalEdit)) || tr.isUserEvent("undo") || tr.isUserEvent("redo");
+
+  return [
+    field,
+    EditorState.changeFilter.of((tr) => {
+      const end = mayChangeAll(tr) ? 0 : getFrontmatterEnd(tr.startState);
+      return end > 0 ? [0, end] : true;
+    }),
+    EditorState.transactionFilter.of((tr) => {
+      const { startState } = tr;
+      if (tr.docChanged) {
+        const end = mayChangeAll(tr) ? 0 : getFrontmatterEnd(startState);
+        // Without a line break after the closing "---", text typed there would join it
+        const open = end > 0 && end === startState.doc.length && startState.sliceDoc(end - 1) !== "\n";
+        return open ? [{ changes: { from: end, insert: startState.lineBreak } }, tr] : tr;
+      }
+      const end = tr.selection ? getFrontmatterEnd(startState) : 0;
+      if (!tr.selection || tr.selection.ranges.every((r) => r.from >= end)) return tr;
+      const ranges = tr.selection.ranges.map((r) =>
+        EditorSelection.range(Math.max(end, r.anchor), Math.max(end, r.head)),
+      );
+      return [tr, { selection: EditorSelection.create(ranges, tr.selection.mainIndex) }];
+    }),
+  ];
 }
 
 /**
@@ -599,12 +629,15 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
         const startLine = state.doc.lineAt(node.from);
         const endLine = state.doc.lineAt(node.to);
 
-        // Never apply Markdown decorations inside YAML frontmatter or display math blocks
-        if (fmEndLine > 0 && startLine.number <= fmEndLine) {
-          return false;
-        }
-        if (blockMathLines.has(startLine.number)) {
-          return false;
+        // Never apply Markdown decorations inside YAML frontmatter or display math blocks. The
+        // document itself also starts there, so a node reaching further only passes on to its parts.
+        const inFrontmatter = fmEndLine > 0 && startLine.number <= fmEndLine;
+        const inMath = blockMathLines.has(startLine.number);
+        if (inFrontmatter || inMath) {
+          const reachesOut = inFrontmatter
+            ? endLine.number > fmEndLine
+            : !blockMathLines.has(endLine.number);
+          return reachesOut ? undefined : false;
         }
 
         // Indented 4-space CodeBlock: never apply inline math/tags/links inside
@@ -937,7 +970,7 @@ export function createRenderMarkdownExtension(
     renderMode === "minimal" || renderMode === "raw" ? renderMode : "rich";
 
   if (mode === "raw") {
-    return showFrontmatterInEditor ? [] : [createHideFrontmatterField()];
+    return showFrontmatterInEditor ? [] : [createHiddenFrontmatter()];
   }
 
   const activeMode: "rich" | "minimal" = mode;
@@ -948,7 +981,13 @@ export function createRenderMarkdownExtension(
         this.decorations = buildInlineDecorations(view, activeMode);
       }
       update(update: ViewUpdate) {
-        if (update.viewportChanged || update.transactions.some(activeLinesMayChange)) {
+        // Long notes are parsed in the background, so the tree can also grow without any edit
+        const parsedFurther = syntaxTree(update.startState) !== syntaxTree(update.state);
+        if (
+          update.viewportChanged ||
+          parsedFurther ||
+          update.transactions.some(activeLinesMayChange)
+        ) {
           this.decorations = buildInlineDecorations(update.view, activeMode);
         }
       }
@@ -963,7 +1002,7 @@ export function createRenderMarkdownExtension(
     isMobileUI() ? mobileFocusTracking : [],
   ];
   if (!showFrontmatterInEditor) {
-    exts.push(createHideFrontmatterField());
+    exts.push(createHiddenFrontmatter());
   }
   return exts;
 }

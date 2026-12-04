@@ -1,5 +1,6 @@
 import { Check, ChevronLeft, Cloud, FolderOpen, GitBranch, HardDrive, Loader2, X } from "lucide-solid";
 import { Show, createEffect, createSignal, untrack, type JSX } from "solid-js";
+import { t } from "../i18n";
 import { pickFolderDialog, type VaultMode } from "../state/ipc";
 import type { WindowStore } from "../state/store";
 import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
@@ -77,7 +78,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
     }
 
     if (mode() === "github" && !repoUrl().trim()) {
-      setError("GitHub repository URL (or owner/repo) is required.");
+      setError(t("GitHub repository URL (or owner/repo) is required."));
       repoInputRef?.focus({ preventScroll: true });
       return;
     }
@@ -137,20 +138,20 @@ export function VaultSetupModal(props: { store: WindowStore }) {
   });
 
   const submitLabel = () => {
-    if (mode() !== "github") return "Use Vault";
-    return needsConnectStep() && step() === "mode" ? "Continue" : "Connect & Sync";
+    if (mode() !== "github") return t("Use Vault");
+    return needsConnectStep() && step() === "mode" ? t("Continue") : t("Connect & Sync");
   };
 
   const renderHeader = () => (
     <div class="nib-setup-header">
       <div class="nib-setup-brand">
         <div class="nib-setup-title">
-          {isFirstLaunchRequired() ? "Welcome to Nib" : "Vault & Sync Setup"}
+          {isFirstLaunchRequired() ? t("Welcome to Nib") : t("Vault & Sync Setup")}
         </div>
-        <div class="nib-setup-subtitle">Choose where your notes live on this device</div>
+        <div class="nib-setup-subtitle">{t("Choose where your notes live on this device")}</div>
       </div>
       <Show when={!isFirstLaunchRequired()}>
-        <button type="button" class="nib-icon-btn" title="Close" onClick={closeIfAllowed}>
+        <button type="button" class="nib-icon-btn" title={t("Close")} onClick={closeIfAllowed}>
           <X size={16} />
         </button>
       </Show>
@@ -188,7 +189,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
           ref={sheetRef}
           class={`nib-setup-modal ${isFirstLaunchRequired() ? "is-fullscreen-mobile" : ""}`}
           role="dialog"
-          aria-label="Vault Setup"
+          aria-label={t("Vault Setup")}
           novalidate
           onSubmit={(e) => void handleSubmit(e)}
           onTouchStart={sheetDrag.onTouchStart}
@@ -220,17 +221,17 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                 {renderModeCard(
                   "github",
                   <GitBranch size={18} />,
-                  "GitHub Sync",
-                  "Sync notes with a GitHub repository",
+                  t("GitHub Sync"),
+                  t("Sync notes with a GitHub repository"),
                 )}
                 <Show when={props.store.vaultInfo().icloud_available}>
-                  {renderModeCard("icloud", <Cloud size={18} />, "iCloud Drive", "Sync with iCloud Drive")}
+                  {renderModeCard("icloud", <Cloud size={18} />, t("iCloud Drive"), t("Sync with iCloud Drive"))}
                 </Show>
                 {renderModeCard(
                   "local",
                   <HardDrive size={18} />,
-                  isMobile() ? "On This iPhone" : "Local Folder",
-                  "Save notes on this device",
+                  isMobile() ? t("On This iPhone") : t("Local Folder"),
+                  t("Save notes on this device"),
                 )}
               </div>
             </div>
@@ -238,10 +239,10 @@ export function VaultSetupModal(props: { store: WindowStore }) {
             <div class="nib-setup-step" inert={isMobile() && step() !== "connect"}>
               <Show when={isMobile()}>
                 <div class="nib-setup-nav">
-                  <button type="button" class="nib-icon-btn" aria-label="Back" onClick={goBack}>
+                  <button type="button" class="nib-icon-btn" aria-label={t("Back")} onClick={goBack}>
                     <ChevronLeft size={22} />
                   </button>
-                  <span class="nib-setup-nav-title">GitHub Sync</span>
+                  <span class="nib-setup-nav-title">{t("GitHub Sync")}</span>
                 </div>
               </Show>
 
@@ -249,7 +250,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                 <Show when={mode() === "github"}>
                   <div class="nib-setup-group">
                     <label class="nib-setup-field">
-                      <span>{isMobile() ? "Repository" : "GitHub Repository URL"}</span>
+                      <span>{isMobile() ? t("Repository") : t("GitHub Repository URL")}</span>
                       <input
                         ref={repoInputRef}
                         class="nib-input nib-setup-input"
@@ -259,7 +260,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                         autocorrect="off"
                         spellcheck={false}
                         enterkeyhint="next"
-                        placeholder={isMobile() ? "owner/repo" : "https://github.com/owner/repo"}
+                        placeholder={isMobile() ? t("owner/repo") : "https://github.com/owner/repo"}
                         value={repoUrl()}
                         onInput={(e) => setRepoUrl(e.currentTarget.value)}
                         onKeyDown={nextOnEnter(() => tokenInputRef)}
@@ -268,7 +269,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
 
                     <div class="nib-setup-row-2">
                       <label class="nib-setup-field">
-                        <span>{isMobile() ? "Token" : "Personal Access Token"}</span>
+                        <span>{isMobile() ? t("Token") : t("Personal Access Token")}</span>
                         <div class="nib-setup-path-row">
                           <input
                             ref={tokenInputRef}
@@ -280,10 +281,10 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                             enterkeyhint="next"
                             placeholder={
                               props.store.vaultInfo().has_github_token
-                                ? props.store.vaultInfo().github_token_preview ?? "Stored"
+                                ? props.store.vaultInfo().github_token_preview ?? t("Stored")
                                 : isMobile()
                                   ? "github_pat_..."
-                                  : "Optional if git is logged in"
+                                  : t("Optional if git is logged in")
                             }
                             value={token()}
                             onInput={(e) => setToken(e.currentTarget.value)}
@@ -295,14 +296,14 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                               class="nib-secondary-btn"
                               onClick={() => void props.store.clearGithubPat()}
                             >
-                              Clear
+                              {t("Clear")}
                             </button>
                           </Show>
                         </div>
                       </label>
 
                       <label class="nib-setup-field nib-setup-field-sm">
-                        <span>Branch</span>
+                        <span>{t("Branch")}</span>
                         <input
                           ref={branchInputRef}
                           class="nib-input nib-setup-input"
@@ -322,7 +323,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
 
                 <Show when={!isMobile() && mode() !== "icloud"}>
                   <label class="nib-setup-field">
-                    <span>Local Folder</span>
+                    <span>{t("Local Folder")}</span>
                     <div class="nib-setup-path-row">
                       <input
                         class="nib-input nib-setup-input"
@@ -337,7 +338,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                       <button
                         type="button"
                         class="nib-secondary-btn"
-                        title="Choose Folder"
+                        title={t("Choose Folder")}
                         onClick={() => void handleBrowseFolder()}
                       >
                         <FolderOpen size={14} />
@@ -348,7 +349,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
 
                 <Show when={!isMobile() && mode() === "icloud"}>
                   <div class="nib-setup-info-box">
-                    Vault folder: <code>{props.store.vaultInfo().suggested_icloud_path}</code>
+                    {t("Vault folder:")} <code>{props.store.vaultInfo().suggested_icloud_path}</code>
                   </div>
                 </Show>
               </div>
@@ -369,7 +370,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                   disabled={busy()}
                   onClick={closeIfAllowed}
                 >
-                  Cancel
+                  {t("Cancel")}
                 </button>
               </Show>
               <button
@@ -380,7 +381,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                 <Show when={busy()} fallback={submitLabel()}>
                   <span class="nib-btn-spinner">
                     <Loader2 size={14} class="nib-spin" />
-                    <span>Setting up…</span>
+                    <span>{t("Setting up…")}</span>
                   </span>
                 </Show>
               </button>

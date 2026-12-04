@@ -189,8 +189,10 @@ pub async fn setup_vault(
 
     if let Some((owner, repo)) = parsed_repo {
         let normalized_repo = format!("{owner}/{repo}");
-        let repo_changed = next_vault.github_repo.as_deref() != Some(normalized_repo.as_str());
-        if repo_changed {
+        // What was synced before only says something about the same folder and repository
+        let same_pair = next_vault.github_repo.as_deref() == Some(normalized_repo.as_str())
+            && prev_vault.vault_path == next_vault.vault_path;
+        if !same_pair {
             next_vault.synced_blobs.clear();
             next_vault.last_sync_sha = None;
         }

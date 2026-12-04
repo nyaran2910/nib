@@ -6,15 +6,20 @@ import {
   type SearchMode,
   type TagCount,
 } from "../state/ipc";
+import { t } from "../i18n";
 import type { WindowStore } from "../state/store";
+import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { createPresence } from "../utils/presence";
 
 const MODES: Array<{ id: SearchMode; label: string; hint: string }> = [
-  { id: "omni", label: "Omni", hint: "Files + Tags + Content (supports #tag)" },
-  { id: "files", label: "Files", hint: "fzf fuzzy filename & path" },
-  { id: "content", label: "Content", hint: "Fuzzy search inside note body" },
-  { id: "tags", label: "Tags", hint: "Filter notes by #tag" },
+  { id: "omni", label: "Omni", hint: "Search names, tags and text" },
+  { id: "files", label: "Files", hint: "Search file names" },
+  { id: "content", label: "Content", hint: "Search text in notes" },
+  { id: "tags", label: "Tags", hint: "Search tags" },
 ];
+
+/** Where a hit was found, as the Rust side names it */
+const MATCH_LABELS: Record<string, string> = { file: "Name", content: "Text", tag: "Tag" };
 
 export function SearchModal(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
@@ -23,7 +28,11 @@ export function SearchModal(props: { store: WindowStore }) {
   const [selectedTag, setSelectedTag] = createSignal<string | null>(null);
   const [results, setResults] = createSignal<SearchHit[]>([]);
   const [tags, setTags] = createSignal<TagCount[]>([]);
-  const [activeIndex, setActiveIndex] = createSignal(0);
+  const cursor = createListCursor(
+    props.store.keymap,
+    () => results().length,
+    () => close(),
+  );
   const [resultsStale, setResultsStale] = createSignal(false);
 
   let requestSeq = 0;
@@ -54,7 +63,7 @@ export function SearchModal(props: { store: WindowStore }) {
     if (seq !== requestSeq) return;
     setResults(hits);
     setTags(tagList);
-    setActiveIndex(0);
+    cursor.reset();
     setResultsStale(false);
   };
 
@@ -65,7 +74,7 @@ export function SearchModal(props: { store: WindowStore }) {
       clearDebounce();
       setQuery("");
       setSelectedTag(null);
-      setActiveIndex(0);
+      cursor.reset();
       setResultsStale(true);
       queueMicrotask(() => {
         inputRef?.focus();
@@ -94,41 +103,31 @@ export function SearchModal(props: { store: WindowStore }) {
     }
   });
 
+  const close = () => {
+    props.store.setSearchModalOpen(false);
+    props.store.focusEditor();
+  };
+
   const openHit = async (hit: SearchHit) => {
     props.store.setSearchModalOpen(false);
     await props.store.openFile(hit.path, hit.line);
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    const list = results();
-    if (e.key === "Escape" || (e.ctrlKey && e.key === "g")) {
+    if (isComposingKey(e)) return;
+    const action = props.store.keymap.actionFor("list", e);
+    if (action === "next-mode" || action === "previous-mode") {
       e.preventDefault();
-      props.store.setSearchModalOpen(false);
-      props.store.focusEditor();
+      const step = action === "next-mode" ? 1 : MODES.length - 1;
+      const at = MODES.findIndex((m) => m.id === props.store.searchMode());
+      props.store.setSearchMode(MODES[(at + step) % MODES.length].id);
       return;
     }
-    if (e.key === "Tab" || (e.ctrlKey && e.key === "f") || (e.ctrlKey && e.key === "b")) {
-      e.preventDefault();
-      const back = e.shiftKey || (e.ctrlKey && e.key === "b");
-      const idx = MODES.findIndex((m) => m.id === props.store.searchMode());
-      const next = MODES[(idx + (back ? MODES.length - 1 : 1)) % MODES.length];
-      props.store.setSearchMode(next.id);
-      return;
-    }
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
-      e.preventDefault();
-      if (list.length > 0) setActiveIndex((i) => (i + 1) % list.length);
-      return;
-    }
-    if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
-      e.preventDefault();
-      if (list.length > 0) setActiveIndex((i) => (i - 1 + list.length) % list.length);
-      return;
-    }
+    if (cursor.handleKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       if (resultsStale()) return;
-      const chosen = list[activeIndex()];
+      const chosen = results()[cursor.index()];
       if (chosen) {
         void openHit(chosen);
       }
@@ -136,7 +135,7 @@ export function SearchModal(props: { store: WindowStore }) {
   };
 
   const activeHint = () =>
-    MODES.find((m) => m.id === props.store.searchMode())?.hint ?? "Search notes...";
+    t(MODES.find((m) => m.id === props.store.searchMode())?.hint ?? "Search notes");
 
   return (
     <Show when={presence.mounted()}>
@@ -149,7 +148,7 @@ export function SearchModal(props: { store: WindowStore }) {
           }
         }}
       >
-        <div class="nib-palette" role="dialog" aria-label="Fuzzy Search" onKeyDown={handleKeyDown}>
+        <div class="nib-palette" role="dialog" aria-label={t("Fuzzy Search")} onKeyDown={handleKeyDown}>
           <div class="nib-search-tabs">
             <For each={MODES}>
               {(m) => (
@@ -160,7 +159,7 @@ export function SearchModal(props: { store: WindowStore }) {
                     inputRef?.focus();
                   }}
                 >
-                  {m.label}
+                  {t(m.label)}
                 </button>
               )}
             </For>
@@ -171,7 +170,7 @@ export function SearchModal(props: { store: WindowStore }) {
               <button
                 class="nib-tag-chip is-selected"
                 onClick={() => setSelectedTag(null)}
-                title="Clear tag filter"
+                title={t("Clear tag filter")}
               >
                 #{selectedTag()} ✕
               </button>
@@ -184,7 +183,7 @@ export function SearchModal(props: { store: WindowStore }) {
               autocorrect="off"
               spellcheck={false}
               enterkeyhint="go"
-              placeholder={props.store.isMobile() ? "Search notes" : activeHint()}
+              placeholder={props.store.isMobile() ? t("Search notes") : activeHint()}
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
@@ -195,7 +194,7 @@ export function SearchModal(props: { store: WindowStore }) {
                 props.store.setSearchModalOpen(false);
               }}
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
 
@@ -214,22 +213,22 @@ export function SearchModal(props: { store: WindowStore }) {
             </div>
           </Show>
 
-          <div class="nib-palette-list">
+          <div class="nib-palette-list" ref={cursor.listRef}>
             <Show
               when={results().length > 0}
               fallback={
                 <div class="nib-palette-empty">
                   {props.store.rootDir() || props.store.isMobile()
-                    ? "No matching notes found."
-                    : "Open a folder (Cmd+O) to index and fuzzy-search your Markdown notes."}
+                    ? t("No matching notes found.")
+                    : t("Open a folder (Cmd+O) to index and fuzzy-search your Markdown notes.")}
                 </div>
               }
             >
               <For each={results()}>
                 {(hit, idx) => (
                   <div
-                    class={`nib-palette-item ${idx() === activeIndex() ? "is-active" : ""}`}
-                    onMouseEnter={() => setActiveIndex(idx())}
+                    class={`nib-palette-item ${idx() === cursor.index() ? "is-active" : ""}`}
+                    onMouseMove={() => cursor.hover(idx())}
                     onClick={() => void openHit(hit)}
                   >
                     <div class="nib-palette-item-top">
@@ -238,8 +237,10 @@ export function SearchModal(props: { store: WindowStore }) {
                         <Show when={hit.line}>
                           <span class="nib-kbd-badge">L{hit.line}</span>
                         </Show>
-                        <For each={hit.matched_by}>
-                          {(b) => <span class="nib-match-badge">{b}</span>}
+                        <For each={hit.matched_by.filter((source) => source !== "omni")}>
+                          {(source) => (
+                              <span class="nib-match-badge">{t(MATCH_LABELS[source] ?? source)}</span>
+                            )}
                         </For>
                       </div>
                     </div>
@@ -251,8 +252,8 @@ export function SearchModal(props: { store: WindowStore }) {
           </div>
 
           <div class="nib-palette-footer">
-            <span>Tab: switch mode</span>
-            <span>↑↓ / Ctrl+N,P: navigate · Enter: open · Esc: close</span>
+            <span>{t("Tab: switch mode")}</span>
+            <span>{t("Enter: open · Esc: close")}</span>
           </div>
         </div>
       </div>

@@ -1,7 +1,9 @@
 import { BookmarkPlus, Layers, Plus, Save, Trash2, X } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { t } from "../i18n";
 import type { SessionRecord } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { createPresence } from "../utils/presence";
 
 function formatSessionTree(rec: SessionRecord): string[] {
@@ -31,12 +33,11 @@ export function SessionModal(props: { store: WindowStore }) {
   const presence = createPresence(() => props.store.sessionModalOpen());
   let inputRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
-  const [selectedIdx, setSelectedIdx] = createSignal(0);
 
   createEffect(() => {
     if (props.store.sessionModalOpen()) {
       setQuery("");
-      setSelectedIdx(0);
+      cursor.reset();
       void props.store.refreshSessions();
       queueMicrotask(() => inputRef?.focus());
     }
@@ -60,10 +61,12 @@ export function SessionModal(props: { store: WindowStore }) {
     });
   });
 
-  createEffect(() => {
-    const max = Math.max(0, allSessions().length - 1);
-    if (selectedIdx() > max) setSelectedIdx(max);
-  });
+  const close = () => {
+    props.store.setSessionModalOpen(false);
+    props.store.focusEditor();
+  };
+  const cursor = createListCursor(props.store.keymap, () => allSessions().length, close);
+  createEffect(() => cursor.clamp());
 
   const attach = async (rec: SessionRecord) => {
     props.store.setSessionModalOpen(false);
@@ -79,26 +82,10 @@ export function SessionModal(props: { store: WindowStore }) {
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    const list = allSessions();
-    if (e.key === "Escape" || (e.ctrlKey && e.key === "g")) {
-      e.preventDefault();
-      props.store.setSessionModalOpen(false);
-      props.store.focusEditor();
-      return;
-    }
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
-      e.preventDefault();
-      if (list.length > 0) setSelectedIdx((i) => (i + 1) % list.length);
-      return;
-    }
-    if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
-      e.preventDefault();
-      if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
-      return;
-    }
+    if (isComposingKey(e) || cursor.handleKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      const chosen = list[selectedIdx()];
+      const chosen = allSessions()[cursor.index()];
       if (chosen && !e.shiftKey) {
         void attach(chosen);
       } else if (query().trim()) {
@@ -121,7 +108,7 @@ export function SessionModal(props: { store: WindowStore }) {
         <div
           class="nib-palette nib-session-modal"
           role="dialog"
-          aria-label="Sessions"
+          aria-label={t("Sessions")}
           onKeyDown={handleKeyDown}
         >
           <div class="nib-palette-input-row">
@@ -130,20 +117,20 @@ export function SessionModal(props: { store: WindowStore }) {
               ref={inputRef}
               class="nib-palette-input"
               type="text"
-              placeholder="Filter or type new session name…"
+              placeholder={t("Filter or type new session name…")}
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
             <button
               class="nib-icon-btn"
-              title="Save Snapshot (Resurrect)"
+              title={t("Save Snapshot (Resurrect)")}
               onClick={() => void props.store.saveCurrentSessionSnapshot()}
             >
               <Save size={14} />
             </button>
             <button
               class="nib-icon-btn"
-              title="Close"
+              title={t("Close")}
               onClick={() => {
                 props.store.setSessionModalOpen(false);
                 props.store.focusEditor();
@@ -159,21 +146,21 @@ export function SessionModal(props: { store: WindowStore }) {
               onClick={() => void createNamedFromInput(true)}
             >
               <BookmarkPlus size={13} />
-              <span>Save current as named</span>
+              <span>{t("Save current as named")}</span>
             </button>
             <button
               class="nib-secondary-btn nib-session-action-btn"
               onClick={() => void createNamedFromInput(false)}
             >
               <Plus size={13} />
-              <span>New blank session</span>
+              <span>{t("New blank session")}</span>
             </button>
           </div>
 
-          <div class="nib-palette-list">
+          <div class="nib-palette-list" ref={cursor.listRef}>
             <Show
               when={allSessions().length > 0}
-              fallback={<div class="nib-palette-empty">No saved sessions.</div>}
+              fallback={<div class="nib-palette-empty">{t("No saved sessions.")}</div>}
             >
               <For each={allSessions()}>
                 {(rec, idx) => {
@@ -181,18 +168,18 @@ export function SessionModal(props: { store: WindowStore }) {
                   const treeLines = () => formatSessionTree(rec);
                   return (
                     <div
-                      class={`nib-palette-item nib-session-item ${idx() === selectedIdx() ? "is-active" : ""}`}
-                      onMouseEnter={() => setSelectedIdx(idx())}
+                      class={`nib-palette-item nib-session-item ${idx() === cursor.index() ? "is-active" : ""}`}
+                      onMouseMove={() => cursor.hover(idx())}
                       onClick={() => void attach(rec)}
                     >
                       <div class="nib-palette-item-top">
                         <div class="nib-session-title-wrap">
                           <span class="nib-palette-title">{rec.name}</span>
                           <span class={`nib-session-badge ${rec.kind === "named" ? "is-named" : ""}`}>
-                            {rec.kind === "named" ? "NAMED" : "AUTO"}
+                            {rec.kind === "named" ? t("NAMED") : t("AUTO")}
                           </span>
                           <Show when={isCurrent()}>
-                            <span class="nib-session-badge is-live">LIVE</span>
+                            <span class="nib-session-badge is-live">{t("LIVE")}</span>
                           </Show>
                         </div>
                         <div class="nib-hit-badges">
@@ -202,7 +189,7 @@ export function SessionModal(props: { store: WindowStore }) {
                           <span class="nib-kbd-badge">{rec.panes.length}p</span>
                           <button
                             class="nib-row-btn"
-                            title="Delete Session"
+                            title={t("Delete Session")}
                             onClick={(e) => {
                               e.stopPropagation();
                               void props.store.removeSession(rec.id);

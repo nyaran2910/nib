@@ -1,9 +1,12 @@
 import type { Extension } from "@codemirror/state";
+import { containerActionId, runContainerAction } from "../containers/actions";
+import { readContainerSetting, withContainerSetting } from "../containers/settings";
+import type { ContainerDefinition } from "../containers/types";
 import type {
   Disposable,
   NibCommand,
   NibCommandContext,
-  NibContainerDefinition,
+  NibContainerSettings,
   NibHostBridge,
   NibPlugin,
   NibPluginAPI,
@@ -21,7 +24,7 @@ export class PluginRegistry {
   private plugins = new Map<string, { plugin: NibPlugin; disposables: Disposable[] }>();
   private commands = new Map<string, NibCommand>();
   private editorExtensions = new Map<string, Extension>();
-  private containers = new Map<string, NibContainerDefinition>();
+  private containers = new Map<string, ContainerDefinition>();
   private statusBarItems = new Map<string, NibStatusBarItem>();
   private eventHandlers = new Map<NibWorkspaceEventName, Set<(payload: never) => void>>();
   private listeners = new Set<() => void>();
@@ -98,12 +101,48 @@ export class PluginRegistry {
     };
   }
 
-  registerContainer(definition: NibContainerDefinition): Disposable {
-    this.containers.set(definition.kind, definition);
+  /** Registering a kind that already exists replaces it until the new one is disposed. */
+  registerContainer(definition: ContainerDefinition): Disposable {
+    const { kind } = definition;
+    const replaced = this.containers.get(kind);
+    this.containers.set(kind, definition);
+    for (const action of definition.actions ?? []) {
+      const id = containerActionId(kind, action.id);
+      this.commands.set(id, {
+        id,
+        title: action.title,
+        category: definition.title,
+        keys: action.keys,
+        noRepeat: action.noRepeat,
+        container: kind,
+        run: () => runContainerAction(kind, action.id, this.host?.getLayout().activePaneId ?? ""),
+      });
+    }
     this.notify();
     return () => {
-      this.containers.delete(definition.kind);
-      this.notify();
+      if (this.containers.get(kind) !== definition) return;
+      for (const action of definition.actions ?? []) {
+        this.commands.delete(containerActionId(kind, action.id));
+      }
+      this.containers.delete(kind);
+      if (replaced) this.registerContainer(replaced);
+      else this.notify();
+    };
+  }
+
+  containerSettings(kind: string, track: (d: Disposable) => Disposable = (d) => d): NibContainerSettings {
+    return {
+      get: <T,>(key: string) => {
+        const config = this.host?.getConfig();
+        return (config
+          ? readContainerSetting(config, this.containers.get(kind), key)
+          : undefined) as T;
+      },
+      set: async (key, value) => {
+        const config = this.host?.getConfig();
+        if (config) await this.host?.updateConfig(withContainerSetting(config, kind, key, value));
+      },
+      onChange: (handler) => track(this.on("config:change", handler)),
     };
   }
 
@@ -141,6 +180,7 @@ export class PluginRegistry {
       containers: {
         register: (definition) => wrap(this.registerContainer(definition)),
         list: () => this.getContainers(),
+        settings: (kind) => this.containerSettings(kind, wrap),
       },
 
       editor: {
@@ -238,11 +278,15 @@ export class PluginRegistry {
     return Array.from(this.commands.values());
   }
 
-  getContainers(): NibContainerDefinition[] {
+  getCommand(id: string): NibCommand | undefined {
+    return this.commands.get(id);
+  }
+
+  getContainers(): ContainerDefinition[] {
     return Array.from(this.containers.values());
   }
 
-  getContainer(kind: string): NibContainerDefinition | undefined {
+  getContainer(kind: string): ContainerDefinition | undefined {
     return this.containers.get(kind);
   }
 

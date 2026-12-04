@@ -1,509 +1,440 @@
-import { Copy, Pencil, Plus, Trash2 } from "lucide-solid";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import {
+  Braces,
+  Calendar,
+  Copy,
+  CornerUpRight,
+  Hash,
+  List,
+  Pencil,
+  Plus,
+  Settings2,
+  SquareCheck,
+  Tag,
+  Text,
+  Trash2,
+  X,
+} from "lucide-solid";
+import { For, Index, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { Dynamic } from "solid-js/web";
+import { containerActionId, useContainerActions } from "../containers/actions";
+import { t } from "../i18n";
 import type { WindowStore } from "../state/store";
+import {
+  addProperty,
+  readProperties,
+  removeProperty,
+  renameProperty,
+  setProperty,
+  type Property,
+  type PropertyValue,
+} from "../utils/frontmatter";
+import { formatShortcutInline } from "../utils/keybinds";
+import { isComposingKey } from "../utils/listCursor";
 import type { ContextMenuItem } from "./ContextMenu";
 
-interface FrontmatterEntry {
-  key: string;
-  value: string;
+type Column = "key" | "value";
+
+function propertyIcon(property: Property) {
+  if (/^tags?$/i.test(property.key)) return Tag;
+  if (/^alias(es)?$/i.test(property.key)) return CornerUpRight;
+  if (property.kind === "list") return List;
+  if (property.kind === "toggle") return SquareCheck;
+  if (property.kind === "complex") return Braces;
+  if (/^\d{4}-\d{2}-\d{2}/.test(String(property.value))) return Calendar;
+  if (/^-?\d+(\.\d+)?$/.test(String(property.value))) return Hash;
+  return Text;
 }
 
-function parseFrontmatter(markdown: string): { entries: FrontmatterEntry[]; body: string } {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) {
-    return { entries: [], body: markdown };
-  }
-  const rawYaml = match[1] ?? "";
-  const body = match[2] ?? "";
-  const entries: FrontmatterEntry[] = [];
-
-  const lines = rawYaml.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const colon = trimmed.indexOf(":");
-    if (colon > 0) {
-      const key = trimmed.slice(0, colon).trim();
-      let value = trimmed.slice(colon + 1).trim();
-      if (!value) {
-        const listItems: string[] = [];
-        while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1] ?? "")) {
-          i++;
-          listItems.push((lines[i] ?? "").replace(/^\s+-\s+/, "").trim());
-        }
-        if (listItems.length > 0) value = `[${listItems.join(", ")}]`;
-      }
-      entries.push({ key, value });
-    }
-  }
-  return { entries, body };
-}
-
-function serializeFrontmatter(entries: FrontmatterEntry[], body: string): string {
-  const clean = entries.filter((e) => e.key.trim().length > 0);
-  if (clean.length === 0) return body;
-  const yaml = clean.map((e) => `${e.key.trim()}: ${e.value.trim()}`).join("\n");
-  return `---\n${yaml}\n---\n${body}`;
-}
+const valueText = (value: PropertyValue): string =>
+  Array.isArray(value) ? value.join(", ") : String(value);
 
 export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
-  let containerRef: HTMLDivElement | undefined;
-  let addKeyRef: HTMLInputElement | undefined;
-  let addValRef: HTMLInputElement | undefined;
-
-  const [newKey, setNewKey] = createSignal("");
-  const [newVal, setNewVal] = createSignal("");
-  // Unified row index: 0 = top Add form, 1..N = existing entries
+  let panelRef: HTMLDivElement | undefined;
   const [cursorRow, setCursorRow] = createSignal(0);
-  const [cursorCol, setCursorCol] = createSignal<"key" | "value">("key");
-  const [editingInput, setEditingInput] = createSignal(false);
+  const [cursorCol, setCursorCol] = createSignal<Column>("value");
+  const [draftKey, setDraftKey] = createSignal<string | null>(null);
 
-  const isVimMode = () => props.store.config().properties.keymap_mode !== "standard";
+  const setting = <T extends string | boolean | string[]>(key: string) =>
+    props.store.containerSetting<T>("properties", key);
+  const shortcut = (action: string) =>
+    formatShortcutInline(props.store.keymap.keyOf(containerActionId("properties", action)));
 
-  const isFocused = () => {
-    if (props.store.activePaneId() !== props.paneId) return false;
-    const panel = props.store.panelOfPane(props.paneId);
-    if (!props.store.isPanelVisible(panel)) return false;
-    return props.store.activeContainerInPane(props.paneId)?.kind === "properties";
+  const isFocused = () =>
+    props.store.activePaneId() === props.paneId &&
+    props.store.isPanelVisible(props.store.panelOfPane(props.paneId)) &&
+    props.store.activeContainerInPane(props.paneId)?.kind === "properties";
+
+  const editable = () => {
+    const note = props.store.activeEditorContainer();
+    return Boolean(note && !note.isBlank && !note.missing);
   };
 
-  const isBlankActive = () => Boolean(props.store.activeEditorContainer()?.isBlank);
-  const parsed = createMemo(() => parseFrontmatter(props.store.content()));
-  const totalRows = () => (isBlankActive() ? 0 : 1 + parsed().entries.length);
-
-  createEffect(() => {
-    const max = Math.max(0, totalRows() - 1);
-    if (cursorRow() > max) setCursorRow(max);
+  /** Properties on display, with their position among all of them */
+  const rows = createMemo(() => {
+    const hidden = new Set(setting<string[]>("hidden_keys").map((key) => key.toLowerCase()));
+    return readProperties(props.store.content())
+      .map((property, index) => ({ property, index }))
+      .filter((row) => !hidden.has(row.property.key.toLowerCase()));
   });
 
   createEffect(() => {
-    if (
-      isFocused() &&
-      containerRef &&
-      document.activeElement !== containerRef &&
-      !containerRef.contains(document.activeElement)
-    ) {
-      queueMicrotask(() => containerRef?.focus());
+    if (cursorRow() > rows().length) setCursorRow(rows().length);
+  });
+  createEffect(() => {
+    if (isFocused() && !props.store.isMobile() && !panelRef?.contains(document.activeElement)) {
+      queueMicrotask(() => panelRef?.focus());
     }
   });
-
   createEffect(() => {
     const row = cursorRow();
     if (isFocused()) {
-      queueMicrotask(() => {
-        const el = containerRef?.querySelector(`[data-prop-row="${row}"]`) as HTMLElement | null;
-        el?.scrollIntoView({ block: "nearest" });
-      });
+      queueMicrotask(() => rowElement(row)?.scrollIntoView({ block: "nearest" }));
     }
   });
 
-  const commitEntries = (nextEntries: FrontmatterEntry[]) => {
-    if (isBlankActive()) return;
-    const updated = serializeFrontmatter(nextEntries, parsed().body);
-    props.store.onEditorContentChange(updated);
+  const rowElement = (row: number) =>
+    panelRef?.querySelector<HTMLElement>(`[data-prop-row="${row}"]`) ?? null;
+
+  const commit = (next: string) => {
+    if (editable() && next !== props.store.content()) props.store.onEditorContentChange(next);
+  };
+  const setValue = (row: number, value: PropertyValue) => {
+    const target = rows()[row];
+    if (target && valueText(target.property.value) !== valueText(value)) {
+      commit(setProperty(props.store.content(), target.index, value));
+    }
+  };
+  const remove = (row: number) => {
+    const target = rows()[row];
+    if (target) commit(removeProperty(props.store.content(), target.index));
+    backToPanel();
   };
 
-  const updateKey = (idx: number, key: string) => {
-    const list = parsed().entries.map((e, i) => (i === idx ? { ...e, key } : e));
-    commitEntries(list);
+  const backToPanel = () => {
+    if (!props.store.isMobile()) panelRef?.focus();
   };
-
-  const updateValue = (idx: number, val: string) => {
-    const list = parsed().entries.map((e, i) => (i === idx ? { ...e, value: val } : e));
-    commitEntries(list);
-  };
-
-  const removeEntry = (idx: number) => {
-    const list = parsed().entries.filter((_, i) => i !== idx);
-    commitEntries(list);
-  };
-
-  const addEntry = (): boolean => {
-    const k = newKey().trim();
-    if (!k) return false;
-    commitEntries([{ key: k, value: newVal().trim() }, ...parsed().entries]);
-    setNewKey("");
-    setNewVal("");
-    return true;
-  };
-
-  const focusField = (row: number, col: "key" | "value") => {
+  const focusField = (row: number, column: Column) => {
     setCursorRow(row);
-    setCursorCol(col);
-    queueMicrotask(() => {
-      let input: HTMLInputElement | null = null;
-      if (row === 0) {
-        input = col === "key" ? (addKeyRef ?? null) : (addValRef ?? null);
-      } else {
-        input =
-          containerRef?.querySelector<HTMLInputElement>(
-            `[data-prop-row="${row}"] input[data-prop-col="${col}"]`,
-          ) ?? null;
-      }
-      if (input) {
-        input.focus();
-        setEditingInput(true);
-      }
-    });
+    setCursorCol(column);
+    queueMicrotask(() =>
+      rowElement(row)?.querySelector<HTMLInputElement>(`[data-prop-col="${column}"]`)?.focus(),
+    );
+  };
+  const startAdding = () => {
+    if (!editable()) return;
+    setDraftKey("");
+    setCursorRow(rows().length);
+    queueMicrotask(() => panelRef?.querySelector<HTMLInputElement>(".nib-prop-new input")?.focus());
+  };
+  /** Adds the typed name with an empty value and moves on to the value. */
+  const finishAdding = (andEdit: boolean) => {
+    const key = draftKey()?.trim();
+    setDraftKey(null);
+    if (!key) return backToPanel();
+    const existing = rows().findIndex((r) => r.property.key.toLowerCase() === key.toLowerCase());
+    if (existing < 0) commit(addProperty(props.store.content(), key, ""));
+    if (andEdit) focusField(existing < 0 ? rows().length - 1 : existing, "value");
   };
 
-  const exitInsertToNormal = () => {
-    const active = document.activeElement as HTMLElement | null;
-    if (active && active !== containerRef) {
-      active.blur();
-    }
-    setEditingInput(false);
-    containerRef?.focus();
+  const editCursorField = () => {
+    const row = cursorRow();
+    const property = rows()[row]?.property;
+    if (!property) startAdding();
+    else if (cursorCol() === "value" && property.kind === "toggle") setValue(row, !property.value);
+    else focusField(row, cursorCol());
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
-    const target = e.target as HTMLElement | null;
-    const inInput = target?.tagName === "INPUT";
+  useContainerActions("properties", props.paneId, {
+    down: () => setCursorRow((r) => Math.min(rows().length, r + 1)),
+    up: () => setCursorRow((r) => Math.max(0, r - 1)),
+    left: () => setCursorCol("key"),
+    right: () => setCursorCol("value"),
+    edit: editCursorField,
+    add: startAdding,
+    delete: () => remove(cursorRow()),
+    leave: () => props.store.focusMainPanel(),
+  });
 
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (inInput) {
-        exitInsertToNormal();
-      } else {
-        props.store.focusMainPanel();
-      }
-      return;
-    }
-
-    if (inInput) return;
-
-    if (e.ctrlKey && e.key === "g") {
-      e.preventDefault();
-      props.store.focusMainPanel();
-      return;
-    }
-
-    const rows = totalRows();
-
-    // Common navigation (works in both Vim and Standard modes)
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
-      e.preventDefault();
-      setCursorRow((r) => Math.min(rows - 1, r + 1));
-      return;
-    }
-    if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
-      e.preventDefault();
-      setCursorRow((r) => Math.max(0, r - 1));
-      return;
-    }
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      setCursorCol("key");
-      return;
-    }
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setCursorCol("value");
-      return;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      focusField(cursorRow(), cursorCol());
-      return;
-    }
-
-    if (!isVimMode() || e.metaKey || e.ctrlKey || e.altKey) return;
-
-    switch (e.key) {
-      case "j":
-        e.preventDefault();
-        setCursorRow((r) => Math.min(rows - 1, r + 1));
-        break;
-      case "k":
-        e.preventDefault();
-        setCursorRow((r) => Math.max(0, r - 1));
-        break;
-      case "h":
-        e.preventDefault();
-        setCursorCol("key");
-        break;
-      case "l":
-        e.preventDefault();
-        setCursorCol("value");
-        break;
-      case "i":
-      case "a":
-        e.preventDefault();
-        focusField(cursorRow(), cursorCol());
-        break;
-      case "o":
-        e.preventDefault();
-        focusField(0, "key");
-        break;
-      case "d":
-      case "x": {
-        e.preventDefault();
-        const row = cursorRow();
-        if (row >= 1) {
-          removeEntry(row - 1);
-        }
-        break;
-      }
-    }
-  };
-
-  const openPropBackgroundMenu = (e: MouseEvent) => {
+  /** Enter moves on and Escape gives up, in every field of the panel. */
+  const fieldKeys = (onEnter: () => void, onEscape: () => void) => (e: KeyboardEvent) => {
+    if (isComposingKey(e)) return;
+    if (e.key === "Enter") onEnter();
+    else if (e.key === "Escape") onEscape();
+    else return;
     e.preventDefault();
     e.stopPropagation();
-    const items: ContextMenuItem[] = [
-      {
-        label: "Add Property",
-        shortcut: "o",
-        icon: () => <Plus size={13} />,
-        onSelect: () => focusField(0, "key"),
-      },
-      { type: "separator" },
-      {
-        label: "Vim Keymap",
-        checked: isVimMode(),
-        onSelect: () => {
-          const cur = props.store.config();
-          void props.store.updateConfig({
-            ...cur,
-            properties: {
-              ...cur.properties,
-              keymap_mode: isVimMode() ? "standard" : "vim",
-            },
-          });
+  };
+
+  const openMenu = (e: MouseEvent, row?: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const property = row === undefined ? undefined : rows()[row]?.property;
+    const items: ContextMenuItem[] = [];
+    if (property && row !== undefined) {
+      setCursorRow(row);
+      items.push(
+        {
+          label: t("Rename Property"),
+          icon: () => <Pencil size={13} />,
+          onSelect: () => focusField(row, "key"),
         },
+        {
+          label: t("Copy Value"),
+          icon: () => <Copy size={13} />,
+          onSelect: () =>
+            void props.store.copyToClipboard(valueText(property.value), t("Copied value")),
+        },
+        {
+          label: t("Delete Property"),
+          shortcut: shortcut("delete"),
+          danger: true,
+          icon: () => <Trash2 size={13} />,
+          onSelect: () => remove(row),
+        },
+        { type: "separator" },
+      );
+    }
+    items.push(
+      {
+        label: t("Add Property"),
+        shortcut: shortcut("add"),
+        icon: () => <Plus size={13} />,
+        disabled: !editable(),
+        onSelect: startAdding,
       },
-    ];
+      {
+        label: t("Properties Settings…"),
+        icon: () => <Settings2 size={13} />,
+        onSelect: () => props.store.openSettings({ container: "properties" }),
+      },
+    );
     props.store.openContextMenu(e.clientX, e.clientY, items);
   };
 
-  const openPropRowMenu = (e: MouseEvent, entry: FrontmatterEntry, idx: number) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const rowNum = idx + 1;
-    setCursorRow(rowNum);
-    const items: ContextMenuItem[] = [
-      {
-        label: "Edit Key",
-        icon: () => <Pencil size={13} />,
-        onSelect: () => focusField(rowNum, "key"),
-      },
-      {
-        label: "Edit Value",
-        icon: () => <Pencil size={13} />,
-        onSelect: () => focusField(rowNum, "value"),
-      },
-      { type: "separator" },
-      {
-        label: "Copy Value",
-        icon: () => <Copy size={13} />,
-        onSelect: () => void props.store.copyToClipboard(entry.value, "Copied value"),
-      },
-      {
-        label: "Copy Property",
-        onSelect: () =>
-          void props.store.copyToClipboard(`${entry.key}: ${entry.value}`, "Copied property"),
-      },
-      { type: "separator" },
-      {
-        label: "Add Property",
-        shortcut: "o",
-        icon: () => <Plus size={13} />,
-        onSelect: () => focusField(0, "key"),
-      },
-      {
-        label: "Delete Property",
-        shortcut: "d",
-        danger: true,
-        icon: () => <Trash2 size={13} />,
-        onSelect: () => removeEntry(idx),
-      },
-    ];
-    props.store.openContextMenu(e.clientX, e.clientY, items);
+  const ListField = (field: { row: number; values: string[] }) => {
+    const addTyped = (input: HTMLInputElement) => {
+      const typed = input.value.trim().replace(/^#/, "");
+      input.value = "";
+      if (typed && !field.values.includes(typed)) setValue(field.row, [...field.values, typed]);
+      return Boolean(typed);
+    };
+    return (
+      <div class="nib-prop-chips">
+        <For each={field.values}>
+          {(value) => (
+            <span class="nib-prop-chip">
+              <span>{value}</span>
+              <button
+                tabIndex={-1}
+                aria-label={t("Remove {name}", { name: value })}
+                onClick={() => setValue(field.row, field.values.filter((v) => v !== value))}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          )}
+        </For>
+        <input
+          data-prop-col="value"
+          class="nib-prop-field"
+          size={1}
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck={false}
+          enterkeyhint="done"
+          aria-label={t("Add item")}
+          onBlur={(e) => addTyped(e.currentTarget)}
+          onKeyDown={(e) => {
+            const input = e.currentTarget;
+            if (isComposingKey(e)) return;
+            if (e.key === "," && input.value.trim()) {
+              e.preventDefault();
+              addTyped(input);
+              return;
+            }
+            if (e.key === "Backspace" && !input.value && field.values.length > 0) {
+              setValue(field.row, field.values.slice(0, -1));
+              return;
+            }
+            fieldKeys(
+              () => {
+                if (!addTyped(input)) input.blur(), backToPanel();
+              },
+              () => {
+                input.value = "";
+                backToPanel();
+              },
+            )(e);
+          }}
+        />
+      </div>
+    );
   };
 
   return (
     <div
-      ref={containerRef}
+      ref={panelRef}
       class="nib-properties-panel"
       tabIndex={0}
-      onContextMenu={openPropBackgroundMenu}
-      onFocus={(e) => {
-        if (e.target === containerRef) setEditingInput(false);
+      onContextMenu={(e) => openMenu(e)}
+      onFocusIn={() => {
         if (props.store.activePaneId() !== props.paneId) {
           props.store.focusPane(props.paneId, false);
         }
       }}
-      onKeyDown={handleKeyDown}
     >
       <Show
-        when={!isBlankActive()}
-        fallback={
-          <div class="nib-prop-empty">
-            <span>Open a note to view or edit properties.</span>
-          </div>
-        }
+        when={editable()}
+        fallback={<div class="nib-prop-empty">{t("Open a note to see its properties")}</div>}
       >
-      {/* Top Add Key/Value Form (Row 0) */}
-      <div
-        data-prop-row="0"
-        class={`nib-prop-add ${cursorRow() === 0 && isFocused() ? "is-cursor" : ""}`}
-        onClick={() => setCursorRow(0)}
-      >
-        <div class="nib-prop-add-header">
-          <Show when={isVimMode() && isFocused()}>
-            <span class={`nib-prop-mode ${editingInput() ? "is-insert" : ""}`}>
-              {editingInput() ? "INSERT" : "NORMAL"}
-            </span>
-          </Show>
-        </div>
-        <input
-          ref={addKeyRef}
-          data-prop-col="key"
-          class={`nib-prop-input ${cursorRow() === 0 && cursorCol() === "key" && isFocused() && !editingInput() ? "is-field-cursor" : ""}`}
-          autocapitalize="none"
-          autocorrect="off"
-          spellcheck={false}
-          enterkeyhint="next"
-          placeholder="key"
-          value={newKey()}
-          onFocus={() => {
-            setCursorRow(0);
-            setCursorCol("key");
-            setEditingInput(true);
-          }}
-          onBlur={() => setEditingInput(false)}
-          onInput={(e) => setNewKey(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              if (newKey().trim() && !newVal().trim()) {
-                focusField(0, "value");
-              } else if (addEntry() && isVimMode()) {
-                exitInsertToNormal();
-              }
-            }
-          }}
-        />
-        <div class="nib-prop-add-row">
-          <input
-            ref={addValRef}
-            data-prop-col="value"
-            class={`nib-prop-input ${cursorRow() === 0 && cursorCol() === "value" && isFocused() && !editingInput() ? "is-field-cursor" : ""}`}
-            autocapitalize="none"
-            autocorrect="off"
-            spellcheck={false}
-            enterkeyhint="done"
-            placeholder="value"
-            value={newVal()}
-            onFocus={() => {
-              setCursorRow(0);
-              setCursorCol("value");
-              setEditingInput(true);
-            }}
-            onBlur={() => setEditingInput(false)}
-            onInput={(e) => setNewVal(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                if (addEntry() && isVimMode()) {
-                  exitInsertToNormal();
-                }
-              }
-            }}
-          />
-          <button
-            class="nib-icon-btn"
-            title="Add"
-            onClick={() => {
-              addEntry();
-            }}
-          >
-            <Plus size={14} />
-          </button>
-        </div>
-      </div>
-
-      {/* Existing Frontmatter Entries (Rows 1..N) */}
-      <div class="nib-prop-list">
-        <For each={parsed().entries}>
-          {(entry, idx) => {
-            const rowNum = () => idx() + 1;
-            const isRowActive = () => cursorRow() === rowNum() && isFocused();
-            return (
-              <div
-                data-prop-row={rowNum()}
-                class={`nib-prop-row ${isRowActive() ? "is-cursor" : ""}`}
-                onClick={() => setCursorRow(rowNum())}
-                onContextMenu={(e) => openPropRowMenu(e, entry, idx())}
-              >
-                <div class="nib-prop-key-row">
-                  <input
-                    data-prop-col="key"
-                    class={`nib-prop-key-input ${isRowActive() && cursorCol() === "key" && !editingInput() ? "is-field-cursor" : ""}`}
-                    autocapitalize="none"
-                    autocorrect="off"
-                    spellcheck={false}
-                    enterkeyhint="next"
-                    value={entry.key}
-                    onFocus={() => {
-                      setCursorRow(rowNum());
-                      setCursorCol("key");
-                      setEditingInput(true);
-                    }}
-                    onBlur={() => setEditingInput(false)}
-                    onInput={(e) => updateKey(idx(), e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== "Enter") return;
-                      if (props.store.isMobile()) {
-                        e.preventDefault();
-                        focusField(rowNum(), "value");
-                      } else if (isVimMode()) {
-                        e.preventDefault();
-                        exitInsertToNormal();
+        <div class={`nib-prop-list ${setting<string>("layout") === "stacked" ? "is-stacked" : ""}`}>
+          <Index each={rows()}>
+            {(row, at) => {
+              const property = () => row().property;
+              const isCursor = (column: Column) =>
+                isFocused() && cursorRow() === at && cursorCol() === column;
+              return (
+                <div
+                  data-prop-row={at}
+                  class={`nib-prop-row ${isFocused() && cursorRow() === at ? "is-cursor" : ""}`}
+                  onMouseDown={() => setCursorRow(at)}
+                  onContextMenu={(e) => openMenu(e, at)}
+                >
+                  <div class={`nib-prop-name ${isCursor("key") ? "is-field-cursor" : ""}`}>
+                    <Show when={setting<boolean>("show_icons")}>
+                      <span class="nib-prop-icon">
+                        <Dynamic component={propertyIcon(property())} size={13} />
+                      </span>
+                    </Show>
+                    <input
+                      data-prop-col="key"
+                      class="nib-prop-field"
+                      autocapitalize="none"
+                      autocorrect="off"
+                      spellcheck={false}
+                      enterkeyhint="next"
+                      aria-label={t("Property name")}
+                      value={property().key}
+                      onFocus={() => setCursorCol("key")}
+                      onChange={(e) => {
+                        const name = e.currentTarget.value.trim();
+                        if (name) commit(renameProperty(props.store.content(), row().index, name));
+                        else e.currentTarget.value = property().key;
+                      }}
+                      onKeyDown={(e) =>
+                        fieldKeys(
+                          () => focusField(at, "value"),
+                          () => {
+                            (e.currentTarget as HTMLInputElement).value = property().key;
+                            backToPanel();
+                          },
+                        )(e)
                       }
+                    />
+                  </div>
+                  <div
+                    class={`nib-prop-value ${isCursor("value") ? "is-field-cursor" : ""}`}
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) focusField(at, "value");
                     }}
-                  />
-                  <button
-                    class="nib-row-btn"
-                    title="Remove"
-                    onClick={() => removeEntry(idx())}
                   >
-                    <Trash2 size={12} />
-                  </button>
+                    <Show
+                      when={property().kind === "list"}
+                      fallback={
+                        <Show
+                          when={property().kind === "toggle"}
+                          fallback={
+                            <input
+                              data-prop-col="value"
+                              class="nib-prop-field"
+                              autocapitalize="none"
+                              autocorrect="off"
+                              spellcheck={false}
+                              enterkeyhint="done"
+                              placeholder={t("Empty")}
+                              readOnly={property().kind === "complex"}
+                              title={
+                                property().kind === "complex"
+                                  ? t("Edit nested values in the note")
+                                  : undefined
+                              }
+                              value={valueText(property().value).replace(/\s*\n\s*/g, "  ")}
+                              onFocus={() => setCursorCol("value")}
+                              onChange={(e) => setValue(at, e.currentTarget.value)}
+                              onKeyDown={(e) =>
+                                fieldKeys(
+                                  () => {
+                                    (e.currentTarget as HTMLInputElement).blur();
+                                    backToPanel();
+                                  },
+                                  () => {
+                                    (e.currentTarget as HTMLInputElement).value = valueText(
+                                      property().value,
+                                    );
+                                    backToPanel();
+                                  },
+                                )(e)
+                              }
+                            />
+                          }
+                        >
+                          <input
+                            data-prop-col="value"
+                            type="checkbox"
+                            checked={property().value === true}
+                            aria-label={property().key}
+                            onChange={(e) => setValue(at, e.currentTarget.checked)}
+                          />
+                        </Show>
+                      }
+                    >
+                      <ListField row={at} values={property().value as string[]} />
+                    </Show>
+                  </div>
                 </div>
+              );
+            }}
+          </Index>
+
+          <Show when={draftKey() !== null}>
+            <div class="nib-prop-row nib-prop-new">
+              <div class="nib-prop-name">
+                <Show when={setting<boolean>("show_icons")}>
+                  <span class="nib-prop-icon">
+                    <Text size={13} />
+                  </span>
+                </Show>
                 <input
-                  data-prop-col="value"
-                  class={`nib-prop-input ${isRowActive() && cursorCol() === "value" && !editingInput() ? "is-field-cursor" : ""}`}
+                  class="nib-prop-field"
                   autocapitalize="none"
                   autocorrect="off"
                   spellcheck={false}
-                  enterkeyhint="done"
-                  value={entry.value}
-                  onFocus={() => {
-                    setCursorRow(rowNum());
-                    setCursorCol("value");
-                    setEditingInput(true);
-                  }}
-                  onBlur={() => setEditingInput(false)}
-                  onInput={(e) => updateValue(idx(), e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Enter") return;
-                    if (props.store.isMobile()) {
-                      e.preventDefault();
-                      e.currentTarget.blur();
-                    } else if (isVimMode()) {
-                      e.preventDefault();
-                      exitInsertToNormal();
-                    }
-                  }}
+                  enterkeyhint="next"
+                  placeholder={t("Property name")}
+                  value={draftKey() ?? ""}
+                  onInput={(e) => setDraftKey(e.currentTarget.value)}
+                  onBlur={() => draftKey() !== null && finishAdding(false)}
+                  onKeyDown={fieldKeys(
+                    () => finishAdding(true),
+                    () => {
+                      setDraftKey(null);
+                      backToPanel();
+                    },
+                  )}
                 />
               </div>
-            );
-          }}
-        </For>
-      </div>
+            </div>
+          </Show>
+        </div>
+
+        <button
+          data-prop-row={rows().length}
+          class={`nib-prop-add ${isFocused() && cursorRow() === rows().length ? "is-cursor" : ""}`}
+          onClick={startAdding}
+        >
+          <Plus size={13} />
+          <span>{t("Add property")}</span>
+        </button>
       </Show>
     </div>
   );

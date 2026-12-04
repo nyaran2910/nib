@@ -4,9 +4,6 @@ import { areAnimationsEnabled } from "./longPress";
 export interface BottomSheetDragOptions {
   /** Called when user drags past dismiss threshold or flicks down */
   onDismiss: () => void;
-  /** Optional expandable sheet support (e.g. medium <-> tall height on pull-up) */
-  expandable?: boolean;
-  onExpandChange?: (expanded: boolean) => void;
   /** Optional scroll container inside the sheet; downward drag activates when scrollTop <= 0 */
   getScrollEl?: () => HTMLElement | null | undefined;
   /** Optional backdrop whose dimming (`--nib-dim`) fades proportionally while dragging down */
@@ -25,7 +22,7 @@ export interface BottomSheetDragBinding {
 /**
  * Native iOS UISheetPresentationController-style interactive drag controller.
  * - Dragging down tracks finger 1:1, fades backdrop, and dismisses on threshold/flick.
- * - Dragging up expands expandable sheets or applies subtle iOS rubber-band resistance.
+ * - Dragging up meets a rubber-band resistance.
  */
 export function createBottomSheetDrag(
   getSheetEl: () => HTMLElement | null | undefined,
@@ -34,7 +31,6 @@ export function createBottomSheetDrag(
   let tracking = false;
   let dragging = false;
   let fromHandle = false;
-  let expanded = false;
   let startX = 0;
   let startY = 0;
   let lastY = 0;
@@ -134,12 +130,7 @@ export function createBottomSheetDrag(
 
       let offset = dy;
       if (dy < 0) {
-        // Pulling UP: allow smooth travel for expandable sheets, rubber-band otherwise
-        if (opts.expandable && !expanded) {
-          offset = Math.max(-160, dy * 0.72);
-        } else {
-          offset = -Math.min(34, Math.pow(-dy, 0.65) * 1.35);
-        }
+        offset = -Math.min(34, Math.pow(-dy, 0.65) * 1.35);
       }
       currentOffset = offset;
 
@@ -164,28 +155,6 @@ export function createBottomSheetDrag(
       const backdrop = opts.getBackdropEl?.();
       const h = Math.max(260, sheet?.offsetHeight || 400);
 
-      // Expand when pulled UP on expandable sheet
-      if (opts.expandable && !expanded && (currentOffset < -46 || velocityY < -0.42)) {
-        expanded = true;
-        opts.onExpandChange?.(true);
-        resetVisuals(true);
-        return;
-      }
-
-      // Collapse from expanded -> medium when gently pulled down (fast flick still dismisses)
-      if (
-        opts.expandable &&
-        expanded &&
-        currentOffset > 54 &&
-        currentOffset < Math.max(180, h * 0.42) &&
-        velocityY < 0.75
-      ) {
-        expanded = false;
-        opts.onExpandChange?.(false);
-        resetVisuals(true);
-        return;
-      }
-
       // Dismiss when dragged down past threshold or flicked down
       if (currentOffset > Math.min(130, h * 0.28) || (currentOffset > 28 && velocityY > 0.45)) {
         const shouldAnimate = areAnimationsEnabled();
@@ -199,8 +168,6 @@ export function createBottomSheetDrag(
           backdrop.style.transition = shouldAnimate ? "background-color 200ms ease" : "none";
           backdrop.style.setProperty("--nib-dim", "0");
         }
-        expanded = false;
-        opts.onExpandChange?.(false);
         // The slide above replaces the exit animation from utils/presence.ts
         if (sheet) sheet.dataset.dragDismissed = "";
         opts.onDismiss();

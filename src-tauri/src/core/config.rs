@@ -1,7 +1,43 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Keyboard setup: a preset plus the user's own changes to it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeymapConfig {
+    /// "default" | "hybrid" | "vim" | "emacs"; empty in configs older than presets
+    pub preset: String,
+    /// Command ID (e.g. "nib:save", "explorer:open") -> its keys instead of the preset's
+    pub bindings: BTreeMap<String, KeyOverride>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyOverride {
+    /// Key sequences such as "Mod-s", "Ctrl-x Ctrl-s" or "g g"; empty unbinds the command
+    pub keys: Vec<String>,
+    /// Where the keys apply, e.g. "editor" or "!editor"; omitted to keep the command's own rule
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+}
+
+impl KeyOverride {
+    fn from_legacy(keys: &str) -> Self {
+        Self {
+            keys: Some(keys.trim())
+                .filter(|k| !k.is_empty())
+                .map(String::from)
+                .into_iter()
+                .collect(),
+            when: None,
+        }
+    }
+}
+
+/// Setting key -> value of one container, as declared by the container itself in the frontend.
+pub type ContainerSettings = BTreeMap<String, serde_json::Value>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -10,15 +46,24 @@ pub struct AppConfig {
     pub default_directory: Option<String>,
     /// "empty" (open blank tab) | "last_note" (re-open previous Markdown file)
     pub startup_behavior: String,
+    /// UI language: "system" | "en" | "ja"
+    pub language: String,
     pub editor: EditorConfig,
     pub appearance: AppearanceConfig,
     pub ui: UiVisibilityConfig,
     pub statusbar: StatusBarConfig,
-    pub explorer: ExplorerConfig,
-    pub properties: PropertiesConfig,
+    /// Container kind (e.g. "explorer") -> its settings
+    pub containers: BTreeMap<String, ContainerSettings>,
+    /// `[explorer]` / `[properties]` of older configs, moved into `containers` on load
+    #[serde(skip_serializing)]
+    explorer: Option<ContainerSettings>,
+    #[serde(skip_serializing)]
+    properties: Option<ContainerSettings>,
     pub session: SessionConfig,
-    /// Maps command IDs (e.g. "nib:save", "nib:search-omni") to key sequences
-    pub keybindings: HashMap<String, String>,
+    pub keymap: KeymapConfig,
+    /// `[keybindings]` of older configs, moved into `keymap` on load
+    #[serde(skip_serializing)]
+    keybindings: Option<HashMap<String, String>>,
     pub storage: StorageConfig,
 }
 
@@ -131,28 +176,6 @@ pub struct UiVisibilityConfig {
     pub show_topbar_settings: bool,
     pub show_statusbar: bool,
     pub show_sidebar_search: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ExplorerConfig {
-    /// "vim" | "emacs" | "standard"
-    pub keymap_mode: String,
-    /// Show dotfiles (.config, .env, etc.) and manually hidden files/types (snacks.nvim `H`)
-    pub show_hidden: bool,
-    /// Show .gitignore-matched files & directories (snacks.nvim `I`)
-    pub show_ignored: bool,
-    /// File extensions hidden by default (lowercase without leading dot, e.g. ["png", "pdf"])
-    pub hidden_extensions: Vec<String>,
-    /// Specific file/folder paths (relative to vault root or absolute) hidden from Explorer
-    pub hidden_paths: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PropertiesConfig {
-    /// "vim" (j/k/h/l + i/o/d/Esc) | "standard"
-    pub keymap_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -300,9 +323,9 @@ pub struct ConfigPathsInfo {
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
-            vim_mode: true,
+            vim_mode: false,
             render_mode: "rich".to_string(),
-            line_number_mode: "relative".to_string(),
+            line_number_mode: "off".to_string(),
             editor_width: "centered".to_string(),
             font_family:
                 "ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', Roboto, 'Inter', sans-serif"
@@ -347,26 +370,6 @@ impl Default for UiVisibilityConfig {
     }
 }
 
-impl Default for ExplorerConfig {
-    fn default() -> Self {
-        Self {
-            keymap_mode: "vim".to_string(),
-            show_hidden: false,
-            show_ignored: false,
-            hidden_extensions: Vec::new(),
-            hidden_paths: Vec::new(),
-        }
-    }
-}
-
-impl Default for PropertiesConfig {
-    fn default() -> Self {
-        Self {
-            keymap_mode: "vim".to_string(),
-        }
-    }
-}
-
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
@@ -393,54 +396,102 @@ impl Default for StorageConfig {
     }
 }
 
+/// The only keybindings that existed before presets. Configs from then list every one of them, so
+/// anything that differs is a change the user made.
+const LEGACY_KEYBINDINGS: &[(&str, &str)] = &[
+    ("nib:save", "Mod-s"),
+    ("nib:new-note", "Mod-n"),
+    ("nib:new-tab", "Mod-t"),
+    ("nib:close-tab", "Mod-w"),
+    ("nib:close-window-session", "Mod-Shift-w"),
+    ("nib:sessions", "Mod-Shift-l"),
+    ("nib:next-tab", "Mod-Shift-]"),
+    ("nib:prev-tab", "Mod-Shift-["),
+    ("nib:split-pane", "Mod-\\"),
+    ("nib:split-pane-vertical", "Mod-Alt-\\"),
+    ("nib:close-pane", "Mod-Shift-\\"),
+    ("nib:focus-next-pane", "Mod-Alt-Right"),
+    ("nib:focus-prev-pane", "Mod-Alt-Left"),
+    ("nib:new-window", "Mod-Shift-n"),
+    ("nib:open-folder", "Mod-o"),
+    ("nib:toggle-left-panel", "Mod-Shift-s"),
+    ("nib:toggle-right-panel", "Mod-Shift-."),
+    ("nib:toggle-bottom-panel", "Mod-Shift-b"),
+    ("nib:resize-panel-left", "Ctrl-Alt-h"),
+    ("nib:resize-panel-right", "Ctrl-Alt-l"),
+    ("nib:resize-panel-up", "Ctrl-Alt-k"),
+    ("nib:resize-panel-down", "Ctrl-Alt-j"),
+    ("nib:toggle-vim", "Mod-Shift-v"),
+    ("nib:cycle-render-mode", "Mod-Shift-m"),
+    ("nib:open-settings", "Mod-,"),
+    ("nib:command-palette", "Mod-Shift-p"),
+    ("nib:search-omni", "Mod-k"),
+    ("nib:search-files", "Mod-Shift-o"),
+    ("nib:search-content", "Mod-Shift-f"),
+    ("nib:search-tags", "Mod-Shift-t"),
+    ("nib:sync-now", "Mod-Shift-g"),
+    ("nib:shortcuts", "Mod-/"),
+];
+
 impl Default for AppConfig {
     fn default() -> Self {
-        let mut keybindings = HashMap::new();
-        keybindings.insert("nib:save".into(), "Mod-s".into());
-        keybindings.insert("nib:new-note".into(), "Mod-n".into());
-        keybindings.insert("nib:new-tab".into(), "Mod-t".into());
-        keybindings.insert("nib:close-tab".into(), "Mod-w".into());
-        keybindings.insert("nib:close-window-session".into(), "Mod-Shift-w".into());
-        keybindings.insert("nib:sessions".into(), "Mod-Shift-l".into());
-        keybindings.insert("nib:next-tab".into(), "Mod-Shift-]".into());
-        keybindings.insert("nib:prev-tab".into(), "Mod-Shift-[".into());
-        keybindings.insert("nib:split-pane".into(), "Mod-\\".into());
-        keybindings.insert("nib:split-pane-vertical".into(), "Mod-Alt-\\".into());
-        keybindings.insert("nib:close-pane".into(), "Mod-Shift-\\".into());
-        keybindings.insert("nib:focus-next-pane".into(), "Mod-Alt-Right".into());
-        keybindings.insert("nib:focus-prev-pane".into(), "Mod-Alt-Left".into());
-        keybindings.insert("nib:new-window".into(), "Mod-Shift-n".into());
-        keybindings.insert("nib:open-folder".into(), "Mod-o".into());
-        keybindings.insert("nib:toggle-left-panel".into(), "Mod-Shift-s".into());
-        keybindings.insert("nib:toggle-right-panel".into(), "Mod-Shift-.".into());
-        keybindings.insert("nib:toggle-bottom-panel".into(), "Mod-Shift-b".into());
-        keybindings.insert("nib:resize-panel-left".into(), "Ctrl-Alt-h".into());
-        keybindings.insert("nib:resize-panel-right".into(), "Ctrl-Alt-l".into());
-        keybindings.insert("nib:resize-panel-up".into(), "Ctrl-Alt-k".into());
-        keybindings.insert("nib:resize-panel-down".into(), "Ctrl-Alt-j".into());
-        keybindings.insert("nib:toggle-vim".into(), "Mod-Shift-v".into());
-        keybindings.insert("nib:cycle-render-mode".into(), "Mod-Shift-m".into());
-        keybindings.insert("nib:open-settings".into(), "Mod-,".into());
-        keybindings.insert("nib:command-palette".into(), "Mod-Shift-p".into());
-        keybindings.insert("nib:search-omni".into(), "Mod-k".into());
-        keybindings.insert("nib:search-files".into(), "Mod-Shift-o".into());
-        keybindings.insert("nib:search-content".into(), "Mod-Shift-f".into());
-        keybindings.insert("nib:search-tags".into(), "Mod-Shift-t".into());
-        keybindings.insert("nib:sync-now".into(), "Mod-Shift-g".into());
-        keybindings.insert("nib:shortcuts".into(), "Mod-/".into());
-
         Self {
             default_directory: None,
             startup_behavior: "empty".to_string(),
+            language: "system".to_string(),
             editor: EditorConfig::default(),
             appearance: AppearanceConfig::default(),
             ui: UiVisibilityConfig::default(),
             statusbar: StatusBarConfig::default(),
-            explorer: ExplorerConfig::default(),
-            properties: PropertiesConfig::default(),
+            containers: BTreeMap::new(),
+            explorer: None,
+            properties: None,
             session: SessionConfig::default(),
-            keybindings,
+            keymap: KeymapConfig::default(),
+            keybindings: None,
             storage: StorageConfig::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Before presets there was one keymap: Vim with Emacs-style Ctrl keys, now called "hybrid".
+    fn migrate_keymap(&mut self) {
+        for (id, keys) in self.keybindings.take().unwrap_or_default() {
+            let unchanged = LEGACY_KEYBINDINGS
+                .iter()
+                .any(|(known, default)| *known == id && *default == keys);
+            if !unchanged {
+                self.keymap
+                    .bindings
+                    .entry(id)
+                    .or_insert_with(|| KeyOverride::from_legacy(&keys));
+            }
+        }
+        if !self.keymap.preset.is_empty() {
+            return;
+        }
+        self.keymap.preset = "hybrid".to_string();
+        for settings in self.containers.values_mut() {
+            let preset = match settings.remove("keymap_mode") {
+                Some(mode) if mode == "emacs" => "emacs",
+                Some(mode) if mode == "standard" => "default",
+                _ => continue,
+            };
+            settings.insert("keymap".to_string(), preset.into());
+        }
+    }
+
+    fn migrate_container_settings(&mut self) {
+        for (kind, legacy) in [
+            ("explorer", self.explorer.take()),
+            ("properties", self.properties.take()),
+        ] {
+            let Some(legacy) = legacy else { continue };
+            let current = self.containers.entry(kind.to_string()).or_default();
+            for (key, value) in legacy {
+                current.entry(key).or_insert(value);
+            }
         }
     }
 }
@@ -532,10 +583,14 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
         toml::from_str::<AppConfig>(&raw)
             .map_err(|e| format!("Failed to parse global config TOML: {e}"))?
     } else {
-        let defaults = AppConfig::default();
-        let _ = save_global_config(&defaults);
-        defaults
+        let mut fresh = AppConfig::default();
+        fresh.keymap.preset = "default".to_string();
+        let _ = save_global_config(&fresh);
+        fresh
     };
+
+    config.migrate_container_settings();
+    config.migrate_keymap();
 
     // Migrate old "local" provider string to "local_folder"
     if config.storage.provider == "local" {
@@ -557,10 +612,6 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
             == "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
     {
         config.editor.mono_font_family = defaults.editor.mono_font_family.clone();
-    }
-
-    for (cmd_id, default_key) in defaults.keybindings {
-        config.keybindings.entry(cmd_id).or_insert(default_key);
     }
 
     // Ensure statusbar visibility is valid & backfill any newly introduced built-in items
@@ -786,7 +837,7 @@ fn apply_override(base: &mut AppConfig, ov: FolderConfigOverride) {
     }
     if let Some(kb) = ov.keybindings {
         for (k, v) in kb {
-            base.keybindings.insert(k, v);
+            base.keymap.bindings.insert(k, KeyOverride::from_legacy(&v));
         }
     }
 }
@@ -801,18 +852,12 @@ mod tests {
         assert_eq!(cfg.storage.provider, "local_folder");
         assert_eq!(cfg.storage.local_images_dir, "images");
         assert!(cfg.storage.auto_convert_webp);
-        assert_eq!(cfg.keybindings.get("nib:search-omni").map(String::as_str), Some("Mod-k"));
-        assert_eq!(cfg.keybindings.get("nib:command-palette").map(String::as_str), Some("Mod-Shift-p"));
-        assert_eq!(cfg.keybindings.get("nib:toggle-left-panel").map(String::as_str), Some("Mod-Shift-s"));
-        assert_eq!(cfg.keybindings.get("nib:toggle-right-panel").map(String::as_str), Some("Mod-Shift-."));
-        assert_eq!(cfg.keybindings.get("nib:toggle-bottom-panel").map(String::as_str), Some("Mod-Shift-b"));
         assert_eq!(cfg.editor.render_mode, "rich");
-        assert_eq!(cfg.editor.line_number_mode, "relative");
+        assert_eq!(cfg.editor.line_number_mode, "off");
         assert_eq!(cfg.editor.editor_width, "centered");
 
         let serialized = toml::to_string_pretty(&cfg).expect("serialize toml");
         let parsed: AppConfig = toml::from_str(&serialized).expect("parse toml");
-        assert_eq!(parsed.explorer.keymap_mode, "vim");
         assert!(parsed.ui.show_statusbar);
 
         let ov = FolderConfigOverride {
@@ -826,6 +871,67 @@ mod tests {
         apply_override(&mut cfg, ov);
         assert!(!cfg.editor.vim_mode);
         assert_eq!(cfg.editor.font_size, 18);
+    }
+
+    #[test]
+    fn container_settings_keep_any_shape_and_absorb_the_old_sections() {
+        let mut cfg: AppConfig = toml::from_str(
+            r#"
+            [explorer]
+            keymap_mode = "emacs"
+            hidden_paths = ["memory", "日本語/メモ.md"]
+
+            [properties]
+            keymap_mode = "standard"
+
+            [containers.explorer]
+            keymap_mode = "vim"
+
+            [containers."my-plugin:view"]
+            depth = 3
+            ratio = 0.5
+            enabled = true
+            "#,
+        )
+        .expect("parse");
+        cfg.migrate_container_settings();
+        cfg.migrate_keymap();
+
+        let saved = toml::to_string_pretty(&cfg).expect("serialize");
+        let cfg: AppConfig = toml::from_str(&saved).expect("reparse");
+        assert!(cfg.explorer.is_none() && cfg.properties.is_none());
+        let explorer = &cfg.containers["explorer"];
+        assert!(!explorer.contains_key("keymap_mode") && !explorer.contains_key("keymap"));
+        assert_eq!(explorer["hidden_paths"][1], "日本語/メモ.md");
+        assert_eq!(cfg.containers["properties"]["keymap"], "default");
+        let plugin = &cfg.containers["my-plugin:view"];
+        assert_eq!(plugin["depth"], 3);
+        assert_eq!(plugin["ratio"], 0.5);
+        assert_eq!(plugin["enabled"], true);
+    }
+
+    #[test]
+    fn old_keybindings_become_the_hybrid_preset_plus_real_changes() {
+        let mut cfg: AppConfig = toml::from_str(
+            r#"
+            [keybindings]
+            "nib:save" = "Mod-s"
+            "nib:search-omni" = "Mod-p"
+            "nib:sync-now" = ""
+            "#,
+        )
+        .expect("parse");
+        cfg.migrate_keymap();
+        assert_eq!(cfg.keymap.preset, "hybrid");
+        assert!(!cfg.keymap.bindings.contains_key("nib:save"));
+        assert_eq!(cfg.keymap.bindings["nib:search-omni"].keys, ["Mod-p"]);
+        assert!(cfg.keymap.bindings["nib:sync-now"].keys.is_empty());
+
+        let saved = toml::to_string_pretty(&cfg).expect("serialize");
+        let mut again: AppConfig = toml::from_str(&saved).expect("reparse");
+        again.migrate_keymap();
+        assert_eq!(again.keymap.bindings, cfg.keymap.bindings);
+        assert_eq!(again.keymap.preset, "hybrid");
     }
 
     #[test]

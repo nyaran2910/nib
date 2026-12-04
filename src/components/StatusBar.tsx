@@ -15,10 +15,12 @@ import {
   Terminal,
 } from "lucide-solid";
 import { For, Show, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
+import { t } from "../i18n";
 import { pluginRegistry } from "../plugins/registry";
 import { DEFAULT_CONFIG, type StatusBarItemConfig } from "../state/ipc";
 import type { WindowStore } from "../state/store";
 import { formatShortcutInline } from "../utils/keybinds";
+import { RENDER_MODE_LABELS } from "../editor/renderModes";
 
 export const STATUSBAR_ITEM_META: Record<string, { label: string; description: string }> = {
   session: { label: "Session", description: "Current tmux-style session switcher" },
@@ -40,8 +42,11 @@ export const STATUSBAR_ITEM_META: Record<string, { label: string; description: s
 };
 
 export function StatusBar(props: { store: WindowStore }) {
-  const sc = (id: string, fallback: string) =>
-    formatShortcutInline(props.store.config().keybindings[id] ?? fallback);
+  /** Tooltip text with the command's key, when it has one */
+  const hint = (text: string, commandId: string) => {
+    const key = formatShortcutInline(props.store.keymap.keyOf(commandId));
+    return key ? `${text} (${key})` : text;
+  };
   const [pluginVer, setPluginVer] = createSignal(0);
   const [hoverRevealed, setHoverRevealed] = createSignal(false);
   let hideHoverTimer: number | undefined;
@@ -96,7 +101,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-session-btn"
-            title={`Sessions (${sc("nib:sessions", "Mod-Shift-l")})`}
+            title={hint(t("Sessions"), "nib:sessions")}
             onClick={() => props.store.openSessionModal()}
           >
             <Layers size={13} />
@@ -107,11 +112,11 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-folder-btn"
-            title={props.store.rootDir() ?? `Open Folder (${sc("nib:open-folder", "Mod-o")})`}
+            title={props.store.rootDir() ?? hint(t("Open Folder"), "nib:open-folder")}
             onClick={() => void props.store.openFolderPicker()}
           >
             <Folder size={13} />
-            <span>{rootFolderName() ?? "No Folder"}</span>
+            <span>{rootFolderName() ?? t("No Folder")}</span>
           </button>
         );
       case "sync":
@@ -126,7 +131,7 @@ export function StatusBar(props: { store: WindowStore }) {
               class={`nib-status-sync-btn ${props.store.syncStatus() === "error" ? "is-error" : ""}`}
               title={
                 props.store.syncMessage() ??
-                `Sync ${props.store.vaultInfo().state.github_repo ?? "GitHub"} (${sc("nib:sync-now", "Mod-Shift-g")})`
+                hint(t("Sync {name}", { name: props.store.vaultInfo().state.github_repo ?? "GitHub" }), "nib:sync-now")
               }
               onClick={() => void props.store.syncNow(false)}
             >
@@ -138,10 +143,10 @@ export function StatusBar(props: { store: WindowStore }) {
               </Show>
               <span>
                 {props.store.syncStatus() === "syncing"
-                  ? "Syncing"
+                  ? t("Syncing")
                   : props.store.syncStatus() === "error"
-                    ? "Sync error"
-                    : "Synced"}
+                    ? t("Sync error")
+                    : t("Synced")}
               </span>
             </button>
           </Show>
@@ -151,7 +156,7 @@ export function StatusBar(props: { store: WindowStore }) {
       case "cursor":
         return (
           <span class="nib-status-meta">
-            Ln {props.store.cursor().line}, Col {props.store.cursor().col}
+            {t("Ln")} {props.store.cursor().line}{t(", Col")} {props.store.cursor().col}
           </span>
         );
       case "word_count":
@@ -164,7 +169,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-icon-btn"
-            title={`Omni Search (${sc("nib:search-omni", "Mod-k")})`}
+            title={hint(t("Omni Search"), "nib:search-omni")}
             onClick={() => props.store.openSearch("omni")}
           >
             <Search size={15} />
@@ -174,7 +179,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-icon-btn"
-            title={`Command Palette (${sc("nib:command-palette", "Mod-Shift-p")})`}
+            title={hint(t("Command Palette"), "nib:command-palette")}
             onClick={() => props.store.openCommandPalette()}
           >
             <Command size={15} />
@@ -184,7 +189,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-icon-btn"
-            title={`New Window (${sc("nib:new-window", "Mod-Shift-n")})`}
+            title={hint(t("New Window"), "nib:new-window")}
             onClick={() => void props.store.openAnotherWindow()}
           >
             <CopyPlus size={15} />
@@ -194,7 +199,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${renderMode() !== "raw" ? "is-on" : ""}`}
-            title={`Render Mode: ${renderMode()} (${sc("nib:cycle-render-mode", "Mod-Shift-m")})`}
+            title={hint(t("Display: {mode}", { mode: t(RENDER_MODE_LABELS[renderMode()] ?? renderMode()) }), "nib:cycle-render-mode")}
             onClick={() => void props.store.cycleRenderMode()}
           >
             <Sparkles size={15} />
@@ -204,7 +209,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${props.store.config().editor.vim_mode ? "is-on" : ""}`}
-            title={`Toggle Vim Mode (${sc("nib:toggle-vim", "Mod-Shift-v")})`}
+            title={hint(t("Toggle Vim Mode"), "nib:toggle-vim")}
             onClick={() => void props.store.toggleVimMode()}
           >
             <Terminal size={15} />
@@ -214,7 +219,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${props.store.shortcutsOpen() ? "is-on" : ""}`}
-            title={`Keybinds (${sc("nib:shortcuts", "Mod-/")})`}
+            title={hint(t("Keybinds"), "nib:shortcuts")}
             onClick={() => props.store.openShortcuts()}
           >
             <Keyboard size={15} />
@@ -224,7 +229,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${props.store.leftVisible() ? "is-on" : ""}`}
-            title={`Toggle Left Side Panel (${sc("nib:toggle-left-panel", "Mod-Shift-s")})`}
+            title={hint(t("Toggle Left Side Panel"), "nib:toggle-left-panel")}
             onClick={() => void props.store.togglePanelVisibility("left")}
           >
             <PanelLeft size={15} />
@@ -234,7 +239,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${props.store.bottomVisible() ? "is-on" : ""}`}
-            title={`Toggle Bottom Panel (${sc("nib:toggle-bottom-panel", "Mod-Shift-b")})`}
+            title={hint(t("Toggle Bottom Panel"), "nib:toggle-bottom-panel")}
             onClick={() => void props.store.togglePanelVisibility("bottom")}
           >
             <PanelBottom size={15} />
@@ -244,7 +249,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class={`nib-status-icon-btn ${props.store.rightVisible() ? "is-on" : ""}`}
-            title={`Toggle Right Side Panel (${sc("nib:toggle-right-panel", "Mod-Shift-.")})`}
+            title={hint(t("Toggle Right Side Panel"), "nib:toggle-right-panel")}
             onClick={() => void props.store.togglePanelVisibility("right")}
           >
             <PanelRight size={15} />
@@ -254,7 +259,7 @@ export function StatusBar(props: { store: WindowStore }) {
         return (
           <button
             class="nib-status-icon-btn"
-            title={`Settings (${sc("nib:open-settings", "Mod-,")})`}
+            title={hint(t("Settings"), "nib:open-settings")}
             onClick={() => props.store.openSettings()}
           >
             <Settings size={15} />

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -35,12 +36,16 @@ pub struct TagCount {
     pub count: usize,
 }
 
+/// Notes with this tag are put away: the Explorer leaves them out
+pub const ARCHIVE_TAG: &str = "archive";
+
 struct IndexedDoc {
     title: String,
     relative_path: String,
     raw_content: String,
     lines: Vec<String>,
     tags: Vec<String>,
+    modified: Option<SystemTime>,
 }
 
 /// Centralized fzf-style fuzzy search & tag index shared across all Nib windows.
@@ -48,7 +53,53 @@ struct IndexedDoc {
 pub struct SearchIndex {
     docs: HashMap<PathBuf, IndexedDoc>,
     inline_tag_re: Regex,
-    frontmatter_tag_re: Regex,
+    /// Folders opened as a workspace, whose notes are kept indexed
+    roots: HashSet<PathBuf>,
+}
+
+/// Tags listed under `tags:` in the frontmatter, lowercased and without quotes or `#`.
+fn frontmatter_tags(content: &str) -> Vec<String> {
+    let mut lines = content.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return Vec::new();
+    }
+    let clean = |raw: &str| {
+        raw.trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '#')
+            .to_lowercase()
+    };
+    let mut tags = Vec::new();
+    let mut in_list = false;
+    for line in lines {
+        let line = line.trim_end();
+        if line == "---" || line == "..." {
+            return tags.into_iter().filter(|t: &String| !t.is_empty()).collect();
+        }
+        let item = line.trim_start();
+        if in_list && (item.starts_with("- ") || item == "-") {
+            tags.push(clean(item.trim_start_matches('-')));
+            continue;
+        }
+        if !line.starts_with(char::is_whitespace) && !line.is_empty() {
+            in_list = false;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if matches!(key.to_lowercase().as_str(), "tags" | "tag") {
+            let value = value.trim();
+            in_list = value.is_empty();
+            let separators: &[char] = if value.starts_with('[') { &[','] } else { &[',', ' '] };
+            tags.extend(
+                value
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .split(separators)
+                    .map(clean),
+            );
+        }
+    }
+    // Never closed, so it is not frontmatter
+    Vec::new()
 }
 
 impl SearchIndex {
@@ -56,18 +107,46 @@ impl SearchIndex {
         Self {
             docs: HashMap::new(),
             // Matches Obsidian-style #tag and nested #project/nib (ignoring headings / hex colors)
-            inline_tag_re: Regex::new(r"(?:^|\s)#([A-Za-z0-9_\-/]+)")
+            inline_tag_re: Regex::new(r"(?:^|\s)#([\p{L}\p{N}_\-/]+)")
                 .expect("valid inline tag regex"),
-            frontmatter_tag_re: Regex::new(r"(?m)^\s*-\s*([A-Za-z0-9_\-/]+)\s*$")
-                .expect("valid yaml tag regex"),
+            roots: HashSet::new(),
         }
     }
 
+    /// Indexes a workspace folder: reads notes that are new or changed and forgets deleted ones.
     pub fn index_directory(&mut self, root: &Path) {
-        self.walk_and_index(root, root, 0);
+        self.roots.insert(root.to_path_buf());
+        self.reindex(root);
     }
 
-    fn walk_and_index(&mut self, root: &Path, dir: &Path, depth: usize) {
+    /// Catches up with changes made outside Nib, in `dir` or the workspace containing it.
+    pub fn refresh(&mut self, dir: &Path) {
+        let root = self.roots.iter().find(|root| dir.starts_with(root)).cloned();
+        if let Some(root) = root {
+            self.reindex(&root);
+        }
+    }
+
+    fn reindex(&mut self, root: &Path) {
+        let mut seen = HashSet::new();
+        self.walk_and_index(root, root, 0, &mut seen);
+        self.docs
+            .retain(|path, _| !path.starts_with(root) || seen.contains(path));
+    }
+
+    pub fn is_archived(&self, path: &Path) -> bool {
+        self.docs
+            .get(path)
+            .is_some_and(|doc| doc.tags.iter().any(|tag| tag == ARCHIVE_TAG))
+    }
+
+    fn walk_and_index(
+        &mut self,
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        seen: &mut HashSet<PathBuf>,
+    ) {
         if depth > 12 {
             return;
         }
@@ -81,7 +160,7 @@ impl SearchIndex {
                 continue;
             }
             if path.is_dir() {
-                self.walk_and_index(root, &path, depth + 1);
+                self.walk_and_index(root, &path, depth + 1, seen);
             } else if matches!(
                 path.extension()
                     .and_then(|e| e.to_str())
@@ -89,6 +168,13 @@ impl SearchIndex {
                     .as_deref(),
                 Some("md" | "markdown" | "mdx" | "txt")
             ) {
+                seen.insert(path.clone());
+                let modified = entry.metadata().and_then(|m| m.modified()).ok();
+                if modified.is_some()
+                    && self.docs.get(&path).is_some_and(|doc| doc.modified == modified)
+                {
+                    continue;
+                }
                 if let Ok(content) = fs::read_to_string(&path) {
                     let rel = path
                         .strip_prefix(root)
@@ -96,6 +182,9 @@ impl SearchIndex {
                         .to_string_lossy()
                         .to_string();
                     self.upsert_with_rel(&path, &rel, &content);
+                    if let Some(doc) = self.docs.get_mut(&path) {
+                        doc.modified = modified;
+                    }
                 }
             }
         }
@@ -130,6 +219,7 @@ impl SearchIndex {
                 raw_content: content.to_string(),
                 lines,
                 tags,
+                modified: None,
             },
         );
     }
@@ -141,37 +231,8 @@ impl SearchIndex {
     fn extract_tags(&self, content: &str) -> Vec<String> {
         let mut set = HashSet::new();
 
-        // 1. YAML frontmatter `tags: [a, b]` or multiline list
-        if let Some(rest) = content.strip_prefix("---\n") {
-            if let Some(end_idx) = rest.find("\n---") {
-                let fm = &rest[..end_idx];
-                if let Some(tags_pos) = fm.find("tags:") {
-                    let after = &fm[tags_pos + 5..];
-                    let first_line = after.lines().next().unwrap_or("").trim();
-                    if first_line.starts_with('[') && first_line.ends_with(']') {
-                        for item in first_line[1..first_line.len() - 1].split(',') {
-                            let clean = item.trim().trim_matches(|c| c == '"' || c == '\'' || c == '#');
-                            if !clean.is_empty() {
-                                set.insert(clean.to_lowercase());
-                            }
-                        }
-                    } else if !first_line.is_empty() {
-                        for item in first_line.split(',') {
-                            let clean = item.trim().trim_matches('#');
-                            if !clean.is_empty() {
-                                set.insert(clean.to_lowercase());
-                            }
-                        }
-                    } else {
-                        for cap in self.frontmatter_tag_re.captures_iter(after) {
-                            if let Some(m) = cap.get(1) {
-                                set.insert(m.as_str().trim_matches('#').to_lowercase());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // 1. YAML frontmatter
+        set.extend(frontmatter_tags(content));
 
         // 2. Inline #tags outside fenced code blocks
         let mut in_fence = false;
@@ -591,14 +652,17 @@ fn best_content_match(
     })
 }
 
+/// First line of the note itself, so a list of notes does not show "tags:" again and again.
 fn first_preview_line(content: &str) -> String {
-    for line in content.lines() {
-        let t = line.trim();
-        if !t.is_empty() && t != "---" {
-            return t.chars().take(100).collect();
-        }
-    }
-    String::new()
+    let body = content
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(content, |(_, body)| body);
+    body.lines()
+        .map(|line| line.trim_start_matches('#').trim())
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(120).collect())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -639,6 +703,37 @@ mod tests {
         assert!(names.contains(&"work"));
         assert!(!names.contains(&"1d1d1f"));
         assert!(!names.contains(&"not_a_tag"));
+    }
+
+    #[test]
+    fn reads_only_the_tags_property_of_the_frontmatter() {
+        let quoted = "---\naliases:\n  - other\ntags:\n  - \"AI\"\n  - 研究\n  - Archive\ncssclasses:\n  - wide\n---\n";
+        assert_eq!(frontmatter_tags(quoted), ["ai", "研究", "archive"]);
+        assert_eq!(frontmatter_tags("---\ntags: daily, log\n---\n"), ["daily", "log"]);
+        assert_eq!(frontmatter_tags("---\ntags: [a, 'b c']\n---\n"), ["a", "b c"]);
+        assert!(frontmatter_tags("---\nmytags: [a]\n---\n").is_empty());
+        assert!(frontmatter_tags("---\ntags: [a]\nno end").is_empty());
+    }
+
+    #[test]
+    fn refresh_follows_changes_made_outside_the_app() {
+        let root = std::env::temp_dir().join(format!("nib-index-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (kept, gone) = (root.join("kept.md"), root.join("gone.md"));
+        fs::write(&kept, "hello").unwrap();
+        fs::write(&gone, "bye").unwrap();
+        let mut idx = SearchIndex::new();
+        idx.index_directory(&root);
+        assert!(!idx.is_archived(&kept));
+
+        fs::remove_file(&gone).unwrap();
+        fs::write(&kept, "---\ntags: [archive]\n---\nhello").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        fs::File::options().write(true).open(&kept).unwrap().set_modified(later).unwrap();
+        idx.refresh(&root);
+        assert!(idx.is_archived(&kept));
+        assert!(!idx.docs.contains_key(&gone));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

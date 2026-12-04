@@ -1,7 +1,9 @@
 import { Folder } from "lucide-solid";
 import { For, Show, createEffect, createSignal } from "solid-js";
+import { t } from "../i18n";
 import { suggestDirectories } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { isComposingKey, pointerTook } from "../utils/listCursor";
 import { createPresence } from "../utils/presence";
 
 function ensureTrailingSlash(path: string): string {
@@ -95,6 +97,7 @@ export function ChangeDirModal(props: { store: WindowStore }) {
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (isComposingKey(e)) return;
     const list = candidates();
 
     if (e.key === "Escape" || (e.ctrlKey && e.key === "g")) {
@@ -155,7 +158,7 @@ export function ChangeDirModal(props: { store: WindowStore }) {
         <div
           class="nib-palette nib-cd-modal"
           role="dialog"
-          aria-label="Change Explorer Directory"
+          aria-label={t("Change Explorer Directory")}
           onKeyDown={handleKeyDown}
         >
           <div class="nib-palette-input-row">
@@ -178,26 +181,26 @@ export function ChangeDirModal(props: { store: WindowStore }) {
               class="nib-mobile-cancel-btn nib-mobile-only"
               onClick={close}
             >
-              Cancel
+              {t("Cancel")}
             </button>
           </div>
 
           <div class="nib-palette-list" ref={listRef}>
             <Show
               when={candidates().length > 0}
-              fallback={<div class="nib-palette-empty">No subdirectories.</div>}
+              fallback={<div class="nib-palette-empty">{t("No subdirectories.")}</div>}
             >
               <For each={candidates()}>
                 {(dirPath, idx) => (
                   <div
                     data-cd-idx={idx()}
                     class={`nib-palette-item ${idx() === selectedIdx() ? "is-active" : ""}`}
-                    onMouseEnter={() => setSelectedIdx(idx())}
+                    onMouseMove={() => pointerTook() && setSelectedIdx(idx())}
                     onClick={() => void commitDirectory(dirPath)}
                   >
                     <div class="nib-palette-item-top">
-                      <span class="nib-palette-title nib-add-container-title">
-                        <span class="nib-add-container-ico">
+                      <span class="nib-palette-title nib-quick-pick-title">
+                        <span class="nib-quick-pick-icon">
                           <Folder size={13} />
                         </span>
                         <span class="nib-cd-name">{displayChildName(dirPath)}</span>
@@ -211,8 +214,8 @@ export function ChangeDirModal(props: { store: WindowStore }) {
           </div>
 
           <div class="nib-palette-footer">
-            <span>Tab: complete · ↑↓: select · Enter: open</span>
-            <span>Esc: close</span>
+            <span>{t("Tab: complete · ↑↓: select · Enter: open")}</span>
+            <span>{t("Esc: close")}</span>
           </div>
         </div>
       </div>

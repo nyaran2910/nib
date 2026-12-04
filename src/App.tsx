@@ -1,70 +1,62 @@
 import {
+  Archive,
+  ArchiveRestore,
   BookOpen,
   Check,
-  ChevronLeft,
-  ChevronRight,
-  Code2,
+  Command,
+  CopyPlus,
   ExternalLink,
-  Eye,
-  FilePlus,
-  FileText,
-  Files,
-  Menu,
-  MoreHorizontal,
+  FolderInput,
   PanelBottom,
   PanelLeft,
   PanelRight,
-  Plus,
-  Puzzle,
+  Pencil,
   RefreshCw,
-  Search,
-  Settings,
   SlidersHorizontal,
   Trash2,
-  X,
 } from "lucide-solid";
-import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import { AddContainerModal } from "./components/AddContainerModal";
+import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { ChangeDirModal } from "./components/ChangeDirModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DockPanel } from "./components/DockPanel";
+import { QuickPick } from "./components/QuickPick";
 import { SearchModal } from "./components/SearchModal";
 import { SessionModal } from "./components/SessionModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
 import { VaultSetupModal } from "./components/VaultSetupModal";
+import { ContainerIcon } from "./containers/ContainerIcon";
+import { registerBuiltinContainers } from "./containers/builtin";
+import { language, t } from "./i18n";
+import { RENDER_MODE_LABELS } from "./editor/renderModes";
+import { KeyHints } from "./keymap/KeyHints";
+import { createKeyDispatcher } from "./keymap/dispatcher";
+import { currentKeyFocus } from "./keymap/focus";
+import { BottomBar } from "./mobile/BottomBar";
+import { Drawer } from "./mobile/Drawer";
+import { TabOverview } from "./mobile/TabOverview";
 import { pluginRegistry } from "./plugins/registry";
 import {
-  confirmDialog,
   getConfig,
   listenEvent,
+  setMenuLanguage,
   unwatchDirectory,
   type AppConfig,
   type SessionStoreData,
   type VaultInfo,
 } from "./state/ipc";
+import { ARCHIVE_TAG } from "./state/noteCommands";
 import { createWindowStore, type PanelId } from "./state/store";
-import { createBottomSheetDrag } from "./utils/bottomSheetDrag";
-import { matchesKeybinding } from "./utils/keybinds";
+import { hasTag } from "./utils/frontmatter";
 import { dismissKeyboard } from "./utils/keyboard";
 import { areAnimationsEnabled } from "./utils/longPress";
-import { createPresence } from "./utils/presence";
-
-function formatTabPreview(raw: string | undefined): string {
-  if (!raw) return "Empty note";
-  const withoutFm = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  const clean = withoutFm
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_`~>\[\]]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return clean ? clean.slice(0, 140) : "Empty note";
-}
 
 export function App() {
+  onCleanup(registerBuiltinContainers());
   const store = createWindowStore();
+  const [booted, setBooted] = createSignal(false);
 
   // Keep in-process tmux session server warm whenever layout, containers, or root change
   createEffect(() => {
@@ -81,6 +73,8 @@ export function App() {
     store.rootDir();
     store.scheduleLiveSessionSync();
   });
+
+  createEffect(() => void setMenuLanguage(language()).catch(() => {}));
 
   // Optional tmux-continuum style periodic snapshot auto-save (0 = manual + close/quit only)
   createEffect(() => {
@@ -109,71 +103,27 @@ export function App() {
   onMount(async () => {
     const disposeCommands = store.registerBuiltinCommands();
     const disposeHost = store.attachPluginHost();
-    await store.bootstrap();
+    await store.bootstrap().finally(() => setBooted(true));
 
-    const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      // Built-in Ctrl+Tab / Ctrl+Shift+Tab container cycling inside active Pane
-      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
-        if (
-          store.settingsOpen() ||
-          store.searchModalOpen() ||
-          store.commandPaletteOpen() ||
-          store.sessionModalOpen() ||
-          store.vaultSetupOpen() ||
-          store.shortcutsOpen() ||
-          Boolean(store.addContainerPaneId()) ||
-          store.changeDirModalOpen()
-        ) {
-          return;
-        }
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.shiftKey) store.prevTab();
-        else store.nextTab();
-        return;
-      }
-
-      if (!e.metaKey && !e.ctrlKey) return;
-      if (
-        store.settingsOpen() ||
-        store.vaultSetupOpen() ||
-        store.shortcutsOpen() ||
-        Boolean(store.addContainerPaneId()) ||
-        store.changeDirModalOpen()
-      ) {
-        return;
-      }
-
-      const NO_REPEAT_COMMANDS = new Set([
-        "nib:new-tab",
-        "nib:new-note",
-        "nib:new-window",
-        "nib:split-pane",
-        "nib:split-pane-vertical",
-        "nib:close-pane",
-        "nib:close-window-session",
-        "nib:open-folder",
-      ]);
-
-      const bindings = store.config().keybindings;
-      for (const [cmdId, shortcut] of Object.entries(bindings)) {
-        if (shortcut && matchesKeybinding(e, shortcut)) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.repeat && NO_REPEAT_COMMANDS.has(cmdId)) return;
-          void pluginRegistry.runCommand(cmdId, {
-            getEditorView: () => null,
-            getActiveFilePath: () => store.activeFilePath(),
-          });
-          return;
-        }
-      }
-    };
-    window.addEventListener("keydown", handleGlobalKeyDown, true);
+    const keys = createKeyDispatcher({
+      rules: store.keymap.rules,
+      focus: () => currentKeyFocus(store),
+      run: (command) =>
+        void pluginRegistry.runCommand(command.id, {
+          getEditorView: store.activeEditorView,
+          getActiveFilePath: store.activeFilePath,
+        }),
+      onPending: store.keymap.setPending,
+    });
+    window.addEventListener("keydown", keys.handle, true);
+    window.addEventListener("pointerdown", keys.cancel, true);
+    window.addEventListener("blur", keys.cancel);
 
     let lastResumeSyncAt = 0;
     const handleVisibilityResume = () => {
       if (document.visibilityState !== "visible") return;
+      void store.refreshTree();
+      void store.reconcileOpenNotes();
       const v = store.vaultInfo().state;
       if (!v.initialized || v.mode !== "github" || !v.sync_on_startup) return;
       if (Date.now() - lastResumeSyncAt < 60_000) return;
@@ -204,6 +154,7 @@ export function App() {
           if (fsRefreshTimer !== undefined) window.clearTimeout(fsRefreshTimer);
           fsRefreshTimer = window.setTimeout(() => {
             void store.refreshTree();
+            void store.reconcileOpenNotes();
           }, 250);
         }
       }),
@@ -222,7 +173,9 @@ export function App() {
     ]);
 
     onCleanup(() => {
-      window.removeEventListener("keydown", handleGlobalKeyDown, true);
+      window.removeEventListener("keydown", keys.handle, true);
+      window.removeEventListener("pointerdown", keys.cancel, true);
+      window.removeEventListener("blur", keys.cancel);
       document.removeEventListener("visibilitychange", handleVisibilityResume);
       if (fsRefreshTimer !== undefined) window.clearTimeout(fsRefreshTimer);
       const dir = store.rootDir();
@@ -234,13 +187,6 @@ export function App() {
       }
     });
   });
-
-  const renderDragKindIcon = (kind: string) => {
-    if (kind === "editor") return <FileText size={13} />;
-    if (kind === "explorer") return <Files size={13} />;
-    if (kind === "properties") return <SlidersHorizontal size={13} />;
-    return <Puzzle size={13} />;
-  };
 
   const makeDropEdge = (panel: PanelId) => (
     <div
@@ -259,90 +205,69 @@ export function App() {
     </div>
   );
 
-  const openMobileMoreMenu = () => {
-    dismissKeyboard();
-    const active = store.activeEditorContainer();
-    const renderMode = store.config().editor.render_mode;
+  const openNoteMenu = (anchor: DOMRect) => {
+    const note = store.activeEditorContainer();
     const items: ContextMenuItem[] = [
       {
-        label: "New Note",
-        icon: () => <FilePlus size={15} />,
-        onSelect: () => void store.createNewNote(),
-      },
-      {
-        label: `Render Mode: ${renderMode}`,
-        icon: () => <BookOpen size={15} />,
-        onSelect: () => void store.cycleRenderMode(),
-      },
-      {
-        label: "Properties",
-        icon: () => <SlidersHorizontal size={15} />,
+        label: t("Properties"),
+        icon: () => <SlidersHorizontal size={18} />,
+        disabled: !note || note.isBlank,
         onSelect: () => {
           store.focusKind("properties");
           store.setLeftVisible(true);
         },
       },
+      {
+        label: t("Display: {mode}", { mode: t(RENDER_MODE_LABELS[store.config().editor.render_mode] ?? "Rich") }),
+        icon: () => <BookOpen size={18} />,
+        onSelect: () => void store.cycleRenderMode(),
+      },
+      {
+        label: t("Commands…"),
+        icon: () => <Command size={18} />,
+        onSelect: () => store.openCommandPalette(),
+      },
     ];
-    if (store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized) {
-      items.push({
-        label: "Sync Now",
-        icon: () => <RefreshCw size={15} />,
-        onSelect: () => void store.syncNow(false),
-      });
-    }
-    if (active?.path) {
-      const p = active.path;
+    if (note?.path && !note.missing) {
+      const path = note.path;
+      const archived = hasTag(note.content ?? "", ARCHIVE_TAG);
       items.push(
         { type: "separator" },
         {
-          label: "Copy Note Path",
-          onSelect: () => void store.copyToClipboard(store.toRelativePath(p), "Copied path"),
+          label: t("Rename"),
+          icon: () => <Pencil size={18} />,
+          onSelect: () => store.editActiveTitle(),
         },
         {
-          label: "Delete Note",
+          label: t("Move to Folder…"),
+          icon: () => <FolderInput size={18} />,
+          onSelect: () => store.noteCommands.moveNote(),
+        },
+        {
+          label: t("Duplicate"),
+          icon: () => <CopyPlus size={18} />,
+          onSelect: () => store.noteCommands.duplicateNote(),
+        },
+        {
+          label: archived ? t("Unarchive") : t("Archive"),
+          icon: () => (archived ? <ArchiveRestore size={18} /> : <Archive size={18} />),
+          onSelect: () => void store.setArchived([path], !archived),
+        },
+        {
+          label: t("Delete"),
           danger: true,
-          icon: () => <Trash2 size={15} />,
-          onSelect: () => {
-            void (async () => {
-              const ok = await confirmDialog(`Delete "${active.title}"?`, "Delete");
-              if (ok) await store.deleteItem(p);
-            })();
-          },
+          icon: () => <Trash2 size={18} />,
+          onSelect: () => store.noteCommands.deleteNote(),
         },
       );
     }
-    items.push(
-      { type: "separator" },
-      {
-        label: "Settings",
-        icon: () => <Settings size={15} />,
-        onSelect: () => store.openSettings(),
-      },
-    );
-    store.openContextMenu(window.innerWidth - 20, 64, items);
+    store.openContextMenu(anchor.left, anchor.top - 10, items, "above");
   };
 
   // Obsidian iOS-style interactive finger-tracking swipe drawer (swipe right from anywhere, swipe left to close)
   let drawerWrapRef: HTMLDivElement | undefined;
   let drawerBackdropRef: HTMLDivElement | undefined;
   let centerColRef: HTMLDivElement | undefined;
-  let tabsSheetRef: HTMLDivElement | undefined;
-  let tabsBackdropRef: HTMLDivElement | undefined;
-  let tabsGridRef: HTMLDivElement | undefined;
-  const [tabsSheetExpanded, setTabsSheetExpanded] = createSignal(false);
-  const tabsPresence = createPresence(() => store.mobileTabsOpen());
-
-  const tabsSheetDrag = createBottomSheetDrag(() => tabsSheetRef, {
-    onDismiss: () => {
-      setTabsSheetExpanded(false);
-      store.setMobileTabsOpen(false);
-    },
-    expandable: true,
-    onExpandChange: (exp) => setTabsSheetExpanded(exp),
-    getScrollEl: () => tabsGridRef,
-    getBackdropEl: () => tabsBackdropRef,
-    isDisabled: () => !store.isMobile(),
-  });
 
   let swipeStartX = 0;
   let swipeStartY = 0;
@@ -368,7 +293,7 @@ export function App() {
     store.changeDirModalOpen() ||
     store.sessionModalOpen() ||
     store.shortcutsOpen() ||
-    Boolean(store.addContainerPaneId()) ||
+    Boolean(store.quickPick()) ||
     Boolean(store.contextMenu());
 
   const currentDrawerProgress = () => {
@@ -389,10 +314,6 @@ export function App() {
       drawerBackdropRef.style.transition = shouldAnimate ? `opacity ${ease}` : "none";
       drawerBackdropRef.style.opacity = String(p);
     }
-    if (centerColRef) {
-      centerColRef.style.transition = shouldAnimate ? `transform ${ease}` : "none";
-      centerColRef.style.transform = p > 0 ? `translate3d(${Math.round(p * 54)}px, 0, 0)` : "";
-    }
   };
 
   // Sync drawer transform smoothly whenever leftVisible toggles via button or tap
@@ -407,10 +328,6 @@ export function App() {
       if (drawerBackdropRef) {
         drawerBackdropRef.style.transition = "";
         drawerBackdropRef.style.opacity = "";
-      }
-      if (centerColRef) {
-        centerColRef.style.transition = "";
-        centerColRef.style.transform = "";
       }
       return;
     }
@@ -517,7 +434,7 @@ export function App() {
 
   return (
     <div
-      class="nib-shell"
+      class={`nib-shell ${booted() ? "" : "is-booting"}`}
       onTouchStart={handleShellTouchStart}
       onTouchMove={handleShellTouchMove}
       onTouchEnd={() => finishSwipe()}
@@ -528,67 +445,42 @@ export function App() {
         e.preventDefault();
       }}
     >
-      {/* Obsidian iOS Liquid Glass Floating Top Pills */}
-      <header class="nib-ios-navbar">
-        <button
-          class="nib-ios-glass-circle"
-          aria-label="Sidebar"
-          onClick={() => {
-            dismissKeyboard();
-            void store.togglePanelVisibility("left");
-          }}
-        >
-          <PanelLeft size={19} />
-        </button>
-
-        <div class="nib-ios-glass-capsule">
+      <Show when={store.isMobile()}>
+        <header class="nib-topbar">
           <button
-            class="nib-ios-nav-btn nib-ios-kbd-done-btn"
-            aria-label="Done"
-            onClick={dismissKeyboard}
+            class="nib-glass nib-round-btn"
+            aria-label={t("Sidebar")}
+            onClick={() => {
+              dismissKeyboard();
+              void store.togglePanelVisibility("left");
+            }}
           >
-            <Check size={18} />
+            <PanelLeft size={20} />
           </button>
-          <Show when={store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized}>
-            <button
-              class="nib-ios-nav-btn"
-              aria-label="Sync"
-              onClick={() => void store.syncNow(false)}
-            >
-              <RefreshCw
-                size={17}
-                class={store.syncStatus() === "syncing" ? "nib-spin" : ""}
-              />
-            </button>
-          </Show>
-          <button
-            class="nib-ios-nav-btn"
-            aria-label={`Render Mode: ${store.config().editor.render_mode}`}
-            onClick={() => void store.cycleRenderMode()}
-          >
+          <div class="nib-topbar-right">
             <Show
-              when={store.config().editor.render_mode === "rich"}
-              fallback={
-                <Show
-                  when={store.config().editor.render_mode === "minimal"}
-                  fallback={<Code2 size={18} />}
-                >
-                  <Eye size={18} />
-                </Show>
+              when={
+                store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized
               }
             >
-              <BookOpen size={18} />
+              <button
+                class="nib-glass nib-round-btn nib-topbar-sync"
+                aria-label={t("Sync")}
+                onClick={() => void store.syncNow(false)}
+              >
+                <RefreshCw size={18} class={store.syncStatus() === "syncing" ? "nib-spin" : ""} />
+              </button>
             </Show>
-          </button>
-          <button
-            class="nib-ios-nav-btn"
-            aria-label="More Actions"
-            onClick={openMobileMoreMenu}
-          >
-            <MoreHorizontal size={19} />
-          </button>
-        </div>
-      </header>
+            <button
+              class="nib-round-btn is-done nib-topbar-done"
+              aria-label={t("Done")}
+              onClick={dismissKeyboard}
+            >
+              <Check size={21} />
+            </button>
+          </div>
+        </header>
+      </Show>
 
       <div class="nib-dock-layout">
         {/* Left Side Panel (always mounted on both desktop & mobile for smooth slide animations) */}
@@ -603,9 +495,10 @@ export function App() {
           />
           <div
             ref={drawerWrapRef}
+            inert={!store.leftVisible()}
             class={`nib-mobile-drawer-wrap ${store.leftVisible() ? "is-open" : ""}`}
           >
-            <DockPanel store={store} panel="left" />
+            <Drawer store={store} />
           </div>
         </Show>
 
@@ -661,160 +554,22 @@ export function App() {
                 when={drag().outsideWindow}
                 fallback={
                   <>
-                    {renderDragKindIcon(drag().kind)}
+                    <ContainerIcon kind={drag().kind} size={13} />
                     <span>{drag().title}</span>
                   </>
                 }
               >
                 <ExternalLink size={13} />
-                <span>{drag().title} · New Window</span>
+                <span>{drag().title} {t("· New Window")}</span>
               </Show>
             </div>
           );
         }}
       </Show>
 
-      {/* Obsidian iOS Liquid Glass Floating Bottom Pill Bar */}
-      <nav class="nib-ios-tabbar" aria-label="Mobile Navigation">
-        <button
-          class={`nib-ios-tab-btn ${store.editorContainers().length <= 1 ? "is-muted" : ""}`}
-          aria-label="Previous Tab"
-          onClick={() => store.prevTab()}
-        >
-          <ChevronLeft size={20} />
-        </button>
-        <button
-          class={`nib-ios-tab-btn ${store.editorContainers().length <= 1 ? "is-muted" : ""}`}
-          aria-label="Next Tab"
-          onClick={() => store.nextTab()}
-        >
-          <ChevronRight size={20} />
-        </button>
-        <button
-          class="nib-ios-tab-btn"
-          aria-label="Search"
-          onClick={() => store.openSearch("omni")}
-        >
-          <Search size={20} />
-        </button>
-        <button
-          class="nib-ios-tab-btn"
-          aria-label="New Tab"
-          onClick={() => store.openEmptyTab()}
-        >
-          <Plus size={22} />
-        </button>
-        <button
-          class="nib-ios-tab-btn"
-          aria-label="Tabs"
-          onClick={() => store.setMobileTabsOpen(true)}
-        >
-          <span class="nib-ios-tab-count">{store.editorContainers().length}</span>
-        </button>
-        <button
-          class="nib-ios-tab-btn"
-          aria-label="Menu"
-          onClick={() => store.openCommandPalette()}
-        >
-          <Menu size={20} />
-        </button>
-      </nav>
-
-      {/* iOS SwiftUI-style Tab Overview Sheet (draggable handle: pull up to expand, pull down to dismiss) */}
-      <Show when={tabsPresence.mounted()}>
-        <div
-          ref={tabsBackdropRef}
-          class={`nib-modal-backdrop nib-ios-sheet-backdrop ${tabsPresence.closingClass()}`}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setTabsSheetExpanded(false);
-              store.setMobileTabsOpen(false);
-            }
-          }}
-        >
-          <div
-            ref={tabsSheetRef}
-            class={`nib-ios-sheet ${tabsSheetExpanded() ? "is-expanded" : ""}`}
-            role="dialog"
-            aria-label="Tabs"
-            onTouchStart={tabsSheetDrag.onTouchStart}
-            onTouchMove={tabsSheetDrag.onTouchMove}
-            onTouchEnd={tabsSheetDrag.onTouchEnd}
-            onTouchCancel={tabsSheetDrag.onTouchCancel}
-          >
-            <div class="nib-ios-sheet-handle-zone">
-              <div class="nib-ios-sheet-handle" />
-            </div>
-            <div class="nib-ios-sheet-header">
-              <span>Tabs</span>
-              <div style={{ display: "flex", gap: "6px" }}>
-                <button
-                  class="nib-icon-btn"
-                  onClick={() => {
-                    store.openEmptyTab();
-                    setTabsSheetExpanded(false);
-                    store.setMobileTabsOpen(false);
-                  }}
-                >
-                  <Plus size={18} />
-                </button>
-                <button
-                  class="nib-icon-btn"
-                  aria-label="Settings"
-                  onClick={() => {
-                    setTabsSheetExpanded(false);
-                    store.setMobileTabsOpen(false);
-                    store.openSettings();
-                  }}
-                >
-                  <Settings size={17} />
-                </button>
-                <button
-                  class="nib-icon-btn"
-                  aria-label="Close"
-                  onClick={() => {
-                    setTabsSheetExpanded(false);
-                    store.setMobileTabsOpen(false);
-                  }}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-            </div>
-            <div class="nib-ios-sheet-grid" ref={tabsGridRef}>
-              <For each={store.editorContainers()}>
-                {(tab) => (
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    class={`nib-ios-tab-card ${tab.id === store.activeEditorId() ? "is-active" : ""}`}
-                    onClick={() => {
-                      void store.selectContainer(tab.id, false);
-                      store.setMobileTabsOpen(false);
-                    }}
-                  >
-                    <div class="nib-ios-tab-card-top">
-                      <span class="nib-ios-tab-card-title">{tab.title}</span>
-                      <button
-                        class="nib-ios-card-close"
-                        aria-label="Close tab"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void store.closeTab(tab.id);
-                        }}
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                    <div class="nib-ios-tab-card-preview">
-                      {formatTabPreview(tab.content)}
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
-          </div>
-        </div>
+      <Show when={store.isMobile()}>
+        <BottomBar store={store} page={() => centerColRef} onMenu={openNoteMenu} />
+        <TabOverview store={store} page={() => centerColRef} />
       </Show>
 
       <Show when={store.toast()}>
@@ -825,7 +580,8 @@ export function App() {
 
       <SearchModal store={store} />
       <CommandPalette store={store} />
-      <AddContainerModal store={store} />
+      <QuickPick store={store} />
+      <KeyHints store={store} />
       <ChangeDirModal store={store} />
       <SessionModal store={store} />
       <SettingsModal store={store} />

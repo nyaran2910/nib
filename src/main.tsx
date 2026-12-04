@@ -5,6 +5,7 @@ import { render } from "solid-js/web";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/editor.css";
+import "./styles/mobile.css";
 import { App } from "./App";
 import { initKeyboardTracking } from "./utils/keyboard";
 import { detectInitialMobilePlatform } from "./utils/longPress";

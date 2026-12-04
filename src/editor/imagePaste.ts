@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { uploadPastedImage, type StorageConfig } from "../state/ipc";
@@ -99,12 +100,12 @@ async function processImageFiles(
 
       options.onStatus?.(
         asset.synced
-          ? `Uploaded to R2 (${payload.mime.replace("image/", "")})`
-          : `Saved to ${asset.url}`,
+          ? t("Image uploaded")
+          : t("Image saved to {path}", { path: asset.url }),
       );
     } catch (err) {
       console.error("Failed to insert image:", err);
-      options.onStatus?.(`Image insert failed: ${String(err)}`);
+      options.onStatus?.(t("Could not insert the image: {reason}", { reason: String(err) }));
     }
   }
 }

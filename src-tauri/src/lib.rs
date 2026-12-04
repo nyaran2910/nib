@@ -2,14 +2,13 @@ mod commands;
 mod core;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
+#[cfg(desktop)]
+mod menu;
 mod providers;
 mod state;
 
-use commands::window::{emit_to_focused_window, spawn_window};
 use state::{AppState, WindowLaunchTarget};
 use std::path::PathBuf;
-#[cfg(desktop)]
-use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::Manager;
 
 fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
@@ -60,122 +59,9 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                // Keep customizable actions in the menu bar WITHOUT hardcoded accelerators
-                // so user-configured keybindings never double-fire or conflict with AppKit.
-                let new_note = MenuItemBuilder::with_id("new_note", "New Note").build(app)?;
-                let new_window = MenuItemBuilder::with_id("new_window", "New Window").build(app)?;
-                let open_folder =
-                    MenuItemBuilder::with_id("open_folder", "Open Folder...").build(app)?;
-                let save_note = MenuItemBuilder::with_id("save_note", "Save").build(app)?;
-                let open_settings =
-                    MenuItemBuilder::with_id("open_settings", "Settings...").build(app)?;
-
-                let command_palette =
-                    MenuItemBuilder::with_id("command_palette", "Command Palette...").build(app)?;
-                let search_omni =
-                    MenuItemBuilder::with_id("search_omni", "Omni Search...").build(app)?;
-                let search_files =
-                    MenuItemBuilder::with_id("search_files", "Find File...").build(app)?;
-                let search_content =
-                    MenuItemBuilder::with_id("search_content", "Search in Notes...").build(app)?;
-                let search_tags =
-                    MenuItemBuilder::with_id("search_tags", "Search by Tag...").build(app)?;
-
-                let toggle_sidebar =
-                    MenuItemBuilder::with_id("toggle_sidebar", "Toggle Left Side Panel")
-                        .build(app)?;
-                let toggle_vim =
-                    MenuItemBuilder::with_id("toggle_vim", "Toggle Vim Mode").build(app)?;
-                let toggle_render =
-                    MenuItemBuilder::with_id("toggle_render", "Cycle Render Mode").build(app)?;
-
-                let app_submenu = SubmenuBuilder::new(app, "Nib")
-                    .about(None)
-                    .separator()
-                    .item(&open_settings)
-                    .separator()
-                    .services()
-                    .separator()
-                    .hide()
-                    .hide_others()
-                    .show_all()
-                    .separator()
-                    .quit()
-                    .build()?;
-
-                let file_submenu = SubmenuBuilder::new(app, "File")
-                    .item(&new_note)
-                    .item(&new_window)
-                    .separator()
-                    .item(&open_folder)
-                    .separator()
-                    .item(&save_note)
-                    .build()?;
-
-                let edit_submenu = SubmenuBuilder::new(app, "Edit")
-                    .undo()
-                    .redo()
-                    .separator()
-                    .cut()
-                    .copy()
-                    .paste()
-                    .select_all()
-                    .build()?;
-
-                let search_submenu = SubmenuBuilder::new(app, "Search")
-                    .item(&search_omni)
-                    .item(&search_files)
-                    .item(&search_content)
-                    .item(&search_tags)
-                    .separator()
-                    .item(&command_palette)
-                    .build()?;
-
-                let view_submenu = SubmenuBuilder::new(app, "View")
-                    .item(&toggle_sidebar)
-                    .item(&toggle_vim)
-                    .item(&toggle_render)
-                    .separator()
-                    .item(&PredefinedMenuItem::fullscreen(app, None)?)
-                    .build()?;
-
-                let window_submenu = SubmenuBuilder::new(app, "Window")
-                    .minimize()
-                    .item(&PredefinedMenuItem::maximize(app, None)?)
-                    .build()?;
-
-                let menu = MenuBuilder::new(app)
-                    .items(&[
-                        &app_submenu,
-                        &file_submenu,
-                        &edit_submenu,
-                        &search_submenu,
-                        &view_submenu,
-                        &window_submenu,
-                    ])
-                    .build()?;
-
-                app.set_menu(menu)?;
-
-                app.on_menu_event(|app_handle, event| match event.id().as_ref() {
-                    "new_window" => {
-                        let state = app_handle.state::<AppState>();
-                        let _ = spawn_window(app_handle, &state, None, None);
-                    }
-                    "new_note" => emit_to_focused_window(app_handle, "menu:new-note"),
-                    "open_folder" => emit_to_focused_window(app_handle, "menu:open-folder"),
-                    "save_note" => emit_to_focused_window(app_handle, "menu:save"),
-                    "open_settings" => emit_to_focused_window(app_handle, "menu:settings"),
-                    "command_palette" => emit_to_focused_window(app_handle, "menu:command-palette"),
-                    "search_omni" => emit_to_focused_window(app_handle, "menu:search-omni"),
-                    "search_files" => emit_to_focused_window(app_handle, "menu:search-files"),
-                    "search_content" => emit_to_focused_window(app_handle, "menu:search-content"),
-                    "search_tags" => emit_to_focused_window(app_handle, "menu:search-tags"),
-                    "toggle_sidebar" => emit_to_focused_window(app_handle, "menu:toggle-sidebar"),
-                    "toggle_vim" => emit_to_focused_window(app_handle, "menu:toggle-vim"),
-                    "toggle_render" => emit_to_focused_window(app_handle, "menu:toggle-render"),
-                    _ => {}
-                });
+                // The window asks for its own language as soon as it knows it
+                menu::set_menu(app.handle(), "en")?;
+                app.on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
             }
             Ok(())
         })
@@ -218,6 +104,7 @@ pub fn run() {
             commands::fs::unwatch_directory,
             commands::fs::read_note,
             commands::fs::write_note,
+            commands::fs::reread_note,
             commands::fs::create_note,
             commands::fs::create_folder,
             commands::fs::rename_path,
@@ -229,6 +116,7 @@ pub fn run() {
             commands::fs::search_notes,
             commands::fs::list_tags,
             commands::config::get_config,
+            commands::config::set_menu_language,
             commands::config::save_global_config,
             commands::config::get_config_paths,
             commands::config::get_local_state,
@@ -274,7 +162,7 @@ pub fn run() {
             } => {
                 if !has_visible_windows {
                     let state = app_handle.state::<AppState>();
-                    let _ = spawn_window(app_handle, &state, None, None);
+                    let _ = commands::window::spawn_window(app_handle, &state, None, None);
                 }
             }
             _ => {}

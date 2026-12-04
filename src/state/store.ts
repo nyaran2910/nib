@@ -1,9 +1,19 @@
+import type { EditorView } from "@codemirror/view";
 import { createMemo, createSignal } from "solid-js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ContextMenuItem, ContextMenuState } from "../components/ContextMenu";
 import type { CursorMetrics } from "../editor/createEditor";
 import type { VimModeLabel } from "../editor/vimExtension";
+import { ContainerIcon } from "../containers/ContainerIcon";
+import { containerCatalog, containerDefinition } from "../containers/catalog";
+import { readContainerSetting, withContainerSetting } from "../containers/settings";
+import * as md from "../editor/markdownCommands";
+import { RENDER_MODE_LABELS } from "../editor/renderModes";
+import { setLanguageSetting, t } from "../i18n";
+import { describeSync, translateError } from "../i18n/messages";
+import { createKeymap } from "../keymap";
 import { pluginRegistry } from "../plugins/registry";
+import type { NibCommand, NibSettingValue } from "../plugins/types";
 import { isMobileUI } from "../utils/longPress";
 import {
   DEFAULT_CONFIG,
@@ -33,6 +43,7 @@ import {
   purgeExpiredTrash,
   readDirectoryTree,
   readNote,
+  rereadNote,
   refreshDirectoryTree,
   renamePath,
   revealInFileManager,
@@ -60,6 +71,8 @@ import {
   type SyncResult,
   type VaultInfo,
 } from "./ipc";
+import { createNoteCommands, type QuickPickRequest } from "./noteCommands";
+import { createNoteHistory } from "./noteHistory";
 
 /**
  * Official Nib UI Hierarchy:
@@ -86,6 +99,8 @@ export interface ContainerTab {
   dirty?: boolean;
   isBlank?: boolean;
   contentRev?: number;
+  /** The file was deleted elsewhere; the text is kept here, read-only, until restored or closed */
+  missing?: boolean;
 }
 
 export type PaneDropPosition = "center" | "left" | "right" | "top" | "bottom";
@@ -105,6 +120,21 @@ export interface ContainerDragState {
   hoverPanel: PanelId | null;
   dropPosition: PaneDropPosition | null;
   outsideWindow: boolean;
+}
+
+/** What the rest of the app can do with a note's editor */
+export interface EditorHandle {
+  view: EditorView;
+  focus: () => void;
+  /** Puts the cursor in the title with the whole name selected */
+  editTitle: () => void;
+}
+
+/** Where the settings window opens */
+export interface SettingsTarget {
+  section?: string;
+  /** A container kind: opens its group of settings */
+  container?: string;
 }
 
 export type PanelResizeDirection = "grow" | "shrink" | "left" | "right" | "up" | "down";
@@ -225,6 +255,12 @@ function makeEmptyEditorContainer(paneId: string): ContainerTab {
   };
 }
 
+const twoDigits = (n: number): string => String(n).padStart(2, "0");
+const localDate = (now = new Date()): string =>
+  `${now.getFullYear()}-${twoDigits(now.getMonth() + 1)}-${twoDigits(now.getDate())}`;
+const localTime = (now = new Date()): string =>
+  `${twoDigits(now.getHours())}:${twoDigits(now.getMinutes())}`;
+
 function titleFromPath(path: string): string {
   const name = path.split("/").pop() ?? path;
   return name.replace(/\.(md|markdown)$/i, "");
@@ -247,11 +283,15 @@ export function createWindowStore() {
   const [vaultInfo, setVaultInfo] = createSignal<VaultInfo>(structuredClone(DEFAULT_VAULT_INFO));
   const [vaultSetupOpen, setVaultSetupOpen] = createSignal<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal<boolean>(false);
-  const [addContainerPaneId, setAddContainerPaneId] = createSignal<string | null>(null);
   const [changeDirModalOpen, setChangeDirModalOpen] = createSignal<boolean>(false);
   const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(null);
-  const openContextMenu = (x: number, y: number, items: ContextMenuItem[]) => {
-    setContextMenu({ x, y, items });
+  const openContextMenu = (
+    x: number,
+    y: number,
+    items: ContextMenuItem[],
+    side?: ContextMenuState["side"],
+  ) => {
+    setContextMenu({ x, y, items, side });
   };
   const closeContextMenu = () => setContextMenu(null);
   const [syncStatus, setSyncStatus] = createSignal<"idle" | "syncing" | "ok" | "error">("idle");
@@ -361,14 +401,21 @@ export function createWindowStore() {
     if (ed) updateContainer(ed.id, { dirty: next });
   };
 
+  const keymap = createKeymap(config);
+  const containerSetting = <T extends NibSettingValue>(kind: string, key: string): T =>
+    readContainerSetting<T>(config(), containerDefinition(kind), key);
+  const setContainerSetting = (kind: string, key: string, value: NibSettingValue) =>
+    updateConfig(withContainerSetting(config(), kind, key, value));
+
   // Focus bridges for Editor, Explorer, Properties, and empty Panes
-  const editorFocusMap = new Map<string, () => void>();
-  const registerEditorFocus = (containerId: string, fn: () => void) => {
-    editorFocusMap.set(containerId, fn);
+  const editorHandles = new Map<string, EditorHandle>();
+  const registerEditor = (containerId: string, handle: EditorHandle) => {
+    editorHandles.set(containerId, handle);
   };
-  const unregisterEditorFocus = (containerId: string) => {
-    editorFocusMap.delete(containerId);
+  const unregisterEditor = (containerId: string) => {
+    editorHandles.delete(containerId);
   };
+  const activeEditorHandle = () => editorHandles.get(activeEditorId());
 
   const isPanelVisible = (panel: PanelId): boolean => {
     if (panel === "center") return true;
@@ -434,7 +481,7 @@ export function createWindowStore() {
           setActiveEditorId(active.id);
         }
         if (focusDom) {
-          queueMicrotask(() => editorFocusMap.get(active.id)?.());
+          queueMicrotask(() => editorHandles.get(active.id)?.focus());
         }
       }
     }
@@ -464,7 +511,7 @@ export function createWindowStore() {
     updatePane(ed.paneId, { activeContainerId: ed.id });
     setActivePaneId(ed.paneId);
     setLastPaneByPanel((prev) => ({ ...prev, [panel]: ed.paneId }));
-    if (raiseKeyboard || !isMobileUI()) queueMicrotask(() => editorFocusMap.get(ed.id)?.());
+    if (raiseKeyboard || !isMobileUI()) queueMicrotask(() => editorHandles.get(ed.id)?.focus());
   };
 
   /**
@@ -524,6 +571,10 @@ export function createWindowStore() {
   const [sessionModalOpen, setSessionModalOpen] = createSignal<boolean>(false);
   const [statusbarCommandShown, setStatusbarCommandShown] = createSignal<boolean>(false);
   const [searchMode, setSearchMode] = createSignal<SearchMode>("omni");
+  const [settingsTarget, setSettingsTarget] = createSignal<SettingsTarget>({});
+  const [quickPick, setQuickPick] = createSignal<QuickPickRequest | null>(null);
+  /** A new object each time, so revealing the same note twice works */
+  const [revealRequest, setRevealRequest] = createSignal<{ path: string } | null>(null);
   const [pendingJumpLine, setPendingJumpLine] = createSignal<number | null>(null);
   const [toast, setToast] = createSignal<string | null>(null);
   const [trashedCount, setTrashedCount] = createSignal<number>(0);
@@ -569,6 +620,7 @@ export function createWindowStore() {
   });
 
   const applyThemeTokens = (cfg: AppConfig) => {
+    setLanguageSetting(cfg.language);
     const root = document.documentElement;
     if (cfg.appearance.theme === "light" || cfg.appearance.theme === "dark") {
       root.setAttribute("data-theme", cfg.appearance.theme);
@@ -610,7 +662,7 @@ export function createWindowStore() {
       const recent = [folder, ...local.recent_paths.filter((p) => p !== folder)].slice(0, 10);
       await saveLocalState({ ...local, recent_paths: recent });
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -626,7 +678,7 @@ export function createWindowStore() {
     if (normRoot && normTarget === normRoot) {
       setExplorerRootDir(null);
       setExplorerCustomTree([]);
-      showToast(`Explorer: ${normRoot.split("/").pop() || normRoot}`);
+      showToast(t("Explorer: {name}", { name: normRoot.split("/").pop() || normRoot }));
       return true;
     }
     try {
@@ -646,10 +698,10 @@ export function createWindowStore() {
         setExplorerRootDir(resolvedDir);
         setExplorerCustomTree(tree);
       }
-      showToast(`Explorer: ${resolvedDir.split("/").pop() || resolvedDir}`);
+      showToast(t("Explorer: {name}", { name: resolvedDir.split("/").pop() || resolvedDir }));
       return true;
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
       return false;
     }
   };
@@ -669,7 +721,7 @@ export function createWindowStore() {
     if (!explorerRootDir()) return;
     setExplorerRootDir(null);
     setExplorerCustomTree([]);
-    showToast("Explorer reset to workspace root");
+    showToast(t("Explorer reset to workspace root"));
   };
 
   const openChangeDirModal = () => {
@@ -679,7 +731,6 @@ export function createWindowStore() {
     setSessionModalOpen(false);
     setShortcutsOpen(false);
     setVaultSetupOpen(false);
-    setAddContainerPaneId(null);
     setChangeDirModalOpen(true);
   };
 
@@ -705,18 +756,70 @@ export function createWindowStore() {
   };
 
   const saveContainer = async (tab: ContainerTab, silent = false) => {
-    if (tab.kind !== "editor" || !tab.path) return;
+    if (tab.kind !== "editor" || !tab.path || tab.missing) return;
     clearAutoSave(tab.id);
     const savedPath = tab.path;
     const savedContent = tab.content ?? "";
     const savedRev = tab.contentRev ?? 0;
-    await writeNote(savedPath, savedContent);
+    const saved = await writeNote(savedPath, savedContent);
     const latest = containers().find((c) => c.id === tab.id);
+    if (!latest || latest.path !== savedPath) return;
+    if (!saved) {
+      markNoteMissing(tab.id);
+      return;
+    }
     // Only mark clean if no newer edit occurred while IPC write was in flight
-    if (latest && latest.path === savedPath && (latest.contentRev ?? 0) === savedRev) {
+    if ((latest.contentRev ?? 0) === savedRev) {
       updateContainer(tab.id, { dirty: false });
     }
-    if (!silent) showToast("Saved");
+    if (!silent) showToast(t("Saved"));
+  };
+
+  const markNoteMissing = (containerId: string) => {
+    clearAutoSave(containerId);
+    updateContainer(containerId, { missing: true });
+  };
+
+  /** Writes a note that was deleted elsewhere back to its original place. */
+  const restoreMissingNote = async (containerId: string) => {
+    const tab = containers().find((c) => c.id === containerId);
+    if (!tab?.path || !tab.missing) return;
+    try {
+      await writeNote(tab.path, tab.content ?? "", true);
+      updateContainer(containerId, { missing: false, dirty: false });
+      await refreshTree();
+    } catch (err) {
+      showToast(translateError(err));
+    }
+  };
+
+  /** Brings every open note in line with its file after a sync or a change made outside Nib. */
+  const reconcileOpenNotes = async () => {
+    const open = editorContainers().filter((c) => c.path);
+    await Promise.all(
+      open.map(async (tab) => {
+        let onDisk: string | null;
+        try {
+          onDisk = await rereadNote(tab.path!);
+        } catch {
+          return;
+        }
+        const now = containers().find((c) => c.id === tab.id);
+        // Renamed, switched or edited while reading: the next save or reconcile settles it
+        if (!now || now.path !== tab.path || now.contentRev !== tab.contentRev) return;
+        if (onDisk === null) {
+          if (!now.missing) markNoteMissing(now.id);
+        } else if (!now.dirty && onDisk !== now.content) {
+          updateContainer(now.id, {
+            content: onDisk,
+            missing: false,
+            contentRev: (now.contentRev ?? 0) + 1,
+          });
+        } else if (now.missing) {
+          updateContainer(now.id, { missing: false });
+        }
+      }),
+    );
   };
 
   const saveActiveFile = async (silent = false) => {
@@ -756,7 +859,7 @@ export function createWindowStore() {
         setLastPaneByPanel((prev) => ({ ...prev, [panel]: target.paneId }));
       }
       if (target.kind === "editor") {
-        queueMicrotask(() => editorFocusMap.get(target.id)?.());
+        queueMicrotask(() => editorHandles.get(target.id)?.focus());
       }
     }
   };
@@ -793,7 +896,7 @@ export function createWindowStore() {
     setLastPaneByPanel((prev) => ({ ...prev, [targetPane.panel]: targetPaneId }));
     if (container.kind === "editor") {
       setActiveEditorId(containerId);
-      queueMicrotask(() => editorFocusMap.get(containerId)?.());
+      queueMicrotask(() => editorHandles.get(containerId)?.focus());
     }
   };
 
@@ -822,7 +925,7 @@ export function createWindowStore() {
     setActivePaneId(paneId);
     setLastPaneByPanel((prev) => ({ ...prev, [panel]: paneId }));
     setFileLoadVersion((v) => v + 1);
-    queueMicrotask(() => editorFocusMap.get(fresh.id)?.());
+    queueMicrotask(() => editorHandles.get(fresh.id)?.focus());
   };
 
   const canSplitPanel = (panel: PanelId): boolean => {
@@ -836,14 +939,14 @@ export function createWindowStore() {
     if (!basePane) return null;
 
     if (basePane.panel === "bottom") {
-      showToast("Bottom panel uses tabs (splitting disabled)");
+      showToast(t("Bottom panel uses tabs (splitting disabled)"));
       return null;
     }
     if (
       (basePane.panel === "left" || basePane.panel === "right") &&
       panesInPanel(basePane.panel).length >= 2
     ) {
-      showToast("Side panels support up to 2 stacked panes");
+      showToast(t("Side panels support up to 2 stacked panes"));
       return null;
     }
 
@@ -1015,9 +1118,8 @@ export function createWindowStore() {
       openEmptyTab(paneId);
       return;
     }
-    const pluginDef = pluginRegistry.getContainer(kind);
-    const isSingleton = kind === "explorer" || kind === "properties" || pluginDef?.singleton !== false;
-    if (isSingleton) {
+    const definition = pluginRegistry.getContainer(kind);
+    if (definition?.singleton !== false) {
       const existing = containers().find((c) => c.kind === kind);
       if (existing) {
         if (existing.paneId === paneId) {
@@ -1028,17 +1130,11 @@ export function createWindowStore() {
         return;
       }
     }
-    const title =
-      kind === "explorer"
-        ? "Explorer"
-        : kind === "properties"
-          ? "Properties"
-          : pluginDef?.title ?? kind;
     const created: ContainerTab = {
       id: nextUid(`container-${kind}`),
       kind,
       paneId,
-      title,
+      title: definition?.title ?? kind,
     };
     setContainers((prev) => [...prev, created]);
     updatePane(paneId, { activeContainerId: created.id });
@@ -1067,7 +1163,7 @@ export function createWindowStore() {
         pane_id: c.paneId,
         title: c.title,
         path: c.path ?? null,
-        draft_content: c.kind === "editor" && (c.dirty || !c.path) ? (c.content ?? "") : null,
+        draft_content: c.kind === "editor" && (c.dirty || c.missing || !c.path) ? (c.content ?? "") : null,
         dirty: Boolean(c.dirty),
       })),
       active_pane_id: activePaneId(),
@@ -1118,7 +1214,7 @@ export function createWindowStore() {
     }
     await refreshSessions();
     pluginRegistry.emit("session:save", { sessionId: saved.id, name: saved.name });
-    showToast(`Session saved: ${saved.name}`);
+    showToast(t("Session saved: {name}", { name: saved.name }));
     return saved;
   };
 
@@ -1171,13 +1267,15 @@ export function createWindowStore() {
         if (c.path) seenEditorPaths.add(c.path);
         let text = c.draft_content ?? "";
         let dirtyFlag = c.dirty;
-        if (c.path && !c.dirty) {
-          try {
-            text = await readNote(c.path);
+        let missing = false;
+        if (c.path) {
+          const onDisk = await rereadNote(c.path).catch(() => null);
+          missing = onDisk === null;
+          // Deleted since the session was saved, and no unsaved text to offer back
+          if (missing && !text) continue;
+          if (onDisk !== null && !c.dirty) {
+            text = onDisk;
             dirtyFlag = false;
-          } catch {
-            // File may have been moved/deleted; fall back to draft_content
-            text = c.draft_content ?? "";
           }
         }
         const isBlank =
@@ -1191,6 +1289,7 @@ export function createWindowStore() {
           content: text,
           dirty: dirtyFlag,
           isBlank,
+          missing,
         });
       } else {
         nextContainers.push({
@@ -1265,21 +1364,21 @@ export function createWindowStore() {
     const data = await refreshSessions();
     const target = [...data.named, ...data.history].find((s) => s.id === sessionId);
     if (!target) {
-      showToast("Session not found");
+      showToast(t("Session not found"));
       return;
     }
     await applySessionRecord(target);
-    showToast(`Attached: ${target.name}`);
+    showToast(t("Session: {name}", { name: target.name }));
   };
 
   const restoreLastSession = async () => {
     const last = await getLastSession();
     if (!last) {
-      showToast("No previous session");
+      showToast(t("No previous session"));
       return;
     }
     await applySessionRecord(last);
-    showToast(`Restored: ${last.name}`);
+    showToast(t("Session: {name}", { name: last.name }));
   };
 
   const createNamedSession = async (name: string, fromCurrent = true): Promise<SessionRecord> => {
@@ -1302,7 +1401,7 @@ export function createWindowStore() {
       await syncLiveSession(saved);
       await refreshSessions();
       pluginRegistry.emit("session:switch", { sessionId: saved.id, name: saved.name });
-      showToast(`Session: ${saved.name}`);
+      showToast(t("Session: {name}", { name: saved.name }));
       return saved;
     }
 
@@ -1338,7 +1437,7 @@ export function createWindowStore() {
     const saved = await saveSessionSnapshot(blankRec, true);
     await applySessionRecord(saved);
     await refreshSessions();
-    showToast(`New session: ${saved.name}`);
+    showToast(t("New session: {name}", { name: saved.name }));
     return saved;
   };
 
@@ -1669,8 +1768,8 @@ export function createWindowStore() {
     );
     if (unsavedScratch.length > 0) {
       const ok = await confirmDialog(
-        `Discard ${unsavedScratch.length} unsaved scratch note(s)?`,
-        "Discard",
+        t("Discard {count} unsaved notes?", { count: unsavedScratch.length }),
+        t("Discard"),
       );
       if (!ok) return;
     }
@@ -1729,7 +1828,7 @@ export function createWindowStore() {
       !target.isBlank &&
       (target.content ?? "").trim().length > 0
     ) {
-      const ok = await confirmDialog("Discard unsaved scratch note?", "Discard");
+      const ok = await confirmDialog(t("Discard unsaved scratch note?"), t("Discard"));
       if (!ok) return;
     }
 
@@ -1737,6 +1836,7 @@ export function createWindowStore() {
     if (!opts?.skipSave && target.dirty && target.path) {
       await saveContainer(target, true);
     }
+    if (target.path && !target.missing && !opts?.skipSave) closedPaths.push(target.path);
 
     const allEditors = editorContainers();
     if (allEditors.length <= 1) {
@@ -1793,6 +1893,19 @@ export function createWindowStore() {
       }
     }
     setFileLoadVersion((v) => v + 1);
+  };
+
+  const closedPaths: string[] = [];
+  const reopenClosedTab = async () => {
+    for (let path = closedPaths.pop(); path; path = closedPaths.pop()) {
+      if (editorContainers().some((c) => c.path === path)) continue;
+      try {
+        await openFileInNewTab(path);
+        return;
+      } catch {
+        // Deleted since it was closed
+      }
+    }
   };
 
   const removeContainer = async (containerId?: string) => {
@@ -1953,7 +2066,7 @@ export function createWindowStore() {
       }
       if (isMobileUI()) {
         // iOS keeps the keyboard up only if focus moves straight from one field to the next
-        if (startWriting) editorFocusMap.get(activeEditorId())?.();
+        if (startWriting) editorHandles.get(activeEditorId())?.focus();
         setLeftVisible(false);
       }
       const local = await getLocalState();
@@ -1968,6 +2081,7 @@ export function createWindowStore() {
   const onEditorContentChange = (next: string, containerId?: string) => {
     const id = containerId ?? activeEditorId();
     const cur = containers().find((c) => c.id === id);
+    if (cur?.missing) return;
     const nextRev = (cur?.contentRev ?? 0) + 1;
     updateContainer(id, { content: next, dirty: true, contentRev: nextRev });
     const delay = config().editor.auto_save_ms;
@@ -1983,7 +2097,7 @@ export function createWindowStore() {
   };
 
   /** Optional container-specific focus command (unbound by default, bindable in Settings). */
-  const focusKind = (kind: "explorer" | "properties") => {
+  const focusKind = (kind: ContainerKind) => {
     const container = containers().find((c) => c.kind === kind);
     if (!container) return;
     const panel = panelOfPane(container.paneId);
@@ -2027,7 +2141,7 @@ export function createWindowStore() {
       focusActiveEditor(true);
       await refreshTree();
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     } finally {
       setSidebarCreateMode(null);
     }
@@ -2041,7 +2155,7 @@ export function createWindowStore() {
       setSidebarCreateMode(null);
       await refreshTree();
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2052,15 +2166,19 @@ export function createWindowStore() {
       prev.map((c) => {
         if (!c.path) return c;
         if (c.path === normOld) {
-          return { ...c, path: normNew, title: titleFromPath(normNew) };
+          return { ...c, path: normNew, title: titleFromPath(normNew), missing: false };
         }
         if (c.path.startsWith(`${normOld}/`)) {
           const nextPath = `${normNew}${c.path.slice(normOld.length)}`;
-          return { ...c, path: nextPath, title: titleFromPath(nextPath) };
+          return { ...c, path: nextPath, title: titleFromPath(nextPath), missing: false };
         }
         return c;
       }),
     );
+    // Text typed while the file was moving could not be saved to the old path
+    for (const c of editorContainers()) {
+      if (c.dirty && c.path?.startsWith(normNew)) void saveContainer(c, true);
+    }
   };
 
   const renameItem = async (oldPath: string, newName: string) => {
@@ -2068,9 +2186,10 @@ export function createWindowStore() {
     try {
       const updated = await renamePath(oldPath, newName.trim());
       remapTabPaths(oldPath, updated);
+      history.renamed(oldPath, updated);
       await refreshTree();
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2090,7 +2209,7 @@ export function createWindowStore() {
       }
       await refreshTree();
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2108,9 +2227,9 @@ export function createWindowStore() {
         }
       }
       await refreshTree();
-      showToast(`Moved ${moved.length}`);
+      showToast(t("Moved {count}", { count: moved.length }));
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2118,9 +2237,9 @@ export function createWindowStore() {
     try {
       const copied = await copyPaths(sources, targetDir);
       await refreshTree();
-      showToast(`Copied ${copied.length}`);
+      showToast(t("Copied {count}", { count: copied.length }));
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2128,7 +2247,7 @@ export function createWindowStore() {
     try {
       await openInDefaultApp(path);
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2136,7 +2255,7 @@ export function createWindowStore() {
     try {
       await revealInFileManager(path);
     } catch (err) {
-      showToast(String(err));
+      showToast(translateError(err));
     }
   };
 
@@ -2145,7 +2264,7 @@ export function createWindowStore() {
       await navigator.clipboard.writeText(text);
       showToast(label);
     } catch {
-      showToast("Copy failed");
+      showToast(t("Copy failed"));
     }
   };
 
@@ -2172,14 +2291,14 @@ export function createWindowStore() {
   };
 
   const isPathManuallyHidden = (fullPath: string): boolean => {
-    const hidden = config().explorer.hidden_paths ?? [];
+    const hidden = containerSetting<string[]>("explorer", "hidden_paths");
     if (hidden.length === 0) return false;
     const rel = toRelativePath(fullPath);
     return hidden.includes(rel) || hidden.includes(fullPath);
   };
 
   const isExtensionHidden = (name: string): boolean => {
-    const exts = config().explorer.hidden_extensions ?? [];
+    const exts = containerSetting<string[]>("explorer", "hidden_extensions");
     if (exts.length === 0) return false;
     const idx = name.lastIndexOf(".");
     if (idx <= 0) return false;
@@ -2187,55 +2306,27 @@ export function createWindowStore() {
     return exts.some((e) => e.replace(/^\./, "").toLowerCase() === ext);
   };
 
-  const toggleExplorerHidden = async () => {
-    const cur = config();
-    const next = !cur.explorer.show_hidden;
-    await updateConfig({
-      ...cur,
-      explorer: { ...cur.explorer, show_hidden: next },
-    });
-    showToast(next ? "Hidden files: Shown" : "Hidden files: Hidden");
-  };
-
-  const toggleExplorerIgnored = async () => {
-    const cur = config();
-    const next = !cur.explorer.show_ignored;
-    await updateConfig({
-      ...cur,
-      explorer: { ...cur.explorer, show_ignored: next },
-    });
-    showToast(next ? "Gitignored files: Shown" : "Gitignored files: Hidden");
+  const EXPLORER_TOGGLES = {
+    show_hidden: ["Hidden files shown", "Hidden files hidden"],
+    show_ignored: ["Gitignored files shown", "Gitignored files hidden"],
+    show_archived: ["Archived notes shown", "Archived notes hidden"],
+  } as const;
+  const toggleExplorerSetting = async (key: keyof typeof EXPLORER_TOGGLES) => {
+    const next = !containerSetting<boolean>("explorer", key);
+    await setContainerSetting("explorer", key, next);
+    showToast(t(EXPLORER_TOGGLES[key][next ? 0 : 1]));
   };
 
   const toggleHiddenPath = async (fullPath: string) => {
-    const cur = config();
     const rel = toRelativePath(fullPath);
-    const prev = cur.explorer.hidden_paths ?? [];
+    const prev = containerSetting<string[]>("explorer", "hidden_paths");
     const exists = prev.includes(rel) || prev.includes(fullPath);
-    const nextList = exists
-      ? prev.filter((p) => p !== rel && p !== fullPath)
-      : [...prev, rel];
-    await updateConfig({
-      ...cur,
-      explorer: { ...cur.explorer, hidden_paths: nextList },
-    });
-    showToast(exists ? `Unhid ${rel}` : `Hid ${rel} (press H to toggle)`);
-  };
-
-  const toggleHiddenExtension = async (rawExt: string) => {
-    const ext = rawExt.replace(/^\./, "").trim().toLowerCase();
-    if (!ext) return;
-    const cur = config();
-    const prev = (cur.explorer.hidden_extensions ?? []).map((e) =>
-      e.replace(/^\./, "").toLowerCase(),
+    await setContainerSetting(
+      "explorer",
+      "hidden_paths",
+      exists ? prev.filter((p) => p !== rel && p !== fullPath) : [...prev, rel],
     );
-    const exists = prev.includes(ext);
-    const nextList = exists ? prev.filter((e) => e !== ext) : [...prev, ext];
-    await updateConfig({
-      ...cur,
-      explorer: { ...cur.explorer, hidden_extensions: nextList },
-    });
-    showToast(exists ? `Showing .${ext} files` : `Hiding .${ext} files (press H to toggle)`);
+    showToast(exists ? t("“{name}” is shown again", { name: rel }) : t("“{name}” is hidden", { name: rel }));
   };
 
   const openFileInNewTab = async (path: string, targetPaneId?: string) => {
@@ -2276,7 +2367,7 @@ export function createWindowStore() {
     setFileLoadVersion((v) => v + 1);
     scheduleLiveSessionSync();
     if (!isMobileUI()) {
-      queueMicrotask(() => editorFocusMap.get(newTab.id)?.());
+      queueMicrotask(() => editorHandles.get(newTab.id)?.focus());
     }
   };
 
@@ -2345,7 +2436,43 @@ export function createWindowStore() {
   const updateConfig = async (next: AppConfig) => {
     setConfig(next);
     applyThemeTokens(next);
+    pluginRegistry.emit("config:change", { config: next });
     await saveGlobalConfig(next);
+  };
+
+  const history = createNoteHistory(activeFilePath, (path) => openFile(path));
+
+  const noteCommands = createNoteCommands({
+    activeNote: activeEditorContainer,
+    editors: editorContainers,
+    rootDir,
+    fileTree,
+    toRelativePath,
+    changeNote: (text, id) => onEditorContentChange(text, id),
+    saveNote: saveContainer,
+    openFile: (path) => openFile(path),
+    deleteItem,
+    moveItems,
+    refreshTree,
+    pick: (request) => setQuickPick(request),
+    showToast,
+  });
+  const { withNote } = noteCommands;
+
+  /** Runs an editing command on the note in front, keeping the keyboard there. */
+  const edit = (command: (view: EditorView) => void) => () => {
+    const handle = activeEditorHandle();
+    if (!handle || activeEditorContainer()?.missing) return;
+    command(handle.view);
+    handle.focus();
+  };
+
+  const revealInExplorer = (path: string) => {
+    const explorer = containers().find((c) => c.kind === "explorer");
+    if (!explorer) return;
+    setPanelVisible(panelOfPane(explorer.paneId), true);
+    updatePane(explorer.paneId, { activeContainerId: explorer.id });
+    setRevealRequest({ path });
   };
 
   const toggleVimMode = async () => {
@@ -2365,8 +2492,7 @@ export function createWindowStore() {
       ...current,
       editor: { ...current.editor, render_mode: next },
     });
-    const labels: Record<RenderMode, string> = { rich: "Rich", minimal: "Minimal", raw: "Raw" };
-    showToast(`Render: ${labels[next]}`);
+    showToast(t("Display: {mode}", { mode: t(RENDER_MODE_LABELS[next]) }));
   };
 
   const toggleEditorWidth = async () => {
@@ -2376,7 +2502,7 @@ export function createWindowStore() {
       ...current,
       editor: { ...current.editor, editor_width: next },
     });
-    showToast(next === "full" ? "Width: Full" : "Width: Centered");
+    showToast(next === "full" ? t("Width: Full") : t("Width: Centered"));
   };
 
   const cycleLineNumberMode = async () => {
@@ -2393,7 +2519,7 @@ export function createWindowStore() {
       absolute: "Absolute",
       off: "Off",
     };
-    showToast(`Lines: ${labels[next]}`);
+    showToast(t("Line numbers: {mode}", { mode: t(labels[next]) }));
   };
 
   const toggleTopbar = async () => {
@@ -2423,7 +2549,7 @@ export function createWindowStore() {
       ...cur,
       appearance: { ...cur.appearance, animations: next },
     });
-    showToast(next ? "Animations: On" : "Animations: Off");
+    showToast(next ? t("Animations: On") : t("Animations: Off"));
   };
 
   const openSearch = (mode: SearchMode) => {
@@ -2441,7 +2567,8 @@ export function createWindowStore() {
     setCommandPaletteOpen(true);
   };
 
-  const openSettings = () => {
+  const openSettings = (target: SettingsTarget = {}) => {
+    setSettingsTarget(target);
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setMobileTabsOpen(false);
@@ -2454,18 +2581,27 @@ export function createWindowStore() {
     const id = containerId ?? activeEditorId();
     updateContainer(id, { isBlank: false, title: "Untitled" });
     setFileLoadVersion((v) => v + 1);
-    queueMicrotask(() => editorFocusMap.get(id)?.());
+    queueMicrotask(() => editorHandles.get(id)?.focus());
   };
 
-  const openAddContainerModal = (paneId?: string) => {
-    setSearchModalOpen(false);
-    setCommandPaletteOpen(false);
-    setSettingsOpen(false);
-    setSessionModalOpen(false);
-    setShortcutsOpen(false);
-    setVaultSetupOpen(false);
-    setAddContainerPaneId(paneId ?? activePaneId());
+  const PANEL_TITLES: Record<PanelId, string> = {
+    left: "Left Panel",
+    center: "Main Panel",
+    right: "Right Panel",
+    bottom: "Bottom Panel",
   };
+  const openAddContainer = (paneId = activePaneId()) =>
+    setQuickPick({
+      placeholder: t("Add to {panel}…", { panel: t(PANEL_TITLES[panelOfPane(paneId)]) }),
+      items: containerCatalog().map((c) => ({
+        id: c.kind,
+        label: t(c.title),
+        detail: t(c.description ?? ""),
+        keywords: (c.keywords ?? []).join(" "),
+        icon: () => ContainerIcon({ kind: c.kind, size: 14 }),
+      })),
+      onPick: (kind) => openContainerKindInPane(paneId, kind),
+    });
 
   const openShortcuts = () => {
     setSearchModalOpen(false);
@@ -2503,17 +2639,17 @@ export function createWindowStore() {
       }
       if (res.sync_result) {
         setSyncStatus("ok");
-        setSyncMessage(res.sync_result.message);
-        showToast(res.sync_result.message);
+        setSyncMessage(describeSync(res.sync_result));
+        showToast(describeSync(res.sync_result));
       } else {
         setSyncStatus("idle");
         setSyncMessage(null);
-        showToast(`Vault ready (${res.info.state.mode})`);
+        showToast(t("Vault is ready"));
       }
       return res;
     } catch (err) {
       setSyncStatus("error");
-      setSyncMessage(String(err));
+      setSyncMessage(translateError(err));
       throw err;
     }
   };
@@ -2550,39 +2686,29 @@ export function createWindowStore() {
       }
       const res = await syncVaultNow(rootDir());
       setSyncStatus("ok");
-      setSyncMessage(res.message);
+      setSyncMessage(describeSync(res));
       await refreshVaultInfo();
 
       if (res.pulled > 0 || res.deleted_local > 0 || res.conflicts.length > 0) {
         await refreshTree();
-        // Reload active clean editor tab if its backing file changed
-        const active = activeEditorContainer();
-        if (active?.path && !active.dirty) {
-          try {
-            const latest = await readNote(active.path);
-            if (latest !== active.content) {
-              updateContainer(active.id, { content: latest, dirty: false });
-              setFileLoadVersion((v) => v + 1);
-            }
-          } catch {
-            // File may have been removed remotely
-          }
-        }
       }
 
       if (!silent || res.conflicts.length > 0 || res.pulled > 0 || res.pushed > 0) {
-        showToast(res.message);
+        showToast(describeSync(res));
       }
       return res;
     } catch (err) {
-      const msg = String(err);
+      const msg = translateError(err);
       setSyncStatus("error");
       setSyncMessage(msg);
       if (!silent) {
-        showToast(`Sync failed: ${msg}`);
+        showToast(t("Sync failed: {reason}", { reason: msg }));
       }
+      await refreshTree();
       return null;
     } finally {
+      // Also after a failure: it may have stopped halfway through pulling
+      await reconcileOpenNotes();
       syncInFlight = false;
     }
   };
@@ -2595,7 +2721,7 @@ export function createWindowStore() {
   const purgeTrash = async () => {
     const count = await purgeExpiredTrash();
     await refreshTrashCount();
-    showToast(count > 0 ? `Purged ${count}` : "Nothing to purge");
+    showToast(count > 0 ? t("Deleted {count}", { count }) : t("Nothing to purge"));
   };
 
   const refreshR2CredsStatus = async () => {
@@ -2614,31 +2740,65 @@ export function createWindowStore() {
   };
 
   const registerBuiltinCommands = () => {
-    const defs = [
+    const defs: NibCommand[] = [
       { id: "nib:save", title: "Save", category: "File", defaultKeybinding: "Mod-s", run: () => void saveActiveFile() },
-      { id: "nib:new-note", title: "New Note", category: "File", defaultKeybinding: "Mod-n", run: () => void createNewNote() },
-      { id: "nib:new-tab", title: "New Tab", category: "Container", defaultKeybinding: "Mod-t", run: () => openEmptyTab() },
+      { id: "nib:new-note", title: "New Note", category: "File", defaultKeybinding: "Mod-n", noRepeat: true, run: () => void createNewNote() },
+      { id: "nib:rename-note", title: "Rename Note", category: "File", defaultKeybinding: "F2", noRepeat: true, run: withNote(() => activeEditorHandle()?.editTitle()) },
+      { id: "nib:delete-note", title: "Delete Note", category: "File", defaultKeybinding: "Mod-Shift-Backspace", noRepeat: true, run: noteCommands.deleteNote },
+      { id: "nib:duplicate-note", title: "Duplicate Note", category: "File", defaultKeybinding: "Mod-Shift-d", noRepeat: true, run: noteCommands.duplicateNote },
+      { id: "nib:move-note", title: "Move Note to Folder", category: "File", noRepeat: true, run: noteCommands.moveNote },
+      { id: "nib:archive-note", title: "Archive or Unarchive Note", category: "File", noRepeat: true, run: noteCommands.toggleArchived },
+      { id: "nib:copy-path", title: "Copy Note Path", category: "File", run: withNote((path) => copyToClipboard(path, t("Copied path"))) },
+      { id: "nib:copy-relative-path", title: "Copy Note Path in Vault", category: "File", run: withNote((path) => copyToClipboard(toRelativePath(path), t("Copied path"))) },
+      { id: "nib:copy-content", title: "Copy Note Text", category: "File", run: () => void copyToClipboard(content(), t("Copied")) },
+      { id: "nib:reveal-note", title: "Reveal Note in Finder", category: "File", run: withNote((path) => revealItem(path)) },
+      { id: "nib:open-note-external", title: "Open Note in Default App", category: "File", run: withNote((path) => openExternal(path)) },
+      { id: "nib:open-note-window", title: "Open Note in New Window", category: "File", noRepeat: true, run: withNote((path) => openAnotherWindow(rootDir(), path)) },
+      { id: "nib:reveal-in-explorer", title: "Reveal Note in Explorer", category: "File", run: withNote((path) => revealInExplorer(path)) },
+      { id: "nib:go-back", title: "Go Back", category: "Navigate", defaultKeybinding: "Ctrl--", run: () => void history.goBack() },
+      { id: "nib:go-forward", title: "Go Forward", category: "Navigate", defaultKeybinding: "Ctrl-Shift--", run: () => void history.goForward() },
+      { id: "nib:next-heading", title: "Go to Next Heading", category: "Navigate", when: "editor", run: edit(md.goToHeading(1)) },
+      { id: "nib:prev-heading", title: "Go to Previous Heading", category: "Navigate", when: "editor", run: edit(md.goToHeading(-1)) },
+      { id: "nib:toggle-bold", title: "Bold", category: "Format", defaultKeybinding: "Mod-b", when: "editor", run: edit(md.toggleMark("**")) },
+      { id: "nib:toggle-italic", title: "Italic", category: "Format", defaultKeybinding: "Mod-i", when: "editor", run: edit(md.toggleMark("*")) },
+      { id: "nib:toggle-strikethrough", title: "Strikethrough", category: "Format", defaultKeybinding: "Mod-Shift-x", when: "editor", run: edit(md.toggleMark("~~")) },
+      { id: "nib:toggle-code", title: "Inline Code", category: "Format", defaultKeybinding: "Mod-e", when: "editor", run: edit(md.toggleMark("`")) },
+      ...[1, 2, 3, 4, 5, 6].map((level) => ({
+        id: `nib:heading-${level}`, title: `Heading ${level}`, category: "Format", defaultKeybinding: `Mod-Alt-${level}`, when: "editor", run: edit(md.toggleHeading(level)),
+      })),
+      { id: "nib:toggle-task", title: "Task: Add, Check or Uncheck", category: "Format", defaultKeybinding: "Mod-l", when: "editor", run: edit(md.toggleTask) },
+      { id: "nib:toggle-bullet-list", title: "Bullet List", category: "Format", defaultKeybinding: "Mod-Shift-8", when: "editor", run: edit(md.toggleBulletList) },
+      { id: "nib:toggle-numbered-list", title: "Numbered List", category: "Format", defaultKeybinding: "Mod-Shift-7", when: "editor", run: edit(md.toggleNumberedList) },
+      { id: "nib:toggle-quote", title: "Quote", category: "Format", defaultKeybinding: "Mod-Shift-9", when: "editor", run: edit(md.toggleQuote) },
+      { id: "nib:insert-link", title: "Insert Link", category: "Insert", defaultKeybinding: "Mod-Shift-k", when: "editor", run: edit(md.insertLink) },
+      { id: "nib:insert-code-block", title: "Insert Code Block", category: "Insert", when: "editor", run: edit(md.insertCodeBlock) },
+      { id: "nib:insert-divider", title: "Insert Divider", category: "Insert", when: "editor", run: edit(md.insertText(() => "\n\n---\n\n")) },
+      { id: "nib:insert-date", title: "Insert Date", category: "Insert", when: "editor", run: edit(md.insertText(() => localDate())) },
+      { id: "nib:insert-time", title: "Insert Time", category: "Insert", when: "editor", run: edit(md.insertText(() => localTime())) },
+      { id: "nib:close-other-tabs", title: "Close Other Tabs", category: "Container", run: () => void closeOtherTabs(activeEditorId()) },
+      { id: "nib:reopen-tab", title: "Reopen Closed Tab", category: "Container", run: () => void reopenClosedTab() },
+      { id: "nib:new-tab", title: "New Tab", category: "Container", defaultKeybinding: "Mod-t", noRepeat: true, run: () => openEmptyTab() },
       { id: "nib:close-tab", title: "Close Tab", category: "Container", defaultKeybinding: "Mod-w", run: () => void closeTab() },
-      { id: "nib:close-window-session", title: "Close Window (Save Session)", category: "Session", defaultKeybinding: "Mod-Shift-w", run: () => void closeWindowWithSession() },
+      { id: "nib:close-window-session", title: "Close Window (Save Session)", category: "Session", defaultKeybinding: "Mod-Shift-w", noRepeat: true, run: () => void closeWindowWithSession() },
       { id: "nib:sessions", title: "Sessions", category: "Session", defaultKeybinding: "Mod-Shift-l", run: () => openSessionModal() },
       { id: "nib:session-save", title: "Save Session Snapshot", category: "Session", run: () => void saveCurrentSessionSnapshot() },
       { id: "nib:session-restore-last", title: "Restore Last Session", category: "Session", run: () => void restoreLastSession() },
-      { id: "nib:next-tab", title: "Next Container", category: "Container", defaultKeybinding: "Mod-Shift-]", run: () => nextTab() },
-      { id: "nib:prev-tab", title: "Previous Container", category: "Container", defaultKeybinding: "Mod-Shift-[", run: () => prevTab() },
+      { id: "nib:next-tab", title: "Next Container", category: "Container", keys: ["Mod-Shift-]", "Ctrl-Tab"], run: () => nextTab() },
+      { id: "nib:prev-tab", title: "Previous Container", category: "Container", keys: ["Mod-Shift-[", "Ctrl-Shift-Tab"], run: () => prevTab() },
       { id: "nib:move-container-next-pane", title: "Move Container to Next Pane", category: "Container", run: () => moveActiveContainerToNextPane() },
-      { id: "nib:add-container", title: "Add Container", category: "Container", run: () => openAddContainerModal() },
+      { id: "nib:add-container", title: "Add Container", category: "Container", run: () => openAddContainer() },
       { id: "nib:remove-container", title: "Remove Container", category: "Container", run: () => void removeContainer() },
-      { id: "nib:split-pane", title: "Split Pane Right", category: "Pane", defaultKeybinding: "Mod-\\", run: () => splitPane(undefined, "horizontal") },
-      { id: "nib:split-pane-vertical", title: "Split Pane Down", category: "Pane", defaultKeybinding: "Mod-Alt-\\", run: () => splitPane(undefined, "vertical") },
-      { id: "nib:close-pane", title: "Close Pane", category: "Pane", defaultKeybinding: "Mod-Shift-\\", run: () => void closePane() },
+      { id: "nib:split-pane", title: "Split Pane Right", category: "Pane", defaultKeybinding: "Mod-\\", noRepeat: true, run: () => splitPane(undefined, "horizontal") },
+      { id: "nib:split-pane-vertical", title: "Split Pane Down", category: "Pane", defaultKeybinding: "Mod-Alt-\\", noRepeat: true, run: () => splitPane(undefined, "vertical") },
+      { id: "nib:close-pane", title: "Close Pane", category: "Pane", defaultKeybinding: "Mod-Shift-\\", noRepeat: true, run: () => void closePane() },
       { id: "nib:focus-next-pane", title: "Focus Next Pane", category: "Pane", defaultKeybinding: "Mod-Alt-Right", run: () => focusAdjacentPane(1) },
       { id: "nib:focus-prev-pane", title: "Focus Previous Pane", category: "Pane", defaultKeybinding: "Mod-Alt-Left", run: () => focusAdjacentPane(-1) },
       { id: "nib:focus-pane-left", title: "Focus Pane Left", category: "Pane", run: () => focusPaneDirection("left") },
       { id: "nib:focus-pane-right", title: "Focus Pane Right", category: "Pane", run: () => focusPaneDirection("right") },
       { id: "nib:focus-pane-up", title: "Focus Pane Up", category: "Pane", run: () => focusPaneDirection("up") },
       { id: "nib:focus-pane-down", title: "Focus Pane Down", category: "Pane", run: () => focusPaneDirection("down") },
-      { id: "nib:new-window", title: "New Window", category: "Window", defaultKeybinding: "Mod-Shift-n", run: () => void openAnotherWindow() },
-      { id: "nib:open-folder", title: "Open Folder", category: "File", defaultKeybinding: "Mod-o", run: () => void openFolderPicker() },
+      { id: "nib:new-window", title: "New Window", category: "Window", defaultKeybinding: "Mod-Shift-n", noRepeat: true, run: () => void openAnotherWindow() },
+      { id: "nib:open-folder", title: "Open Folder", category: "File", defaultKeybinding: "Mod-o", noRepeat: true, run: () => void openFolderPicker() },
       { id: "nib:toggle-left-panel", title: "Toggle Left Side Panel", category: "Panel", defaultKeybinding: "Mod-Shift-s", run: () => void togglePanel("left") },
       { id: "nib:toggle-right-panel", title: "Toggle Right Side Panel", category: "Panel", defaultKeybinding: "Mod-Shift-.", run: () => void togglePanel("right") },
       { id: "nib:toggle-bottom-panel", title: "Toggle Bottom Panel", category: "Panel", defaultKeybinding: "Mod-Shift-b", run: () => void togglePanel("bottom") },
@@ -2650,8 +2810,9 @@ export function createWindowStore() {
       { id: "nib:resize-panel-down", title: "Resize Panel: Down", category: "Panel", defaultKeybinding: "Ctrl-Alt-j", run: () => resizeFocusedPanel("down") },
       { id: "nib:focus-explorer", title: "Focus Explorer", category: "Container", run: () => focusKind("explorer") },
       { id: "nib:focus-properties", title: "Focus Properties", category: "Container", run: () => focusKind("properties") },
-      { id: "nib:toggle-explorer-hidden", title: "Toggle Hidden Files", category: "Explorer", run: () => void toggleExplorerHidden() },
-      { id: "nib:toggle-explorer-ignored", title: "Toggle Gitignored Files", category: "Explorer", run: () => void toggleExplorerIgnored() },
+      { id: "nib:toggle-explorer-hidden", title: "Show or Hide Hidden Files", category: "Explorer", run: () => void toggleExplorerSetting("show_hidden") },
+      { id: "nib:toggle-explorer-ignored", title: "Show or Hide Gitignored Files", category: "Explorer", run: () => void toggleExplorerSetting("show_ignored") },
+      { id: "nib:toggle-archived", title: "Show or Hide Archived Notes", category: "Explorer", run: () => void toggleExplorerSetting("show_archived") },
       { id: "nib:explorer-change-dir", title: "Explorer: Change Directory", category: "Explorer", run: () => openChangeDirModal() },
       { id: "nib:explorer-up-dir", title: "Explorer: Parent Directory", category: "Explorer", run: () => void explorerGoUp() },
       { id: "nib:explorer-reset-dir", title: "Explorer: Reset to Workspace Root", category: "Explorer", run: () => resetExplorerDirectory() },
@@ -2878,7 +3039,7 @@ export function createWindowStore() {
 
   const attachPluginHost = () =>
     pluginRegistry.attachHost({
-      getEditorView: () => null,
+      getEditorView: () => activeEditorHandle()?.view ?? null,
       getContent: () => content(),
       setContent: (next) => onEditorContentChange(next),
       getRootDir: () => rootDir(),
@@ -2935,9 +3096,7 @@ export function createWindowStore() {
     shortcutsOpen,
     setShortcutsOpen,
     openShortcuts,
-    addContainerPaneId,
-    setAddContainerPaneId,
-    openAddContainerModal,
+    openAddContainer,
     changeDirModalOpen,
     setChangeDirModalOpen,
     openChangeDirModal,
@@ -3004,8 +3163,10 @@ export function createWindowStore() {
     togglePanelVisibility,
     mobileTabsOpen,
     setMobileTabsOpen,
-    registerEditorFocus,
-    unregisterEditorFocus,
+    registerEditor,
+    unregisterEditor,
+    editActiveTitle: () => activeEditorHandle()?.editTitle(),
+    activeEditorView: () => activeEditorHandle()?.view ?? null,
     selectContainer,
     moveContainerToPane,
     moveContainerToPanel,
@@ -3063,6 +3224,8 @@ export function createWindowStore() {
     registerBuiltinCommands,
     loadFolder,
     refreshTree,
+    reconcileOpenNotes,
+    restoreMissingNote,
     openFile,
     openFileInNewTab,
     openFileInSplit,
@@ -3083,10 +3246,19 @@ export function createWindowStore() {
     isBinaryFileName,
     isPathManuallyHidden,
     isExtensionHidden,
-    toggleExplorerHidden,
-    toggleExplorerIgnored,
+    toggleExplorerSetting,
+    keymap,
+    containerSetting,
+    setContainerSetting,
+    settingsTarget,
+    quickPick,
+    setQuickPick,
+    revealRequest,
+    revealInExplorer,
+    history,
+    setArchived: noteCommands.setArchived,
+    noteCommands,
     toggleHiddenPath,
-    toggleHiddenExtension,
     deleteItem,
     openFolderPicker,
     openAnotherWindow,

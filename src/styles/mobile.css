@@ -1,0 +1,979 @@
+/* Phone and tablet shell: the note fills the screen, controls float over it as glass */
+
+.nib-glass {
+  background: color-mix(in srgb, var(--nib-bg) 66%, transparent);
+  backdrop-filter: blur(20px) saturate(190%);
+  -webkit-backdrop-filter: blur(20px) saturate(190%);
+  box-shadow:
+    0 8px 28px rgb(0 0 0 / 0.11),
+    0 1px 3px rgb(0 0 0 / 0.05),
+    inset 0 0 0 0.5px var(--nib-border-strong),
+    inset 0 1px 0.5px var(--nib-glass-highlight);
+}
+
+.nib-round-btn {
+  appearance: none;
+  border: none;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nib-text);
+  transition: transform 160ms var(--nib-ease-ios);
+}
+
+.nib-round-btn.is-large {
+  width: 48px;
+  height: 48px;
+}
+
+.nib-round-btn.is-done {
+  background: var(--nib-text);
+  color: var(--nib-bg);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
+}
+
+.nib-round-btn:active {
+  transform: scale(0.92);
+}
+
+.nib-segments {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+}
+
+.nib-segments button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  font-family: var(--nib-font-sans);
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 999px;
+  transition:
+    background 200ms ease,
+    color 200ms ease;
+}
+
+.nib-segments button.is-selected {
+  background: var(--nib-segment-selected);
+  color: var(--nib-text);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.1);
+}
+
+:root {
+  --nib-segment-selected: #ffffff;
+}
+
+:root[data-theme="dark"] {
+  --nib-segment-selected: rgb(255 255 255 / 0.16);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nib-segment-selected: rgb(255 255 255 / 0.16);
+  }
+}
+
+/* The last note opens within a moment, so the empty tab before it stays out of sight */
+html[data-platform="mobile"] .nib-shell.is-booting {
+  visibility: hidden;
+}
+
+/* --- Top: sidebar on the left, sync or Done on the right --- */
+.nib-topbar {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 35;
+  display: flex;
+  justify-content: space-between;
+  padding: calc(6px + var(--nib-safe-top)) calc(16px + var(--nib-safe-right)) 0
+    calc(16px + var(--nib-safe-left));
+  pointer-events: none;
+}
+
+/* Text scrolling up fades out before it reaches the clock and battery */
+.nib-topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: calc(var(--nib-safe-top) + 28px);
+  background: linear-gradient(var(--nib-bg) 45%, transparent);
+}
+
+.nib-topbar button {
+  pointer-events: auto;
+  transition:
+    transform 260ms var(--nib-ease-ios),
+    opacity 200ms ease,
+    visibility 260ms;
+}
+
+.nib-topbar-right {
+  position: relative;
+  width: 44px;
+}
+
+.nib-topbar-right > button {
+  position: absolute;
+  inset: 0;
+}
+
+.nib-topbar-done {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.7);
+}
+
+body.nib-keyboard-open .nib-topbar-done {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+}
+
+body.nib-keyboard-open .nib-topbar-sync {
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* --- Bottom bar, measured from Safari on iOS 27: 48pt controls resting on the safe area --- */
+.nib-bar {
+  --nib-bar-ms: 340ms;
+  position: fixed;
+  left: 50%;
+  bottom: max(12px, var(--nib-safe-bottom));
+  z-index: 36;
+  width: min(480px, 100vw - 2 * max(28px, var(--nib-safe-left), var(--nib-safe-right)));
+  height: 48px;
+  transform: translateX(-50%);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    opacity var(--nib-kb-ms) var(--nib-ease-ios),
+    transform var(--nib-kb-ms) var(--nib-ease-ios);
+}
+
+.nib-bar button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--nib-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nib-bar button:disabled {
+  color: var(--nib-text-tertiary);
+  opacity: 0.55;
+}
+
+.nib-bar-back,
+.nib-bar-circle,
+.nib-bar-pill {
+  position: absolute;
+  top: 0;
+  height: 48px;
+  border-radius: 999px;
+}
+
+.nib-bar-back,
+.nib-bar-circle {
+  transition:
+    width var(--nib-bar-ms) var(--nib-ease-ios),
+    transform var(--nib-bar-ms) var(--nib-ease-ios),
+    opacity 180ms ease;
+}
+
+.nib-bar-back {
+  left: 0;
+  width: 48px;
+  display: flex;
+  overflow: hidden;
+}
+
+.nib-bar-back button {
+  flex: 0 0 48px;
+}
+
+/* Forward joins in once there is somewhere to go */
+.nib-bar-back.has-forward {
+  width: 92px;
+}
+
+.nib-bar-back.has-forward button {
+  flex-basis: 46px;
+}
+
+.nib-bar .nib-bar-circle {
+  right: 0;
+  width: 48px;
+}
+
+.nib-bar-pill {
+  left: 56px;
+  right: 56px;
+  display: flex;
+  overflow: hidden;
+  transition:
+    left var(--nib-bar-ms) var(--nib-ease-ios),
+    right var(--nib-bar-ms) var(--nib-ease-ios),
+    height var(--nib-bar-ms) var(--nib-ease-ios),
+    transform var(--nib-bar-ms) var(--nib-ease-ios);
+}
+
+.nib-bar-back.has-forward + .nib-bar-pill {
+  left: 100px;
+}
+
+.nib-bar-side {
+  flex: 0 0 46px;
+  transition:
+    flex-basis var(--nib-bar-ms) var(--nib-ease-ios),
+    opacity 160ms ease;
+}
+
+.nib-bar-title {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--nib-font-sans);
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.nib-bar-title span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: transform var(--nib-bar-ms) var(--nib-ease-ios);
+}
+
+.nib-bar-title .is-missing,
+.nib-card-title.is-missing {
+  text-decoration: line-through;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-bar-progress {
+  position: absolute;
+  inset: auto 22px 0;
+  height: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.nib-bar-progress.is-busy {
+  opacity: 1;
+}
+
+.nib-bar-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--nib-text-secondary);
+  animation: nib-bar-busy 1.1s ease-in-out infinite;
+}
+
+@keyframes nib-bar-busy {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Reading down: only the title is left, close to the edge */
+body.nib-bar-compact .nib-bar-back {
+  transform: translate(60px, 18px) scale(0.5);
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.nib-bar-compact .nib-bar-circle {
+  transform: translate(-60px, 18px) scale(0.5);
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.nib-bar-compact .nib-bar-back + .nib-bar-pill {
+  left: calc(50% - var(--nib-pill-compact, 120px) / 2);
+  right: calc(50% - var(--nib-pill-compact, 120px) / 2);
+  height: 32px;
+  transform: translateY(clamp(8px, 100vh, 30px));
+}
+
+body.nib-bar-compact .nib-bar-side {
+  flex-basis: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+body.nib-bar-compact .nib-bar-title span {
+  overflow: visible;
+  transform: scale(0.76);
+}
+
+body.nib-bar-compact .nib-topbar button {
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-14px) scale(0.9);
+}
+
+body.nib-keyboard-open .nib-bar {
+  opacity: 0;
+  transform: translate(-50%, 24px);
+  pointer-events: none;
+}
+
+/* --- A note as a still page --- */
+.nib-page {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--nib-bg);
+  color: var(--nib-text);
+  font-family: var(--nib-font-sans);
+  font-size: var(--nib-editor-font-size);
+  line-height: var(--nib-editor-line-height);
+  text-align: left;
+}
+
+.nib-page-snapshot {
+  display: flex;
+  height: 100%;
+}
+
+.nib-page-snapshot .nib-editor-scroll-shell {
+  overflow: hidden !important;
+}
+
+.nib-page-blank {
+  padding-top: 40vh;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-page-drawn {
+  padding: calc(64px + var(--nib-safe-top)) max(20px, var(--nib-safe-right)) 0
+    max(20px, var(--nib-safe-left));
+}
+
+.nib-page-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
+  padding-bottom: 10px;
+}
+
+.nib-page-line {
+  overflow-wrap: anywhere;
+}
+
+.nib-page-line.is-h1,
+.nib-page-line.is-h2,
+.nib-page-line.is-h3,
+.nib-page-line.is-h4,
+.nib-page-line.is-h5,
+.nib-page-line.is-h6 {
+  font-weight: 700;
+}
+
+.nib-page-line.is-h1 {
+  font-size: 1.5em;
+}
+
+.nib-page-line.is-h2 {
+  font-size: 1.3em;
+}
+
+.nib-page-line.is-h3 {
+  font-size: 1.15em;
+}
+
+.nib-page-line.is-item,
+.nib-page-line.is-task {
+  position: relative;
+  padding-left: 24px;
+}
+
+.nib-page-line.is-item::before,
+.nib-page-line.is-task::before {
+  content: "•";
+  position: absolute;
+  left: 6px;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-page-line.is-task::before {
+  content: "";
+  left: 0;
+  top: 0.45em;
+  width: 13px;
+  height: 13px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--nib-text-tertiary);
+}
+
+.nib-page-line.is-done {
+  color: var(--nib-text-tertiary);
+  text-decoration: line-through;
+}
+
+.nib-page-line.is-quote {
+  color: var(--nib-text-secondary);
+  padding-left: 14px;
+}
+
+.nib-page-line.is-code {
+  font-family: var(--nib-font-mono);
+  font-size: 0.86em;
+  white-space: pre;
+  background: var(--nib-code-bg);
+  padding: 0 12px;
+}
+
+.nib-page-line.is-rule {
+  height: 1px;
+  margin: 14px 0;
+  background: var(--nib-border-strong);
+}
+
+.nib-swipe-neighbor {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  transform: translate3d(100vw, 0, 0);
+  will-change: transform;
+}
+
+/* --- Tab overview --- */
+html[data-platform="mobile"] .nib-shell {
+  background: var(--nib-overview-bg);
+}
+
+:root {
+  --nib-overview-bg: #e9e9ee;
+}
+
+:root[data-theme="dark"] {
+  --nib-overview-bg: #000000;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --nib-overview-bg: #000000;
+  }
+}
+
+.nib-center-col {
+  overflow: hidden;
+}
+
+.nib-overview {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  transition: background 320ms ease;
+}
+
+.nib-overview.is-shown {
+  background: var(--nib-overview-bg);
+}
+
+.nib-overview-top,
+.nib-overview-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 240ms ease,
+    transform 360ms var(--nib-ease-ios);
+}
+
+.nib-overview-top {
+  top: 0;
+  padding: calc(6px + var(--nib-safe-top)) calc(16px + var(--nib-safe-right)) 14px
+    calc(16px + var(--nib-safe-left));
+  background: linear-gradient(var(--nib-overview-bg) 62%, transparent);
+  transform: translateY(-12px);
+}
+
+.nib-overview-bottom {
+  bottom: 0;
+  justify-content: center;
+  gap: 28px;
+  padding: 20px 24px max(12px, var(--nib-safe-bottom));
+  background: linear-gradient(transparent, var(--nib-overview-bg) 70%);
+  transform: translateY(16px);
+}
+
+.nib-overview.is-shown .nib-overview-top,
+.nib-overview.is-shown .nib-overview-bottom {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+.nib-overview-search {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nib-text-secondary);
+}
+
+.nib-overview-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--nib-text);
+  font-family: var(--nib-font-sans);
+}
+
+.nib-overview-bottom .nib-segments {
+  height: 48px;
+  box-sizing: border-box;
+  padding: 4px;
+}
+
+.nib-overview-bottom .nib-segments button {
+  height: 40px;
+  padding: 0 16px;
+  font-size: 16px;
+}
+
+.nib-overview-grid {
+  --nib-card-gap: 16px;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  align-content: start;
+  gap: 14px var(--nib-card-gap);
+  padding: calc(64px + var(--nib-safe-top)) calc(16px + var(--nib-safe-right))
+    calc(84px + max(12px, var(--nib-safe-bottom))) calc(16px + var(--nib-safe-left));
+  scroll-padding-block: calc(64px + var(--nib-safe-top)) 120px;
+}
+
+@media (orientation: landscape) {
+  .nib-overview-grid {
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  }
+
+  .nib-card .nib-card-page {
+    aspect-ratio: 3 / 2;
+  }
+}
+
+.nib-card {
+  position: relative;
+  min-width: 0;
+  transition: opacity 260ms ease;
+}
+
+.nib-overview:not(.is-shown) .nib-card:not(:has(.is-zooming)) {
+  opacity: 0;
+}
+
+.nib-card:has(.is-zooming) {
+  z-index: 4;
+}
+
+.nib-card-page {
+  /* How much of the page's top (clock, buttons) the card leaves out */
+  --nib-card-crop: calc(var(--nib-safe-top) * 0.6 + 40px);
+  appearance: none;
+  border: none;
+  padding: 0;
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 177 / 249;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--nib-bg);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 0.1);
+  transform-origin: 0 0;
+}
+
+.nib-card-page.is-zooming {
+  box-shadow: none;
+  will-change: transform;
+}
+
+.nib-card-page .nib-page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transform: scale(var(--nib-card-scale, 0.44)) translateY(calc(-1 * var(--nib-card-crop)));
+  pointer-events: none;
+}
+
+.nib-card-close {
+  appearance: none;
+  border: none;
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--nib-text) 9%, var(--nib-bg));
+  color: var(--nib-text-secondary);
+  transition: opacity 160ms ease;
+}
+
+/* A finger is wider than the button looks */
+.nib-card-close::after {
+  content: "";
+  position: absolute;
+  inset: -9px;
+}
+
+.nib-card:has(.is-zooming) .nib-card-close,
+.nib-card:has(.is-zooming) .nib-card-title {
+  opacity: 0;
+}
+
+.nib-card-title {
+  padding: 7px 6px 0;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nib-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity 160ms ease;
+}
+
+/* --- Side panel --- */
+.nib-mobile-drawer-wrap {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 70;
+  width: calc(min(84vw, 340px) + var(--nib-safe-left));
+  padding: 8px 0 8px 8px;
+  box-sizing: border-box;
+  transform: translate3d(-100%, 0, 0);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.nib-mobile-drawer-wrap.is-open,
+.nib-mobile-drawer-wrap.is-swiping {
+  pointer-events: auto;
+}
+
+.nib-mobile-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgb(0 0 0 / 0.26);
+  opacity: 0;
+  pointer-events: none;
+  will-change: opacity;
+}
+
+.nib-mobile-drawer-backdrop.is-open,
+.nib-mobile-drawer-backdrop.is-swiping {
+  pointer-events: auto;
+}
+
+.nib-drawer {
+  position: relative;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: max(8px, var(--nib-safe-top) - 8px) 0 0 var(--nib-safe-left);
+  /* Follows the corners of the screen, or stays small where the screen has none */
+  border-radius: clamp(18px, var(--nib-safe-bottom) * 1.35, 46px);
+  background: var(--nib-sidebar-bg);
+  overflow: hidden;
+  color: var(--nib-text);
+  font-family: var(--nib-font-sans);
+  box-shadow: 0 0 0 0.5px var(--nib-border);
+}
+
+.nib-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 10px 8px 20px;
+}
+
+.nib-drawer-header h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-drawer-icon-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  flex: 0 0 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.nib-drawer-search {
+  appearance: none;
+  border: none;
+  flex-shrink: 0;
+  margin: 0 14px;
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--nib-surface-control);
+  color: var(--nib-text-secondary);
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.nib-drawer-segments {
+  flex-shrink: 0;
+  margin: 10px 14px 0;
+  background: var(--nib-surface-control);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nib-drawer-segments button {
+  flex: 1 0 auto;
+  height: 32px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.nib-drawer-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-top: 8px;
+}
+
+.nib-drawer .nib-sidebar-search-wrap {
+  display: none;
+}
+
+.nib-drawer .nib-tree,
+.nib-drawer .nib-properties-panel {
+  padding: 2px 10px calc(76px + var(--nib-kb));
+}
+
+.nib-drawer .nib-tree-item {
+  height: 42px;
+  font-size: 16px;
+  border-radius: 12px;
+}
+
+.nib-drawer .nib-inline-create-row {
+  padding: 2px 14px 8px;
+}
+
+.nib-drawer .nib-inline-input {
+  height: 40px;
+  padding: 0 13px;
+  border-radius: 12px;
+}
+
+.nib-drawer .nib-prop-name,
+.nib-drawer .nib-prop-value {
+  min-height: 42px;
+  padding: 0 8px;
+  border-radius: 12px;
+}
+
+.nib-drawer .nib-prop-row {
+  border-radius: 12px;
+}
+
+.nib-drawer .nib-prop-chip {
+  height: 28px;
+  padding: 0 6px 0 11px;
+  font-size: 14px;
+}
+
+.nib-drawer .nib-prop-chip button {
+  padding: 5px;
+}
+
+.nib-drawer .nib-prop-add {
+  height: 42px;
+  font-size: 16px;
+  padding: 0 12px 0 8px;
+}
+
+.nib-drawer-actions {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  border-radius: 999px;
+  padding: 0 4px;
+  transition:
+    opacity var(--nib-kb-ms) ease,
+    transform var(--nib-kb-ms) var(--nib-ease-ios);
+}
+
+.nib-drawer-actions button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text);
+  width: 50px;
+  height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body.nib-keyboard-open .nib-drawer-actions {
+  opacity: 0;
+  transform: translateY(20px);
+  pointer-events: none;
+}
+
+/* --- Menus --- */
+.nib-context-catcher {
+  position: fixed;
+  inset: 0;
+  z-index: 299;
+}
+
+html[data-platform="mobile"] .nib-context-menu {
+  /* Read by ContextMenu.tsx as the distance to keep from each edge of the screen */
+  scroll-margin: calc(var(--nib-safe-top) + 8px) calc(var(--nib-safe-right) + 14px)
+    max(16px, var(--nib-safe-bottom)) calc(var(--nib-safe-left) + 14px);
+  box-sizing: border-box;
+  width: 252px;
+  max-width: none;
+  max-height: calc(100vh - var(--nib-safe-top) - var(--nib-safe-bottom) - 24px);
+  overflow-y: auto;
+  padding: 8px;
+  gap: 0;
+  border: none;
+  border-radius: 30px;
+  background: color-mix(in srgb, var(--nib-bg) 80%, transparent);
+  backdrop-filter: blur(30px) saturate(190%);
+  -webkit-backdrop-filter: blur(30px) saturate(190%);
+  box-shadow:
+    0 16px 50px rgb(0 0 0 / 0.2),
+    inset 0 0 0 0.5px var(--nib-border-strong),
+    inset 0 1px 0.5px var(--nib-glass-highlight);
+  animation: nib-menu-in 280ms cubic-bezier(0.2, 0.9, 0.25, 1.06);
+}
+
+html[data-platform="mobile"] .nib-context-menu.is-closing {
+  animation: nib-menu-out 160ms ease-in forwards;
+  pointer-events: none;
+}
+
+@keyframes nib-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+@keyframes nib-menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+html[data-platform="mobile"] .nib-context-item {
+  min-height: 44px;
+  padding: 0 14px;
+  gap: 12px;
+  font-size: 17px;
+  border-radius: 22px;
+}
+
+html[data-platform="mobile"] .nib-context-item:active:not(:disabled) {
+  background: var(--nib-sidebar-hover);
+}
+
+html[data-platform="mobile"] .nib-context-ico {
+  width: 24px;
+}
+
+html[data-platform="mobile"] .nib-context-ico svg {
+  width: 19px;
+  height: 19px;
+}
+
+html[data-platform="mobile"] .nib-context-sep {
+  margin: 6px 14px;
+}
+
+html[data-animations="off"] :is(.nib-bar, .nib-bar *, .nib-overview, .nib-overview *, .nib-drawer-actions) {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nib-bar,
+  .nib-bar *,
+  .nib-overview,
+  .nib-overview * {
+    transition: none !important;
+  }
+}

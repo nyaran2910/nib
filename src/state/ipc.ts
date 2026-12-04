@@ -1,6 +1,8 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { confirm, open } from "@tauri-apps/plugin-dialog";
+import { t, type LanguageSetting } from "../i18n";
+import type { NibKeymapPreset, NibSettingValue } from "../plugins/types";
 
 export type SearchMode = "omni" | "files" | "content" | "tags";
 
@@ -56,16 +58,15 @@ export interface UiVisibilityConfig {
   show_sidebar_search: boolean;
 }
 
-export interface ExplorerConfig {
-  keymap_mode: "vim" | "emacs" | "standard" | string;
-  show_hidden: boolean;
-  show_ignored: boolean;
-  hidden_extensions: string[];
-  hidden_paths: string[];
+export interface KeyOverride {
+  keys: string[];
+  when?: string | null;
 }
 
-export interface PropertiesConfig {
-  keymap_mode: "vim" | "standard" | string;
+export interface KeymapConfig {
+  preset: NibKeymapPreset | string;
+  /** Command ID -> its keys instead of the preset's */
+  bindings: Record<string, KeyOverride>;
 }
 
 export interface SessionConfig {
@@ -189,14 +190,15 @@ export interface UploadedAsset {
 export interface AppConfig {
   default_directory?: string | null;
   startup_behavior: "empty" | "last_note" | string;
+  language: LanguageSetting;
   editor: EditorConfig;
   appearance: AppearanceConfig;
   ui: UiVisibilityConfig;
   statusbar: StatusBarConfig;
-  explorer: ExplorerConfig;
-  properties: PropertiesConfig;
+  /** Container kind -> its settings; the container declares them */
+  containers: Record<string, Record<string, NibSettingValue>>;
   session: SessionConfig;
-  keybindings: Record<string, string>;
+  keymap: KeymapConfig;
   storage: StorageConfig;
 }
 
@@ -218,6 +220,10 @@ export interface FileNode {
   is_dir: boolean;
   is_hidden?: boolean;
   is_ignored?: boolean;
+  /** Last modification in Unix milliseconds */
+  modified?: number;
+  /** Carries the archive tag */
+  is_archived?: boolean;
   children: FileNode[];
 }
 
@@ -265,10 +271,11 @@ export interface TrashEntry {
 export const DEFAULT_CONFIG: AppConfig = {
   default_directory: null,
   startup_behavior: "empty",
+  language: "system",
   editor: {
-    vim_mode: true,
+    vim_mode: false,
     render_mode: "rich",
-    line_number_mode: "relative",
+    line_number_mode: "off",
     editor_width: "centered",
     font_family:
       "ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Segoe UI', Roboto, 'Inter', sans-serif",
@@ -319,55 +326,13 @@ export const DEFAULT_CONFIG: AppConfig = {
       { id: "settings", visible: true, align: "right" },
     ],
   },
-  explorer: {
-    keymap_mode: "vim",
-    show_hidden: false,
-    show_ignored: false,
-    hidden_extensions: [],
-    hidden_paths: [],
-  },
-  properties: {
-    keymap_mode: "vim",
-  },
+  containers: {},
   session: {
     auto_save_interval_min: 0,
     ring_buffer_size: 8,
     restore_on_startup: true,
   },
-  keybindings: {
-    "nib:save": "Mod-s",
-    "nib:new-note": "Mod-n",
-    "nib:new-tab": "Mod-t",
-    "nib:close-tab": "Mod-w",
-    "nib:close-window-session": "Mod-Shift-w",
-    "nib:sessions": "Mod-Shift-l",
-    "nib:next-tab": "Mod-Shift-]",
-    "nib:prev-tab": "Mod-Shift-[",
-    "nib:split-pane": "Mod-\\",
-    "nib:split-pane-vertical": "Mod-Alt-\\",
-    "nib:close-pane": "Mod-Shift-\\",
-    "nib:focus-next-pane": "Mod-Alt-Right",
-    "nib:focus-prev-pane": "Mod-Alt-Left",
-    "nib:new-window": "Mod-Shift-n",
-    "nib:open-folder": "Mod-o",
-    "nib:toggle-left-panel": "Mod-Shift-s",
-    "nib:toggle-right-panel": "Mod-Shift-.",
-    "nib:toggle-bottom-panel": "Mod-Shift-b",
-    "nib:resize-panel-left": "Ctrl-Alt-h",
-    "nib:resize-panel-right": "Ctrl-Alt-l",
-    "nib:resize-panel-up": "Ctrl-Alt-k",
-    "nib:resize-panel-down": "Ctrl-Alt-j",
-    "nib:toggle-vim": "Mod-Shift-v",
-    "nib:cycle-render-mode": "Mod-Shift-m",
-    "nib:open-settings": "Mod-,",
-    "nib:command-palette": "Mod-Shift-p",
-    "nib:search-omni": "Mod-k",
-    "nib:search-files": "Mod-Shift-o",
-    "nib:search-content": "Mod-Shift-f",
-    "nib:search-tags": "Mod-Shift-t",
-    "nib:sync-now": "Mod-Shift-g",
-    "nib:shortcuts": "Mod-/",
-  },
+  keymap: { preset: "default", bindings: {} },
   storage: {
     provider: "local_folder",
     local_images_dir: "images",
@@ -473,9 +438,21 @@ export async function readNote(path: string): Promise<string> {
   return invoke<string>("read_note", { path });
 }
 
-export async function writeNote(path: string, content: string): Promise<void> {
+export async function setMenuLanguage(language: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke("write_note", { path, content });
+  return invoke("set_menu_language", { language });
+}
+
+/** Returns the note's current content, or null when the file no longer exists. */
+export async function rereadNote(path: string): Promise<string | null> {
+  if (!isTauriRuntime()) return "";
+  return invoke<string | null>("reread_note", { path });
+}
+
+/** Returns false when the file was deleted elsewhere; pass `create` to write it anyway. */
+export async function writeNote(path: string, content: string, create = false): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("write_note", { path, content, create });
 }
 
 export async function createNote(dirPath: string, fileName: string): Promise<string> {
@@ -666,12 +643,18 @@ export async function pickFolderDialog(): Promise<string | null> {
   }
 }
 
-export async function confirmDialog(message: string, title = "Nib"): Promise<boolean> {
+/** Asks before doing something; `action` is what the confirming button says. */
+export async function confirmDialog(message: string, action: string): Promise<boolean> {
   if (!isTauriRuntime()) {
     return window.confirm(message);
   }
   try {
-    return await confirm(message, { title, kind: "warning" });
+    return await confirm(message, {
+      title: "Nib",
+      kind: "warning",
+      okLabel: action,
+      cancelLabel: t("Cancel"),
+    });
   } catch {
     return false;
   }

@@ -7,13 +7,11 @@ Nib は Tauri v2 のデスクトップ・モバイル共通エントリポイン
 画面幅 `768px` 以下（iPhone / コンパクト幅）では自動でモバイルレイアウトへ切り替わります。
 
 - **Safe Area 対応**: `env(safe-area-inset-top)` / `env(safe-area-inset-bottom)` により Dynamic Island / ノッチ / ホームインジケータを避けて配置されます。
-- **スライドイン・ドロワーサイドバー**: ノート選択後に自動でドロワーが閉じ、執筆スペースを最大化します。
-- **モバイルボトムアクションバー**: キーボードショートカットが無い環境でも、下部バーからワンタップで以下に素早くアクセスできます。
-  - `Files`（ファイルツリー）
-  - `Search`（4 モード fzf ファジー検索）
-  - `#Tags`（タグ検索）
-  - `+ Note`（新規ノート作成）
-  - `Cmds`（コマンドパレット）
+- **下バー（`src/mobile/BottomBar.tsx`）**: iPhone の Safari と同じ構成・寸法です。左に「戻る」、中央にメニューとタイトルと新規ノート、右にタブ。下へ読み進めるとタイトルだけに縮みます。左右のスワイプで隣のタブへ、上へ引くとタブ一覧が開きます。タイトルのタップで検索します。
+- **タブ一覧（`src/mobile/TabOverview.tsx`）**: 開いているノートを、見ていたときの表示のままカードで並べます。カードの左スワイプで閉じ、`最近` で最近変更したノートを開けます。
+- **サイドバー（`src/mobile/Drawer.tsx`）**: エディタ以外のコンテナ（Explorer・Properties・プラグイン）を切り替えて表示します。
+
+SwiftUI への移行の検討は [`ios-native.md`](./ios-native.md) を参照してください。
 
 ## キーボードと余白の仕組み
 
@@ -28,6 +26,11 @@ CSS を書くときの決まり:
 - `env(safe-area-inset-*)` を直接使わず、`tokens.css` の `--nib-safe-*` を使います。
 - 画面下端に接する要素は `--nib-bottom-inset`（セーフエリアとキーボードの大きい方）を使います。両者を足すと空白ができます。
 - シートの出入りは `translate`、ドラッグ追従は `transform` で動かします。閉じるアニメーションは `src/utils/presence.ts` の `createPresence` が担当します。
+
+## Info.plist と再インストール
+
+- `src-tauri/Info.ios.plist` はビルド時に Info.plist へ合成されます。`UIApplicationSceneManifest` がないと、iOS は横向きにしても縦向きのセーフエリアを返し続けます。
+- iOS は入れ直すたびにアプリの保存場所（コンテナの UUID）を変えます。起動時に `core/config.rs` の `repair_container_paths` が、`config.toml`・`state.json`・`sessions.json`・`trash.json` に残った古いパスを今の場所へ直します。
 
 ## iOS での同期方針
 

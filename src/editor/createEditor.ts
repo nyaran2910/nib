@@ -22,10 +22,11 @@ import {
 import { tags as t } from "@lezer/highlight";
 import { GFM } from "@lezer/markdown";
 import type { AppConfig, LineNumberMode, StorageConfig } from "../state/ipc";
+import { activePreset } from "../keymap/resolve";
 import { pluginRegistry } from "../plugins/registry";
 import { isMobileUI } from "../utils/longPress";
 import { createImagePasteExtension } from "./imagePaste";
-import { createRenderMarkdownExtension } from "./renderMarkdown";
+import { createRenderMarkdownExtension, externalEdit } from "./renderMarkdown";
 import { createMacEmacsInsertKeymap, createVimExtension, type VimModeLabel } from "./vimExtension";
 
 export interface CursorMetrics {
@@ -42,6 +43,7 @@ export interface NibEditorController {
   scrollToLine: (lineNumber: number) => void;
   applyConfig: (config: AppConfig) => void;
   syncPlugins: () => void;
+  syncReadOnly: () => void;
   destroy: () => void;
 }
 
@@ -52,6 +54,7 @@ export interface CreateEditorParams {
   getStorageConfig: () => StorageConfig;
   getActiveFilePath: () => string | null;
   getRootDir: () => string | null;
+  isReadOnly: () => boolean;
   onSave: () => void;
   onQuit?: () => void;
   onStatus?: (message: string) => void;
@@ -163,8 +166,13 @@ function computeMetrics(state: EditorState): CursorMetrics {
   };
 }
 
+/** Emacs-style Ctrl keys while typing. Plain Vim has its own, and the default preset has none. */
+const usesEmacsKeys = (cfg: AppConfig): boolean =>
+  ["hybrid", "emacs"].includes(activePreset(cfg));
+
 export function createNibEditor(params: CreateEditorParams): NibEditorController {
   const vimCompartment = new Compartment();
+  const emacsCompartment = new Compartment();
   const languageCompartment = new Compartment();
   const renderMdCompartment = new Compartment();
   const lineNumbersCompartment = new Compartment();
@@ -172,6 +180,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   const mobileBehaviorCompartment = new Compartment();
   const indentCompartment = new Compartment();
   const pluginsCompartment = new Compartment();
+  const readOnlyCompartment = new Compartment();
 
   let suppressChange = false;
   let currentConfig = params.config;
@@ -188,6 +197,8 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   let prevEditorWidth = params.config.editor.editor_width;
   let prevTabSize = params.config.editor.tab_size;
 
+  let prevEmacsKeys = usesEmacsKeys(params.config);
+
   const isCurrentMarkdown = () => isMarkdownFilePath(params.getActiveFilePath());
 
   const makeVimExt = (cfg: AppConfig): Extension =>
@@ -199,6 +210,9 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
           onQuit: params.onQuit,
         })
       : [];
+
+  const makeEmacsExt = (cfg: AppConfig): Extension =>
+    usesEmacsKeys(cfg) ? createMacEmacsInsertKeymap() : [];
 
   const makeMobileBehaviorExt = (): Extension => {
     if (!isMobileUI()) return [drawSelection(), highlightActiveLine()];
@@ -213,6 +227,11 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       EditorView.scrollMargins.of(() => ({ top: 120, bottom: 24 })),
     ];
   };
+
+  const makeReadOnlyExt = (): Extension =>
+    params.isReadOnly()
+      ? [EditorState.readOnly.of(true), isMobileUI() ? EditorView.editable.of(false) : []]
+      : [];
 
   const makeMarkdownLangExt = (): Extension =>
     markdown({
@@ -271,7 +290,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   };
 
   const buildExtensions = (cfg: AppConfig): Extension[] => [
-    createMacEmacsInsertKeymap(),
+    emacsCompartment.of(makeEmacsExt(cfg)),
     vimCompartment.of(makeVimExt(cfg)),
     history(),
     mobileBehaviorCompartment.of(makeMobileBehaviorExt()),
@@ -291,6 +310,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     indentCompartment.of(indentUnit.of(" ".repeat(Math.max(1, cfg.editor.tab_size)))),
     Prec.low(keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab])),
     pluginsCompartment.of(pluginRegistry.getEditorExtensions()),
+    readOnlyCompartment.of(makeReadOnlyExt()),
     EditorView.updateListener.of((update) => {
       if (update.docChanged && !suppressChange) {
         params.onChange(update.state.doc.toString());
@@ -301,11 +321,14 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     }),
   ];
 
-  const createFreshState = (docText: string) =>
-    EditorState.create({
+  const createFreshState = (docText: string) => {
+    const state = EditorState.create({
       doc: docText,
       extensions: buildExtensions(currentConfig),
     });
+    // Setting the cursor moves it past hidden frontmatter
+    return state.update({ selection: { anchor: 0 } }).state;
+  };
 
   const view = new EditorView({ state: createFreshState(params.initialContent), parent: params.parent });
   syncLanguageForCurrentFile(view);
@@ -332,6 +355,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         view.dispatch({
           effects: [
             vimCompartment.reconfigure(makeVimExt(currentConfig)),
+            emacsCompartment.reconfigure(makeEmacsExt(currentConfig)),
             mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
             lineNumbersCompartment.reconfigure(
               isMobileUI() ? [] : makeLineNumbersExt(currentConfig.editor.line_number_mode),
@@ -340,6 +364,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
               indentUnit.of(" ".repeat(Math.max(1, currentConfig.editor.tab_size))),
             ),
             pluginsCompartment.reconfigure(pluginRegistry.getEditorExtensions()),
+            readOnlyCompartment.reconfigure(makeReadOnlyExt()),
           ],
         });
       } else {
@@ -364,13 +389,28 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         params.onCursorChange(computeMetrics(view.state));
         return;
       }
-      const prevHead = view.state.selection.main.head;
-      const nextAnchor = Math.min(prevHead, content.length);
+      // Replace only the part that differs so the cursor and scroll position stay put
+      const shorter = Math.min(current.length, content.length);
+      let from = 0;
+      while (from < shorter && current[from] === content[from]) from++;
+      let tail = 0;
+      while (
+        tail < shorter - from &&
+        current[current.length - 1 - tail] === content[content.length - 1 - tail]
+      ) {
+        tail++;
+      }
       suppressChange = true;
       view.dispatch({
-        changes: { from: 0, to: current.length, insert: content },
-        selection: { anchor: nextAnchor },
+        changes: {
+          from,
+          to: current.length - tail,
+          insert: content.slice(from, content.length - tail),
+        },
+        annotations: externalEdit.of(true),
       });
+      // Frontmatter that just appeared above the cursor may have swallowed it
+      view.dispatch({ selection: view.state.selection });
       suppressChange = false;
       params.onCursorChange(computeMetrics(view.state));
     },
@@ -392,6 +432,10 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       const effects: StateEffect<unknown>[] = [];
       if (platformChanged) {
         effects.push(mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()));
+      }
+      if (usesEmacsKeys(config) !== prevEmacsKeys) {
+        prevEmacsKeys = usesEmacsKeys(config);
+        effects.push(emacsCompartment.reconfigure(makeEmacsExt(config)));
       }
       if (platformChanged || config.editor.vim_mode !== prevVimMode) {
         prevVimMode = config.editor.vim_mode;
@@ -432,6 +476,9 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       if (effects.length > 0) {
         view.dispatch({ effects });
       }
+    },
+    syncReadOnly() {
+      view.dispatch({ effects: readOnlyCompartment.reconfigure(makeReadOnlyExt()) });
     },
     syncPlugins() {
       view.dispatch({

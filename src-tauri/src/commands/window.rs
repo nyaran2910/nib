@@ -32,6 +32,7 @@ pub fn open_new_window(
     )
 }
 
+#[cfg_attr(mobile, allow(dead_code))]
 pub fn spawn_window(
     app: &AppHandle,
     state: &AppState,
@@ -135,6 +136,7 @@ pub fn get_window_launch_target(
     }
 }
 
+#[cfg_attr(mobile, allow(dead_code))]
 pub fn emit_to_focused_window(app: &AppHandle, event: &str) {
     for (_label, win) in app.webview_windows() {
         if win.is_focused().unwrap_or(false) {
