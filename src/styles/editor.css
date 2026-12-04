@@ -106,7 +106,7 @@ html[data-platform="mobile"] .nib-editor-scroll-shell {
 
 html[data-platform="mobile"] .nib-editor-inline-title-wrap.nib-width-centered,
 html[data-platform="mobile"] .nib-editor-inline-title-wrap.nib-width-full {
-  padding: calc(64px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 6px max(20px, env(safe-area-inset-left));
+  padding: calc(64px + var(--nib-safe-top)) max(20px, var(--nib-safe-right)) 6px max(20px, var(--nib-safe-left));
 }
 
 html[data-platform="mobile"] .nib-editor-inline-title {
@@ -118,7 +118,7 @@ html[data-platform="mobile"] .nib-cm-host {
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  min-height: 60vh;
+  min-height: 0;
 }
 
 html[data-platform="mobile"] .nib-cm-host .cm-editor {
@@ -141,12 +141,12 @@ html[data-platform="mobile"] .nib-cm-host .cm-gutters {
 
 html[data-platform="mobile"] .nib-cm-host .cm-editor.nib-width-centered .cm-scroller,
 html[data-platform="mobile"] .nib-cm-host .cm-editor.nib-width-full .cm-scroller {
-  padding: 6px max(20px, env(safe-area-inset-right)) calc(110px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  padding: 6px max(20px, var(--nib-safe-right)) calc(84px + var(--nib-safe-bottom)) max(20px, var(--nib-safe-left));
 }
 
 html[data-platform="mobile"] body.nib-keyboard-open .nib-cm-host .cm-editor.nib-width-centered .cm-scroller,
 html[data-platform="mobile"] body.nib-keyboard-open .nib-cm-host .cm-editor.nib-width-full .cm-scroller {
-  padding-bottom: 36px;
+  padding-bottom: 24px;
 }
 
 html[data-platform="mobile"] .nib-cm-host .cm-content {
@@ -549,10 +549,13 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
 }
 
 .cm-rm-math-block {
-  display: block;
+  display: inline-block;
+  width: 100%;
+  box-sizing: border-box;
+  vertical-align: top;
   text-align: center;
   padding: 14px 18px;
-  margin: 8px 0;
+  margin: 6px 0;
   border-radius: 8px;
   background: color-mix(in srgb, var(--nib-text) 3.5%, transparent);
   overflow-x: auto;

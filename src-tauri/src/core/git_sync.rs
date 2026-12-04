@@ -1045,6 +1045,10 @@ pub async fn sync_github_api_vault(
     commit_msg: &str,
     base_blobs: &HashMap<String, String>,
 ) -> Result<SyncResult, String> {
+    // A vanished vault folder is not "the user deleted every note": forget the last sync and
+    // download everything again instead of pushing the deletions.
+    let no_base = HashMap::new();
+    let base_blobs = if vault_dir.exists() { base_blobs } else { &no_base };
     fs::create_dir_all(vault_dir)
         .map_err(|e| format!("Failed to create vault directory: {e}"))?;
 

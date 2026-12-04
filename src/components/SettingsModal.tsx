@@ -35,6 +35,7 @@ import {
   matchesKeybindQuery,
 } from "../utils/keybinds";
 import { isMobileUI } from "../utils/longPress";
+import { createPresence } from "../utils/presence";
 import { STATUSBAR_ITEM_META } from "./StatusBar";
 
 type SectionId = "general" | "sync" | "ui" | "editor" | "explorer" | "sessions" | "storage" | "keybinds";
@@ -182,6 +183,7 @@ export function SettingsModal(props: { store: WindowStore }) {
   });
 
   const isMobileSettings = () => props.store.isMobile() || isMobileUI();
+  const presence = createPresence(() => props.store.settingsOpen());
 
   const sheetDrag = createBottomSheetDrag(() => sheetRef, {
     onDismiss: () => {
@@ -736,10 +738,10 @@ export function SettingsModal(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={props.store.settingsOpen()}>
+    <Show when={presence.mounted()}>
       <div
         ref={backdropRef}
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.store.setSettingsOpen(false);
@@ -762,6 +764,13 @@ export function SettingsModal(props: { store: WindowStore }) {
             <div class="nib-ios-sheet-handle" />
           </div>
           <div class="nib-settings-mobile-topbar nib-mobile-only">
+            <button
+              type="button"
+              class="nib-mobile-cancel-btn"
+              onClick={() => props.store.setSettingsOpen(false)}
+            >
+              Cancel
+            </button>
             <span class="nib-settings-mobile-title">Settings</span>
             <button
               type="button"
@@ -778,6 +787,10 @@ export function SettingsModal(props: { store: WindowStore }) {
                 ref={searchInputRef}
                 class="nib-settings-nav-input"
                 type="text"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck={false}
+                enterkeyhint="search"
                 placeholder="Search…"
                 value={search()}
                 onFocus={() => setPane("nav")}
@@ -865,7 +878,7 @@ export function SettingsModal(props: { store: WindowStore }) {
 
                   <div
                     data-setting-row
-                    class={`nib-setting-row ${rowMatches("startup empty tab last note open") ? "is-search-match" : ""}`}
+                    class={`nib-setting-row nib-desktop-only ${rowMatches("startup empty tab last note open") ? "is-search-match" : ""}`}
                   >
                     <span>On startup</span>
                     <select
@@ -882,7 +895,7 @@ export function SettingsModal(props: { store: WindowStore }) {
 
                   <div
                     data-setting-row
-                    class={`nib-setting-row ${rowMatches("default directory startup folder path") ? "is-search-match" : ""}`}
+                    class={`nib-setting-row nib-desktop-only ${rowMatches("default directory startup folder path") ? "is-search-match" : ""}`}
                   >
                     <span>Default directory</span>
                     <div class="nib-dir-autocomplete">
@@ -940,7 +953,7 @@ export function SettingsModal(props: { store: WindowStore }) {
 
                   <div
                     data-setting-row
-                    class={`nib-setting-row ${rowMatches("panel resize step px") ? "is-search-match" : ""}`}
+                    class={`nib-setting-row nib-desktop-only ${rowMatches("panel resize step px") ? "is-search-match" : ""}`}
                   >
                     <span>Panel resize step (px)</span>
                     <input

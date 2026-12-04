@@ -402,7 +402,7 @@ pub fn create_note(
     };
     let target = PathBuf::from(&dir_path).join(&clean_name);
     if target.exists() {
-        return Err(format!("File already exists: {}", target.display()));
+        return Err(format!("\"{clean_name}\" already exists"));
     }
     fs::write(&target, "").map_err(|e| format!("Failed to create note: {e}"))?;
     if let Ok(mut index) = state.search_index.write() {
@@ -449,7 +449,7 @@ pub fn rename_path(
     }
     let new_path = parent.join(&final_name);
     if new_path.exists() {
-        return Err(format!("Target already exists: {}", new_path.display()));
+        return Err(format!("\"{final_name}\" already exists"));
     }
     fs::rename(&old, &new_path).map_err(|e| format!("Failed to rename: {e}"))?;
 

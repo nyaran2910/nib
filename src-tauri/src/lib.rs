@@ -1,5 +1,7 @@
 mod commands;
 mod core;
+#[cfg(target_os = "ios")]
+mod ios_keyboard;
 mod providers;
 mod state;
 
@@ -49,6 +51,11 @@ pub fn run() {
                 if let Ok(mut targets) = state.window_targets.lock() {
                     targets.insert("main".to_string(), target);
                 };
+            }
+
+            #[cfg(target_os = "ios")]
+            if let Some(window) = app.get_webview_window("main") {
+                ios_keyboard::install(&window)?;
             }
 
             #[cfg(desktop)]

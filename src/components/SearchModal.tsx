@@ -7,6 +7,7 @@ import {
   type TagCount,
 } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { createPresence } from "../utils/presence";
 
 const MODES: Array<{ id: SearchMode; label: string; hint: string }> = [
   { id: "omni", label: "Omni", hint: "Files + Tags + Content (supports #tag)" },
@@ -17,6 +18,7 @@ const MODES: Array<{ id: SearchMode; label: string; hint: string }> = [
 
 export function SearchModal(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
+  const presence = createPresence(() => props.store.searchModalOpen());
   const [query, setQuery] = createSignal("");
   const [selectedTag, setSelectedTag] = createSignal<string | null>(null);
   const [results, setResults] = createSignal<SearchHit[]>([]);
@@ -137,9 +139,9 @@ export function SearchModal(props: { store: WindowStore }) {
     MODES.find((m) => m.id === props.store.searchMode())?.hint ?? "Search notes...";
 
   return (
-    <Show when={props.store.searchModalOpen()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.store.setSearchModalOpen(false);
@@ -148,7 +150,6 @@ export function SearchModal(props: { store: WindowStore }) {
         }}
       >
         <div class="nib-palette" role="dialog" aria-label="Fuzzy Search" onKeyDown={handleKeyDown}>
-          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-search-tabs">
             <For each={MODES}>
               {(m) => (
@@ -179,7 +180,11 @@ export function SearchModal(props: { store: WindowStore }) {
               ref={inputRef}
               class="nib-palette-input"
               type="text"
-              placeholder={activeHint()}
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck={false}
+              enterkeyhint="go"
+              placeholder={props.store.isMobile() ? "Search notes" : activeHint()}
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
@@ -214,7 +219,7 @@ export function SearchModal(props: { store: WindowStore }) {
               when={results().length > 0}
               fallback={
                 <div class="nib-palette-empty">
-                  {props.store.rootDir()
+                  {props.store.rootDir() || props.store.isMobile()
                     ? "No matching notes found."
                     : "Open a folder (Cmd+O) to index and fuzzy-search your Markdown notes."}
                 </div>

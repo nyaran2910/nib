@@ -19,7 +19,8 @@
         "minWidth": 640,
         "minHeight": 420,
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "disableInputAccessoryView": true
       }
     ],
     "security": {

@@ -1,5 +1,12 @@
 import { syntaxTree } from "@codemirror/language";
-import { RangeSetBuilder, StateField, type EditorState, type Extension } from "@codemirror/state";
+import {
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Transaction,
+} from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -10,8 +17,31 @@ import {
 } from "@codemirror/view";
 import katex from "katex";
 import { readImageDataUrl, resolveImageSrc, type RenderMode } from "../state/ipc";
+import { isMobileUI } from "../utils/longPress";
+
+const setEditorFocused = StateEffect.define<boolean>();
+
+/** Mobile only: an unfocused note has no cursor, so none of its lines should show raw Markdown */
+const editorFocusedField = StateField.define<boolean>({
+  create: () => false,
+  update(focused, tr) {
+    for (const effect of tr.effects) if (effect.is(setEditorFocused)) return effect.value;
+    return focused || tr.isUserEvent("input") || tr.isUserEvent("select");
+  },
+});
+
+const mobileFocusTracking: Extension = [
+  editorFocusedField,
+  EditorView.focusChangeEffect.of((_state, focusing) => setEditorFocused.of(focusing)),
+];
+
+const activeLinesMayChange = (tr: Transaction): boolean =>
+  tr.docChanged ||
+  tr.selection !== undefined ||
+  tr.effects.some((effect) => effect.is(setEditorFocused));
 
 function getActiveLines(state: EditorState): Set<number> {
+  if (state.field(editorFocusedField, false) === false) return new Set();
   const active = new Set<number>();
   for (const range of state.selection.ranges) {
     const startLine = state.doc.lineAt(range.from).number;
@@ -173,7 +203,7 @@ class BlockMathWidget extends WidgetType {
     return this.tex === other.tex && this.editPos === other.editPos;
   }
   toDOM(view: EditorView): HTMLElement {
-    const wrap = document.createElement("div");
+    const wrap = document.createElement("span");
     wrap.className = "cm-rm-math-block";
     renderKatexInto(wrap, this.tex, true);
     wrap.addEventListener("click", (e) => {
@@ -403,99 +433,117 @@ function createHideFrontmatterField(): StateField<DecorationSet> {
 }
 
 /**
- * Block display math (`$$\n...\n$$` and standalone single-line `$$...$$`) rendered via a StateField
- * (required for block replacements). Reveals raw LaTeX immediately when cursor enters any line inside.
+ * Block display math (`$$\n...\n$$` and standalone single-line `$$...$$`) rendered via a StateField.
+ * Uses inline (non-`block: true`) replacements so CodeMirror vertical cursor motion (hjkl / arrow keys)
+ * can land directly on collapsed math blocks and immediately reveal raw LaTeX instead of skipping them.
  */
-function createBlockMathField(): StateField<DecorationSet> {
-  const build = (state: EditorState): DecorationSet => {
-    const activeLines = getActiveLines(state);
-    const fmEnd = getFrontmatterEndLine(state);
-    const builder = new RangeSetBuilder<Decoration>();
+function buildBlockMathDecorations(state: EditorState): DecorationSet {
+  const activeLines = getActiveLines(state);
+  const fmEnd = getFrontmatterEndLine(state);
+  const builder = new RangeSetBuilder<Decoration>();
 
-    let inCode = false;
-    let mathStartLine = -1;
-    let mathLines: string[] = [];
+  let inCode = false;
+  let mathStartLine = -1;
+  let mathLines: string[] = [];
 
-    for (let ln = Math.max(1, fmEnd + 1); ln <= state.doc.lines; ln++) {
-      const line = state.doc.line(ln);
-      const trimmed = line.text.trim();
+  for (let ln = Math.max(1, fmEnd + 1); ln <= state.doc.lines; ln++) {
+    const line = state.doc.line(ln);
+    const trimmed = line.text.trim();
 
-      if (/^(`{3,}|~{3,})/.test(trimmed)) {
-        if (mathStartLine === -1) inCode = !inCode;
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      if (mathStartLine === -1) inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+
+    if (mathStartLine === -1) {
+      const singleMatch = trimmed.match(STANDALONE_BLOCK_MATH_REGEX);
+      if (singleMatch && singleMatch[1].trim().length > 0) {
+        if (!activeLines.has(ln)) {
+          builder.add(
+            line.from,
+            line.to,
+            Decoration.replace({
+              widget: new BlockMathWidget(singleMatch[1].trim(), line.from + 2),
+            }),
+          );
+        }
         continue;
       }
-      if (inCode) continue;
 
-      if (mathStartLine === -1) {
-        const singleMatch = trimmed.match(STANDALONE_BLOCK_MATH_REGEX);
-        if (singleMatch && singleMatch[1].trim().length > 0) {
-          if (!activeLines.has(ln)) {
-            builder.add(
-              line.from,
-              line.to,
-              Decoration.replace({
-                widget: new BlockMathWidget(singleMatch[1].trim(), line.from + 2),
-                block: true,
-              }),
-            );
+      if (trimmed === "$$" || (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$"))) {
+        mathStartLine = ln;
+        mathLines = [];
+        const firstBody = trimmed.slice(2).trim();
+        if (firstBody) mathLines.push(firstBody);
+      }
+    } else {
+      const isClosing = trimmed === "$$" || trimmed.endsWith("$$");
+      if (isClosing) {
+        if (trimmed !== "$$") {
+          const lastBody = trimmed.slice(0, -2).trim();
+          if (lastBody) mathLines.push(lastBody);
+        }
+        let isActive = false;
+        for (let k = mathStartLine; k <= ln; k++) {
+          if (activeLines.has(k)) {
+            isActive = true;
+            break;
           }
-          continue;
         }
-
-        if (trimmed === "$$" || (trimmed.startsWith("$$") && !trimmed.slice(2).includes("$$"))) {
-          mathStartLine = ln;
-          mathLines = [];
-          const firstBody = trimmed.slice(2).trim();
-          if (firstBody) mathLines.push(firstBody);
+        const tex = mathLines.join("\n").trim();
+        if (!isActive && tex.length > 0) {
+          const startLineObj = state.doc.line(mathStartLine);
+          const editPos =
+            mathStartLine + 1 <= ln ? state.doc.line(mathStartLine + 1).from : startLineObj.from + 2;
+          builder.add(
+            startLineObj.from,
+            line.to,
+            Decoration.replace({
+              widget: new BlockMathWidget(tex, editPos),
+            }),
+          );
         }
+        mathStartLine = -1;
+        mathLines = [];
       } else {
-        const isClosing = trimmed === "$$" || trimmed.endsWith("$$");
-        if (isClosing) {
-          if (trimmed !== "$$") {
-            const lastBody = trimmed.slice(0, -2).trim();
-            if (lastBody) mathLines.push(lastBody);
-          }
-          let isActive = false;
-          for (let k = mathStartLine; k <= ln; k++) {
-            if (activeLines.has(k)) {
-              isActive = true;
-              break;
-            }
-          }
-          const tex = mathLines.join("\n").trim();
-          if (!isActive && tex.length > 0) {
-            const startLineObj = state.doc.line(mathStartLine);
-            const editPos =
-              mathStartLine + 1 <= ln ? state.doc.line(mathStartLine + 1).from : startLineObj.from + 2;
-            builder.add(
-              startLineObj.from,
-              line.to,
-              Decoration.replace({
-                widget: new BlockMathWidget(tex, editPos),
-                block: true,
-              }),
-            );
-          }
-          mathStartLine = -1;
-          mathLines = [];
-        } else {
-          mathLines.push(line.text);
-        }
+        mathLines.push(line.text);
       }
     }
+  }
 
-    return builder.finish();
-  };
+  return builder.finish();
+}
 
-  return StateField.define<DecorationSet>({
-    create(state) {
-      return build(state);
-    },
-    update(decos, tr) {
-      return tr.docChanged || tr.selection ? build(tr.state) : decos;
-    },
-    provide: (f) => EditorView.decorations.from(f),
+const blockMathField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildBlockMathDecorations(state);
+  },
+  update(decos, tr) {
+    return activeLinesMayChange(tr) ? buildBlockMathDecorations(tr.state) : decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+export function getCollapsedBlockMathAtLine(
+  state: EditorState,
+  lineNumber: number,
+): { startLine: number; endLine: number } | null {
+  if (lineNumber < 1 || lineNumber > state.doc.lines) return null;
+  const decos = state.field(blockMathField, false);
+  if (!decos) return null;
+  const line = state.doc.line(lineNumber);
+  let found: { startLine: number; endLine: number } | null = null;
+  decos.between(line.from, line.to, (from, to) => {
+    if (found) return false;
+    const startLine = state.doc.lineAt(from).number;
+    const endLine = state.doc.lineAt(to).number;
+    if (lineNumber >= startLine && lineNumber <= endLine) {
+      found = { startLine, endLine };
+      return false;
+    }
   });
+  return found;
 }
 
 function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): DecorationSet {
@@ -900,7 +948,7 @@ export function createRenderMarkdownExtension(
         this.decorations = buildInlineDecorations(view, activeMode);
       }
       update(update: ViewUpdate) {
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+        if (update.viewportChanged || update.transactions.some(activeLinesMayChange)) {
           this.decorations = buildInlineDecorations(update.view, activeMode);
         }
       }
@@ -910,8 +958,9 @@ export function createRenderMarkdownExtension(
 
   const exts: Extension[] = [
     inlinePlugin,
-    createBlockMathField(),
+    blockMathField,
     createImagePreviewField(getActiveFilePath, getRootDir),
+    isMobileUI() ? mobileFocusTracking : [],
   ];
   if (!showFrontmatterInEditor) {
     exts.push(createHideFrontmatterField());

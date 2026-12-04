@@ -1,3 +1,4 @@
+import { dismissKeyboard } from "./keyboard";
 import { areAnimationsEnabled } from "./longPress";
 
 export interface BottomSheetDragOptions {
@@ -8,7 +9,7 @@ export interface BottomSheetDragOptions {
   onExpandChange?: (expanded: boolean) => void;
   /** Optional scroll container inside the sheet; downward drag activates when scrollTop <= 0 */
   getScrollEl?: () => HTMLElement | null | undefined;
-  /** Optional backdrop element whose opacity fades proportionally while dragging down */
+  /** Optional backdrop whose dimming (`--nib-dim`) fades proportionally while dragging down */
   getBackdropEl?: () => HTMLElement | null | undefined;
   /** Disable dragging (e.g. fullscreen onboarding or busy state) */
   isDisabled?: () => boolean;
@@ -52,8 +53,8 @@ export function createBottomSheetDrag(
       sheet.style.transform = "translate3d(0, 0, 0)";
     }
     if (backdrop) {
-      backdrop.style.transition = shouldAnimate ? "opacity 240ms ease" : "none";
-      backdrop.style.opacity = "";
+      backdrop.style.transition = shouldAnimate ? "background-color 280ms ease" : "none";
+      backdrop.style.removeProperty("--nib-dim");
     }
   };
 
@@ -63,9 +64,14 @@ export function createBottomSheetDrag(
       const target = e.target as HTMLElement | null;
       fromHandle = Boolean(
         target?.closest(
-          ".nib-ios-sheet-handle-zone, .nib-ios-sheet-handle, .nib-ios-sheet-header, .nib-settings-mobile-topbar, .nib-setup-header",
+          ".nib-ios-sheet-handle-zone, .nib-ios-sheet-handle, .nib-ios-sheet-header, .nib-settings-mobile-topbar, .nib-setup-header, .nib-setup-nav",
         ),
       );
+      // Leave caret placement and text selection to the field
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) {
+        tracking = false;
+        return;
+      }
       const scrollEl = opts.getScrollEl?.();
       const atTop = !scrollEl || scrollEl.scrollTop <= 1;
       if (!fromHandle && !atTop) {
@@ -111,6 +117,7 @@ export function createBottomSheetDrag(
           }
         }
         dragging = true;
+        dismissKeyboard();
       }
 
       if (e.cancelable) e.preventDefault();
@@ -143,7 +150,7 @@ export function createBottomSheetDrag(
         const h = Math.max(260, sheet.offsetHeight || 400);
         const progress = Math.min(1, offset / h);
         backdrop.style.transition = "none";
-        backdrop.style.opacity = String(Math.max(0, 1 - progress * 0.85));
+        backdrop.style.setProperty("--nib-dim", String(1 - progress));
       }
     },
 
@@ -189,17 +196,20 @@ export function createBottomSheetDrag(
           sheet.style.transform = `translate3d(0, ${h + 40}px, 0)`;
         }
         if (backdrop) {
-          backdrop.style.transition = shouldAnimate ? "opacity 200ms ease" : "none";
-          backdrop.style.opacity = "0";
+          backdrop.style.transition = shouldAnimate ? "background-color 200ms ease" : "none";
+          backdrop.style.setProperty("--nib-dim", "0");
         }
-        window.setTimeout(
-          () => {
-            expanded = false;
-            opts.onExpandChange?.(false);
-            opts.onDismiss();
-          },
-          shouldAnimate ? 200 : 0,
-        );
+        expanded = false;
+        opts.onExpandChange?.(false);
+        // The slide above replaces the exit animation from utils/presence.ts
+        if (sheet) sheet.dataset.dragDismissed = "";
+        opts.onDismiss();
+        // Reopened before it unmounted: bring the same element back on screen
+        window.setTimeout(() => {
+          if (!sheet?.isConnected) return;
+          delete sheet.dataset.dragDismissed;
+          resetVisuals(true);
+        }, 300);
         return;
       }
 

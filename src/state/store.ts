@@ -452,7 +452,8 @@ export function createWindowStore() {
     if (ed) focusPane(ed.paneId);
   };
 
-  const focusActiveEditor = () => {
+  /** On mobile, focus means keyboard: only `raiseKeyboard` (or a tap into the note) brings it up */
+  const focusActiveEditor = (raiseKeyboard = false) => {
     const ed = activeEditorContainer();
     if (!ed) {
       focusMainPanel();
@@ -463,7 +464,7 @@ export function createWindowStore() {
     updatePane(ed.paneId, { activeContainerId: ed.id });
     setActivePaneId(ed.paneId);
     setLastPaneByPanel((prev) => ({ ...prev, [panel]: ed.paneId }));
-    queueMicrotask(() => editorFocusMap.get(ed.id)?.());
+    if (raiseKeyboard || !isMobileUI()) queueMicrotask(() => editorFocusMap.get(ed.id)?.());
   };
 
   /**
@@ -1852,7 +1853,7 @@ export function createWindowStore() {
     const curId = getPane(targetPaneId)?.activeContainerId;
     const idx = Math.max(0, list.findIndex((c) => c.id === curId));
     const next = list[(idx + delta + list.length) % list.length];
-    void selectContainer(next.id, true);
+    void selectContainer(next.id, !isMobileUI());
   };
 
   const nextTab = () => cycleTabs(1);
@@ -1864,6 +1865,7 @@ export function createWindowStore() {
     path: string,
     line?: number | null,
     explicitPaneId?: string,
+    startWriting = false,
   ) => {
     const existing = editorContainers().find((c) => c.path === path);
     if (existing) {
@@ -1950,6 +1952,8 @@ export function createWindowStore() {
         setPendingJumpLine(line);
       }
       if (isMobileUI()) {
+        // iOS keeps the keyboard up only if focus moves straight from one field to the next
+        if (startWriting) editorFocusMap.get(activeEditorId())?.();
         setLeftVisible(false);
       }
       const local = await getLocalState();
@@ -2015,15 +2019,17 @@ export function createWindowStore() {
 
   const createNoteInline = async (name: string, parentDir?: string | null) => {
     const targetDir = parentDir ?? rootDir();
-    if (!targetDir || !name.trim()) return;
     try {
+      if (!targetDir || !name.trim()) return;
       const createdPath = await createNote(targetDir, name.trim());
-      setSidebarCreateMode(null);
+      // Open before refreshing the tree: keys typed in between would be lost
+      await openFile(createdPath, null, undefined, true);
+      focusActiveEditor(true);
       await refreshTree();
-      await openFile(createdPath);
-      focusActiveEditor();
     } catch (err) {
       showToast(String(err));
+    } finally {
+      setSidebarCreateMode(null);
     }
   };
 
@@ -2973,7 +2979,7 @@ export function createWindowStore() {
     focusedPanel,
     focusPane,
     focusMainPanel,
-    focusEditor: focusActiveEditor,
+    focusEditor: () => focusActiveEditor(),
     dragState,
     startContainerDrag,
     wasJustDragged,

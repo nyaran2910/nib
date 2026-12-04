@@ -2,6 +2,7 @@ import { Folder } from "lucide-solid";
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { suggestDirectories } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { createPresence } from "../utils/presence";
 
 function ensureTrailingSlash(path: string): string {
   const t = path.trim();
@@ -18,6 +19,7 @@ function displayChildName(fullPath: string): string {
 export function ChangeDirModal(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
   let listRef: HTMLDivElement | undefined;
+  const presence = createPresence(() => props.store.changeDirModalOpen());
 
   const [value, setValue] = createSignal("");
   const [candidates, setCandidates] = createSignal<string[]>([]);
@@ -143,9 +145,9 @@ export function ChangeDirModal(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={props.store.changeDirModalOpen()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) close();
         }}
@@ -164,6 +166,9 @@ export function ChangeDirModal(props: { store: WindowStore }) {
               type="text"
               spellcheck={false}
               autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              enterkeyhint="go"
               placeholder="~/path/to/directory/"
               value={value()}
               onInput={(e) => handleInput(e.currentTarget.value)}

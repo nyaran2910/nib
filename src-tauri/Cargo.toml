@@ -34,3 +34,19 @@ sha1 = "0.10"
 sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "NSDictionary",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+    "NSValue",
+] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIResponder", "UIView", "UIWindow"] }

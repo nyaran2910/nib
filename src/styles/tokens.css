@@ -57,6 +57,22 @@
   --nib-statusbar-height: 29px;
   --nib-radius-sm: 6px;
   --nib-radius-md: 10px;
+
+  /* Mobile insets. --nib-kb / --nib-kb-ms are written by utils/keyboard.ts */
+  --nib-safe-top: env(safe-area-inset-top, 0px);
+  --nib-safe-right: env(safe-area-inset-right, 0px);
+  --nib-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --nib-safe-left: env(safe-area-inset-left, 0px);
+  --nib-kb: 0px;
+  --nib-kb-ms: 250ms;
+  /* The keyboard already covers the home indicator, so the two never add up */
+  --nib-bottom-inset: max(var(--nib-safe-bottom), var(--nib-kb));
+
+  /* Mobile motion. --nib-ms-sheet-out is mirrored in utils/presence.ts */
+  --nib-ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+  --nib-ms-sheet-in: 420ms;
+  --nib-ms-sheet-out: 260ms;
+  --nib-ms-push: 380ms;
 }
 
 @media (prefers-color-scheme: dark) {

@@ -200,14 +200,19 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         })
       : [];
 
-  const makeMobileBehaviorExt = (): Extension =>
-    isMobileUI()
-      ? EditorView.contentAttributes.of({
-          autocapitalize: "sentences",
-          autocorrect: "on",
-          spellcheck: "true",
-        })
-      : [drawSelection(), highlightActiveLine()];
+  const makeMobileBehaviorExt = (): Extension => {
+    if (!isMobileUI()) return [drawSelection(), highlightActiveLine()];
+    const prose = isCurrentMarkdown();
+    return [
+      EditorView.contentAttributes.of({
+        autocapitalize: prose ? "sentences" : "none",
+        autocorrect: prose ? "on" : "off",
+        spellcheck: String(prose),
+      }),
+      // Keeps the caret clear of the floating top pills and off the keyboard's edge while typing
+      EditorView.scrollMargins.of(() => ({ top: 120, bottom: 24 })),
+    ];
+  };
 
   const makeMarkdownLangExt = (): Extension =>
     markdown({
@@ -237,6 +242,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         effects: [
           languageCompartment.reconfigure(makeMarkdownLangExt()),
           renderMdCompartment.reconfigure(makeRenderMdExt(currentConfig)),
+          mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
           editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, false)),
         ],
       });
@@ -248,6 +254,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       effects: [
         languageCompartment.reconfigure([]),
         renderMdCompartment.reconfigure([]),
+        mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
         editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, true)),
       ],
     });
@@ -374,7 +381,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         selection: { anchor: line.from },
         effects: EditorView.scrollIntoView(line.from, { y: "center" }),
       });
-      view.focus();
+      if (!isMobileUI()) view.focus();
     },
     applyConfig(config: AppConfig) {
       currentConfig = config;

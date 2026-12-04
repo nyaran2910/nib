@@ -176,6 +176,8 @@ function EditorCanvas(props: {
         <input
           class="nib-editor-inline-title"
           type="text"
+          autocorrect="off"
+          spellcheck={false}
           enterkeyhint="done"
           value={titleDraft()}
           readOnly={!props.tab().path}
@@ -195,7 +197,18 @@ function EditorCanvas(props: {
           }}
         />
       </div>
-      <div class="nib-cm-host" ref={hostRef} />
+      <div
+        class="nib-cm-host"
+        ref={hostRef}
+        onClick={(e) => {
+          // Mobile: a tap below the last line starts writing there
+          if (!controller || !props.store.isMobile()) return;
+          if ((e.target as HTMLElement).closest(".cm-content")) return;
+          const { view } = controller;
+          view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });
+          view.focus();
+        }}
+      />
     </div>
   );
 }

@@ -48,7 +48,9 @@ import {
 import { createWindowStore, type PanelId } from "./state/store";
 import { createBottomSheetDrag } from "./utils/bottomSheetDrag";
 import { matchesKeybinding } from "./utils/keybinds";
+import { dismissKeyboard } from "./utils/keyboard";
 import { areAnimationsEnabled } from "./utils/longPress";
+import { createPresence } from "./utils/presence";
 
 function formatTabPreview(raw: string | undefined): string {
   if (!raw) return "Empty note";
@@ -258,6 +260,7 @@ export function App() {
   );
 
   const openMobileMoreMenu = () => {
+    dismissKeyboard();
     const active = store.activeEditorContainer();
     const renderMode = store.config().editor.render_mode;
     const items: ContextMenuItem[] = [
@@ -327,6 +330,7 @@ export function App() {
   let tabsBackdropRef: HTMLDivElement | undefined;
   let tabsGridRef: HTMLDivElement | undefined;
   const [tabsSheetExpanded, setTabsSheetExpanded] = createSignal(false);
+  const tabsPresence = createPresence(() => store.mobileTabsOpen());
 
   const tabsSheetDrag = createBottomSheetDrag(() => tabsSheetRef, {
     onDismiss: () => {
@@ -349,6 +353,8 @@ export function App() {
   let swipeLocked = false;
   let swipeInitialOpen = false;
   let swipeProgress = 0;
+  /** Where the drawer was on screen when the finger landed, also mid-animation */
+  let swipeBase = 0;
 
   const getDrawerWidth = () =>
     drawerWrapRef?.offsetWidth || Math.min(window.innerWidth * 0.84, 330);
@@ -360,18 +366,27 @@ export function App() {
     store.commandPaletteOpen() ||
     store.vaultSetupOpen() ||
     store.changeDirModalOpen() ||
+    store.sessionModalOpen() ||
+    store.shortcutsOpen() ||
+    Boolean(store.addContainerPaneId()) ||
     Boolean(store.contextMenu());
+
+  const currentDrawerProgress = () => {
+    if (!drawerWrapRef) return store.leftVisible() ? 1 : 0;
+    const x = new DOMMatrixReadOnly(getComputedStyle(drawerWrapRef).transform).m41;
+    return Math.max(0, Math.min(1, 1 + x / getDrawerWidth()));
+  };
 
   const applyDrawerProgress = (progress: number, animate: boolean) => {
     const p = Math.max(0, Math.min(1, progress));
     const shouldAnimate = animate && areAnimationsEnabled();
-    const ease = "260ms cubic-bezier(0.32, 0.72, 0, 1)";
+    const ease = "360ms cubic-bezier(0.32, 0.72, 0, 1)";
     if (drawerWrapRef) {
       drawerWrapRef.style.transition = shouldAnimate ? `transform ${ease}` : "none";
       drawerWrapRef.style.transform = `translate3d(${(p - 1) * 100}%, 0, 0)`;
     }
     if (drawerBackdropRef) {
-      drawerBackdropRef.style.transition = shouldAnimate ? "opacity 240ms ease" : "none";
+      drawerBackdropRef.style.transition = shouldAnimate ? `opacity ${ease}` : "none";
       drawerBackdropRef.style.opacity = String(p);
     }
     if (centerColRef) {
@@ -399,6 +414,8 @@ export function App() {
       }
       return;
     }
+    // A focused create/rename field would otherwise keep the keyboard up over the note
+    if (!open && drawerWrapRef?.contains(document.activeElement)) dismissKeyboard();
     if (!swipeActive) {
       applyDrawerProgress(open ? 1 : 0, true);
     }
@@ -418,7 +435,8 @@ export function App() {
     swipeActive = false;
     swipeLocked = false;
     swipeInitialOpen = store.leftVisible();
-    swipeProgress = swipeInitialOpen ? 1 : 0;
+    swipeBase = currentDrawerProgress();
+    swipeProgress = swipeBase;
   };
 
   const handleShellTouchMove = (e: TouchEvent) => {
@@ -459,8 +477,7 @@ export function App() {
       }
       swipeActive = true;
       // Dismiss iOS keyboard smoothly when pulling out the sidebar
-      const activeEl = document.activeElement as HTMLElement | null;
-      if (activeEl && activeEl !== document.body) activeEl.blur();
+      dismissKeyboard();
       if (drawerWrapRef) drawerWrapRef.classList.add("is-swiping");
       if (drawerBackdropRef) drawerBackdropRef.classList.add("is-swiping");
     }
@@ -474,13 +491,11 @@ export function App() {
     swipeLastTime = now;
 
     const w = getDrawerWidth();
-    swipeProgress = swipeInitialOpen
-      ? Math.max(0, Math.min(1, 1 + dx / w))
-      : Math.max(0, Math.min(1, dx / w));
+    swipeProgress = Math.max(0, Math.min(1, swipeBase + dx / w));
     applyDrawerProgress(swipeProgress, false);
   };
 
-  const finishSwipe = () => {
+  const finishSwipe = (cancelled = false) => {
     if (!swipeActive) {
       swipeLocked = false;
       return;
@@ -491,7 +506,8 @@ export function App() {
     if (drawerBackdropRef) drawerBackdropRef.classList.remove("is-swiping");
 
     let shouldOpen = swipeInitialOpen;
-    if (swipeVelX > 0.32) shouldOpen = true;
+    if (cancelled) shouldOpen = swipeInitialOpen;
+    else if (swipeVelX > 0.32) shouldOpen = true;
     else if (swipeVelX < -0.32) shouldOpen = false;
     else shouldOpen = swipeProgress >= 0.36;
 
@@ -504,8 +520,8 @@ export function App() {
       class="nib-shell"
       onTouchStart={handleShellTouchStart}
       onTouchMove={handleShellTouchMove}
-      onTouchEnd={finishSwipe}
-      onTouchCancel={finishSwipe}
+      onTouchEnd={() => finishSwipe()}
+      onTouchCancel={() => finishSwipe(true)}
       onContextMenu={(e) => {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -517,7 +533,10 @@ export function App() {
         <button
           class="nib-ios-glass-circle"
           aria-label="Sidebar"
-          onClick={() => void store.togglePanelVisibility("left")}
+          onClick={() => {
+            dismissKeyboard();
+            void store.togglePanelVisibility("left");
+          }}
         >
           <PanelLeft size={19} />
         </button>
@@ -526,10 +545,7 @@ export function App() {
           <button
             class="nib-ios-nav-btn nib-ios-kbd-done-btn"
             aria-label="Done"
-            onClick={() => {
-              const el = document.activeElement as HTMLElement | null;
-              el?.blur();
-            }}
+            onClick={dismissKeyboard}
           >
             <Check size={18} />
           </button>
@@ -705,10 +721,10 @@ export function App() {
       </nav>
 
       {/* iOS SwiftUI-style Tab Overview Sheet (draggable handle: pull up to expand, pull down to dismiss) */}
-      <Show when={store.mobileTabsOpen()}>
+      <Show when={tabsPresence.mounted()}>
         <div
           ref={tabsBackdropRef}
-          class="nib-modal-backdrop nib-ios-sheet-backdrop"
+          class={`nib-modal-backdrop nib-ios-sheet-backdrop ${tabsPresence.closingClass()}`}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               setTabsSheetExpanded(false);

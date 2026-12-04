@@ -31,6 +31,7 @@ import {
   type OperatorArgs,
   type Pos,
 } from "@replit/codemirror-vim";
+import { getCollapsedBlockMathAtLine } from "./renderMarkdown";
 
 export type VimModeLabel = "NORMAL" | "INSERT" | "VISUAL" | "V-LINE" | "V-BLOCK" | "REPLACE";
 
@@ -173,10 +174,78 @@ function registerGlobalVimEnhancements(): void {
   );
 
   // Visual-line navigation for j / k (moves by wrapped display lines like gj / gk)
+  // while stepping cleanly into collapsed KaTeX block math instead of skipping or jumping over lines.
   Vim.map("j", "gj", "normal");
   Vim.map("k", "gk", "normal");
   Vim.map("j", "gj", "visual");
   Vim.map("k", "gk", "visual");
+
+  let lastDisplayMotionFn: unknown = null;
+  const moveByDisplayLines = (
+    cm: CodeMirrorV,
+    head: Pos,
+    motionArgs: { forward?: boolean; repeat?: number },
+    vimState: { lastMotion?: unknown; lastHSPos?: number; lastHPos?: number },
+  ): Pos => {
+    const view = cm.cm6 as EditorView;
+    const state = view.state;
+    const doc = state.doc;
+    const forward = Boolean(motionArgs.forward);
+    const repeat = Math.max(1, Math.round(motionArgs.repeat ?? 1));
+
+    if (vimState.lastMotion !== lastDisplayMotionFn || vimState.lastHSPos === undefined) {
+      vimState.lastHSPos = cm.charCoords(head, "div").left;
+    }
+
+    let cur: Pos = head;
+    for (let i = 0; i < repeat; i++) {
+      const curLineNum = cur.line + 1;
+      const curCollapsed = getCollapsedBlockMathAtLine(state, curLineNum);
+      if (curCollapsed) {
+        const targetLine = forward ? curLineNum + 1 : curLineNum - 1;
+        if (targetLine >= curCollapsed.startLine && targetLine <= curCollapsed.endLine) {
+          cur = { line: targetLine - 1, ch: 0 };
+          continue;
+        }
+        if (targetLine < 1 || targetLine > doc.lines) break;
+        const afterBlock = getCollapsedBlockMathAtLine(state, targetLine);
+        if (afterBlock) {
+          cur = { line: (forward ? afterBlock.startLine : afterBlock.endLine) - 1, ch: 0 };
+          continue;
+        }
+        const landed = doc.line(targetLine);
+        cur = { line: targetLine - 1, ch: Math.min(cur.ch, landed.length) };
+        continue;
+      }
+
+      const res = cm.findPosV(cur, forward ? 1 : -1, "line", vimState.lastHSPos);
+      const nextLineNum = res.line + 1;
+
+      if (forward && curLineNum < doc.lines && (nextLineNum > curLineNum || res.hitSide)) {
+        const nextCollapsed = getCollapsedBlockMathAtLine(state, curLineNum + 1);
+        if (nextCollapsed && (res.hitSide || nextLineNum >= nextCollapsed.startLine)) {
+          cur = { line: nextCollapsed.startLine - 1, ch: 0 };
+          continue;
+        }
+      } else if (!forward && curLineNum > 1 && (nextLineNum < curLineNum || res.hitSide)) {
+        const prevCollapsed = getCollapsedBlockMathAtLine(state, curLineNum - 1);
+        if (prevCollapsed && (res.hitSide || nextLineNum <= prevCollapsed.endLine)) {
+          cur = { line: prevCollapsed.endLine - 1, ch: 0 };
+          continue;
+        }
+      }
+
+      if (res.hitSide) break;
+      cur = res;
+    }
+
+    if (cur.line !== head.line || cur.ch !== head.ch) {
+      vimState.lastHPos = cur.ch;
+    }
+    return cur;
+  };
+  lastDisplayMotionFn = moveByDisplayLines;
+  Vim.defineMotion("moveByDisplayLines", moveByDisplayLines as never);
 
   // Reliable half-page (<C-d> / <C-u>) and full-page (<C-f> / <C-b>) scroll motions in CM6
   const scrollByVisualLines = (

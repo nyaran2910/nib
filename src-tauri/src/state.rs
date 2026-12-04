@@ -44,6 +44,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> Self {
+        #[cfg(target_os = "ios")]
+        crate::core::config::repair_container_paths();
         let config = load_effective_config(None).unwrap_or_default();
         let local_state = load_local_state();
         let sessions = SessionManager::load();

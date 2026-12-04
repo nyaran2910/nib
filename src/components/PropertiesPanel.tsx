@@ -362,6 +362,10 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
           ref={addKeyRef}
           data-prop-col="key"
           class={`nib-prop-input ${cursorRow() === 0 && cursorCol() === "key" && isFocused() && !editingInput() ? "is-field-cursor" : ""}`}
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck={false}
+          enterkeyhint="next"
           placeholder="key"
           value={newKey()}
           onFocus={() => {
@@ -387,6 +391,10 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
             ref={addValRef}
             data-prop-col="value"
             class={`nib-prop-input ${cursorRow() === 0 && cursorCol() === "value" && isFocused() && !editingInput() ? "is-field-cursor" : ""}`}
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck={false}
+            enterkeyhint="done"
             placeholder="value"
             value={newVal()}
             onFocus={() => {
@@ -434,6 +442,10 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
                   <input
                     data-prop-col="key"
                     class={`nib-prop-key-input ${isRowActive() && cursorCol() === "key" && !editingInput() ? "is-field-cursor" : ""}`}
+                    autocapitalize="none"
+                    autocorrect="off"
+                    spellcheck={false}
+                    enterkeyhint="next"
                     value={entry.key}
                     onFocus={() => {
                       setCursorRow(rowNum());
@@ -443,7 +455,11 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
                     onBlur={() => setEditingInput(false)}
                     onInput={(e) => updateKey(idx(), e.currentTarget.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && isVimMode()) {
+                      if (e.key !== "Enter") return;
+                      if (props.store.isMobile()) {
+                        e.preventDefault();
+                        focusField(rowNum(), "value");
+                      } else if (isVimMode()) {
                         e.preventDefault();
                         exitInsertToNormal();
                       }
@@ -460,6 +476,10 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
                 <input
                   data-prop-col="value"
                   class={`nib-prop-input ${isRowActive() && cursorCol() === "value" && !editingInput() ? "is-field-cursor" : ""}`}
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck={false}
+                  enterkeyhint="done"
                   value={entry.value}
                   onFocus={() => {
                     setCursorRow(rowNum());
@@ -469,7 +489,11 @@ export function PropertiesPanel(props: { store: WindowStore; paneId: string }) {
                   onBlur={() => setEditingInput(false)}
                   onInput={(e) => updateValue(idx(), e.currentTarget.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && isVimMode()) {
+                    if (e.key !== "Enter") return;
+                    if (props.store.isMobile()) {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (isVimMode()) {
                       e.preventDefault();
                       exitInsertToNormal();
                     }

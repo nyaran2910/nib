@@ -2,6 +2,7 @@ import { BookmarkPlus, Layers, Plus, Save, Trash2, X } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { SessionRecord } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { createPresence } from "../utils/presence";
 
 function formatSessionTree(rec: SessionRecord): string[] {
   const lines: string[] = [];
@@ -27,6 +28,7 @@ function folderLabel(path?: string | null): string {
 }
 
 export function SessionModal(props: { store: WindowStore }) {
+  const presence = createPresence(() => props.store.sessionModalOpen());
   let inputRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
@@ -106,9 +108,9 @@ export function SessionModal(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={props.store.sessionModalOpen()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.store.setSessionModalOpen(false);

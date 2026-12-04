@@ -107,6 +107,24 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     setCursorPath(list[clamped]?.node.path ?? null);
   };
 
+  const scrollHalfPage = (direction: 1 | -1) => {
+    const list = flatItems();
+    if (list.length === 0) return;
+    const container = explorerRef;
+    const firstRow = container?.querySelector<HTMLElement>("[data-tree-idx]");
+    const rowHeight = Math.max(20, firstRow?.offsetHeight || 28);
+    const viewportHeight = container?.clientHeight || rowHeight * 12;
+    const step = Math.max(1, Math.floor(viewportHeight / rowHeight / 2));
+    if (container) {
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+      container.scrollTop = Math.max(
+        0,
+        Math.min(maxScroll, container.scrollTop + direction * step * rowHeight),
+      );
+    }
+    moveCursorToIndex(cursorIndex() + direction * step);
+  };
+
   // Preserve selection by path across H/I toggles & tree refreshes so keyboard actions never retarget
   createEffect(() => {
     const list = flatItems();
@@ -245,10 +263,13 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     const val = createDraft().trim();
     const targetDir = getTargetDirForCursor();
     setCreateTargetOverride(null);
+    if (val && mode === "note") {
+      // Closes the field itself once the note is open, so the keyboard can stay up on mobile
+      void props.store.createNoteInline(val, targetDir);
+      return;
+    }
     props.store.setSidebarCreateMode(null);
-    if (!val) return;
-    if (mode === "note") void props.store.createNoteInline(val, targetDir);
-    else if (mode === "folder") void props.store.createFolderInline(val, targetDir);
+    if (val && mode === "folder") void props.store.createFolderInline(val, targetDir);
   };
 
   const toggleSelectPath = (path: string) => {
@@ -521,6 +542,18 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       if (list.length > 0) moveCursorToIndex(cursorIndex() - 1);
       return;
     }
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (e.key === "d" || e.code === "KeyD") {
+        e.preventDefault();
+        scrollHalfPage(1);
+        return;
+      }
+      if (e.key === "u" || e.code === "KeyU") {
+        e.preventDefault();
+        scrollHalfPage(-1);
+        return;
+      }
+    }
     if (e.key === "Enter") {
       e.preventDefault();
       if (e.repeat || !item) return;
@@ -742,6 +775,9 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
           <input
             ref={createInputRef}
             class="nib-inline-input"
+            autocorrect="off"
+            spellcheck={false}
+            enterkeyhint="done"
             placeholder={
               props.store.sidebarCreateMode() === "folder" ? "Folder name" : "Note name"
             }
@@ -854,6 +890,9 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
                       <input
                         ref={renameInputRef}
                         class="nib-inline-input"
+                        autocorrect="off"
+                        spellcheck={false}
+                        enterkeyhint="done"
                         value={renameDraft()}
                         onClick={(e) => e.stopPropagation()}
                         onInput={(e) => setRenameDraft(e.currentTarget.value)}

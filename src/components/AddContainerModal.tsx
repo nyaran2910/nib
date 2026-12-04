@@ -2,6 +2,7 @@ import { FileText, Files, Puzzle, SlidersHorizontal } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { pluginRegistry } from "../plugins/registry";
 import type { ContainerKind, PanelId, WindowStore } from "../state/store";
+import { createPresence } from "../utils/presence";
 
 interface ContainerOption {
   kind: ContainerKind;
@@ -40,6 +41,7 @@ const PANEL_LABELS: Record<PanelId, string> = {
 
 export function AddContainerModal(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
+  const presence = createPresence(() => Boolean(props.store.addContainerPaneId()));
   const [query, setQuery] = createSignal("");
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [pluginVer, setPluginVer] = createSignal(0);
@@ -122,9 +124,9 @@ export function AddContainerModal(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={targetPaneId()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) close();
         }}
@@ -135,7 +137,6 @@ export function AddContainerModal(props: { store: WindowStore }) {
           aria-label="Add Container to Pane"
           onKeyDown={handleKeyDown}
         >
-          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-palette-input-row">
             <span class="nib-palette-prompt">+</span>
             <input
@@ -143,9 +144,20 @@ export function AddContainerModal(props: { store: WindowStore }) {
               class="nib-palette-input"
               type="text"
               placeholder={`Add container to ${targetPanelLabel()}…`}
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck={false}
+              enterkeyhint="go"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
+            <button
+              type="button"
+              class="nib-mobile-cancel-btn nib-mobile-only"
+              onClick={close}
+            >
+              Cancel
+            </button>
           </div>
 
           <div class="nib-palette-list">

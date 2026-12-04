@@ -607,6 +607,64 @@ pub fn save_global_config(config: &AppConfig) -> Result<(), String> {
         .map_err(|e| format!("Failed to write global config: {e}"))
 }
 
+#[cfg(any(target_os = "ios", test))]
+const CONTAINER_MARKER: &str = "/Containers/Data/Application/";
+#[cfg(any(target_os = "ios", test))]
+const CONTAINER_ID_LEN: usize = 36;
+
+#[cfg(any(target_os = "ios", test))]
+fn container_id(after_marker: &str) -> Option<&str> {
+    after_marker
+        .get(..CONTAINER_ID_LEN)
+        .filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+
+/// Replaces the container ID in every app-container path found in `raw` with the one in `home`.
+#[cfg(any(target_os = "ios", test))]
+fn rebase_container_paths(raw: &str, home: &str) -> String {
+    let Some(current) = home
+        .split_once(CONTAINER_MARKER)
+        .and_then(|(_, rest)| container_id(rest))
+    else {
+        return raw.to_string();
+    };
+    let mut parts = raw.split(CONTAINER_MARKER);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(CONTAINER_MARKER);
+        if container_id(part).is_some() {
+            out.push_str(current);
+            out.push_str(&part[CONTAINER_ID_LEN..]);
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+/// iOS moves the app's data to a new container path on every reinstall, which would leave the
+/// saved absolute paths (vault, recent notes, sessions) pointing nowhere. Run before reading them.
+#[cfg(target_os = "ios")]
+pub fn repair_container_paths() {
+    let Some(home) = dirs::home_dir() else { return };
+    let home = home.to_string_lossy();
+    let state_dir = local_state_dir();
+    for path in [
+        global_config_file(),
+        local_state_file(),
+        state_dir.join("sessions.json"),
+        state_dir.join("trash.json"),
+    ] {
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let fixed = rebase_container_paths(&raw, &home);
+        if fixed != raw {
+            let _ = fs::write(&path, fixed);
+        }
+    }
+}
+
 pub fn load_local_state() -> LocalState {
     let path = local_state_file();
     if let Ok(raw) = fs::read_to_string(&path) {
@@ -768,6 +826,20 @@ mod tests {
         apply_override(&mut cfg, ov);
         assert!(!cfg.editor.vim_mode);
         assert_eq!(cfg.editor.font_size, 18);
+    }
+
+    #[test]
+    fn rebases_saved_paths_onto_the_current_ios_container() {
+        let old = "/var/mobile/Containers/Data/Application/830B0A98-8F3F-4287-9EA6-4CC31E0AE062";
+        let new = "/var/mobile/Containers/Data/Application/FD44B7F6-0476-492F-B5F8-6AA676E201BE";
+        let raw = format!(r#"{{"vault_path":"{old}/Documents/Nib","recent_paths":["{old}"]}}"#);
+        let fixed = rebase_container_paths(&raw, new);
+        assert_eq!(fixed, raw.replace(old, new));
+        assert_eq!(rebase_container_paths(&fixed, new), fixed);
+
+        let unrelated = r#"{"a":"/Containers/Data/Application/日本語","b":"/Users/me/Notes"}"#;
+        assert_eq!(rebase_container_paths(unrelated, new), unrelated);
+        assert_eq!(rebase_container_paths(&raw, "/Users/me"), raw);
     }
 
     #[test]

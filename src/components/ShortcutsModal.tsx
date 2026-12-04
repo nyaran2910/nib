@@ -4,8 +4,10 @@ import { pluginRegistry } from "../plugins/registry";
 import { DEFAULT_CONFIG } from "../state/ipc";
 import type { WindowStore } from "../state/store";
 import { eventToBindingString, formatKeyCaps, matchesKeybindQuery } from "../utils/keybinds";
+import { createPresence } from "../utils/presence";
 
 export function ShortcutsModal(props: { store: WindowStore }) {
+  const presence = createPresence(() => props.store.shortcutsOpen());
   let searchRef: HTMLInputElement | undefined;
   const [query, setQuery] = createSignal("");
   const [selectedIdx, setSelectedIdx] = createSignal(0);
@@ -138,9 +140,9 @@ export function ShortcutsModal(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={props.store.shortcutsOpen()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) closeModal();
         }}
@@ -152,7 +154,6 @@ export function ShortcutsModal(props: { store: WindowStore }) {
           tabIndex={-1}
           onKeyDown={handleKeyDown}
         >
-          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-palette-input-row">
             <Search size={14} class="nib-container-picker-ico" />
             <input

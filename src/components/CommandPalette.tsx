@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 import { pluginRegistry } from "../plugins/registry";
 import type { NibCommand } from "../plugins/types";
 import type { WindowStore } from "../state/store";
+import { createPresence } from "../utils/presence";
 
 function fuzzyMatch(query: string, target: string): boolean {
   const q = query.trim().toLowerCase().replace(/\s+/g, "");
@@ -16,6 +17,7 @@ function fuzzyMatch(query: string, target: string): boolean {
 
 export function CommandPalette(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
+  const presence = createPresence(() => props.store.commandPaletteOpen());
   const [query, setQuery] = createSignal("");
   const [activeIndex, setActiveIndex] = createSignal(0);
   const [cmdVersion, setCmdVersion] = createSignal(0);
@@ -72,9 +74,9 @@ export function CommandPalette(props: { store: WindowStore }) {
   };
 
   return (
-    <Show when={props.store.commandPaletteOpen()}>
+    <Show when={presence.mounted()}>
       <div
-        class="nib-modal-backdrop"
+        class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => {
           if (e.target === e.currentTarget) props.store.setCommandPaletteOpen(false);
         }}
@@ -85,13 +87,16 @@ export function CommandPalette(props: { store: WindowStore }) {
           aria-label="Command Palette"
           onKeyDown={handleKeyDown}
         >
-          <div class="nib-ios-sheet-handle nib-mobile-only" />
           <div class="nib-palette-input-row">
             <span class="nib-palette-prompt">&gt;</span>
             <input
               ref={inputRef}
               class="nib-palette-input"
               type="text"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck={false}
+              enterkeyhint="go"
               placeholder="Run any command..."
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}

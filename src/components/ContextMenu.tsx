@@ -1,8 +1,9 @@
 import { Check } from "lucide-solid";
-import { For, Show, createEffect, createSignal, onCleanup, type JSX } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import type { WindowStore } from "../state/store";
 import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
 import { isMobileUI } from "../utils/longPress";
+import { createPresence } from "../utils/presence";
 
 export type ContextMenuItem =
   | { type: "separator" }
@@ -26,14 +27,19 @@ export interface ContextMenuState {
 export function ContextMenu(props: { store: WindowStore }) {
   let menuRef: HTMLDivElement | undefined;
   let backdropRef: HTMLDivElement | undefined;
+  let groupRef: HTMLDivElement | undefined;
   const [pos, setPos] = createSignal<{ x: number; y: number }>({ x: 0, y: 0 });
   const [activeIdx, setActiveIdx] = createSignal<number>(-1);
 
   const menu = () => props.store.contextMenu();
   const isSheet = () => isMobileUI();
+  const presence = createPresence(() => Boolean(menu()));
+  // Keeps the items on screen while the sheet slides away
+  const shownMenu = createMemo<ContextMenuState | null>((prev) => menu() ?? prev, null);
 
   const sheetDrag = createBottomSheetDrag(() => menuRef, {
     onDismiss: () => props.store.closeContextMenu(),
+    getScrollEl: () => groupRef,
     getBackdropEl: () => backdropRef,
     isDisabled: () => !isSheet(),
   });
@@ -155,7 +161,7 @@ export function ContextMenu(props: { store: WindowStore }) {
   );
 
   return (
-    <Show when={menu()}>
+    <Show when={presence.mounted() && shownMenu()}>
       {(m) => (
         <Show
           when={isSheet()}
@@ -173,7 +179,7 @@ export function ContextMenu(props: { store: WindowStore }) {
         >
           <div
             ref={backdropRef}
-            class="nib-action-sheet-backdrop"
+            class={`nib-action-sheet-backdrop ${presence.closingClass()}`}
             onClick={(e) => {
               if (e.target === e.currentTarget) props.store.closeContextMenu();
             }}
@@ -188,7 +194,7 @@ export function ContextMenu(props: { store: WindowStore }) {
               onTouchEnd={sheetDrag.onTouchEnd}
               onTouchCancel={sheetDrag.onTouchCancel}
             >
-              <div class="nib-action-sheet-group">
+              <div class="nib-action-sheet-group" ref={groupRef}>
                 <div class="nib-ios-sheet-handle-zone">
                   <div class="nib-ios-sheet-handle" />
                 </div>

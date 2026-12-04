@@ -6,6 +6,7 @@ import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/editor.css";
 import { App } from "./App";
+import { initKeyboardTracking } from "./utils/keyboard";
 import { detectInitialMobilePlatform } from "./utils/longPress";
 
 if (typeof window !== "undefined") {
@@ -25,26 +26,7 @@ if (typeof window !== "undefined") {
   document.addEventListener("gesturechange", preventZoom, { passive: false });
   document.addEventListener("gestureend", preventZoom, { passive: false });
 
-  const syncViewportMetrics = () => {
-    const vv = window.visualViewport;
-    const h = vv ? Math.round(vv.height) : window.innerHeight;
-    document.documentElement.style.setProperty("--nib-vh", `${h}px`);
-
-    const isMobile =
-      document.documentElement.dataset.platform === "mobile" || window.innerWidth <= 580;
-    const heightDiff = vv ? window.innerHeight - vv.height : 0;
-    const keyboardOpen = isMobile && heightDiff > 120;
-    document.body.classList.toggle("nib-keyboard-open", keyboardOpen);
-
-    if (isMobile && window.scrollY !== 0) {
-      window.scrollTo(0, 0);
-    }
-  };
-
-  syncViewportMetrics();
-  window.visualViewport?.addEventListener("resize", syncViewportMetrics);
-  window.visualViewport?.addEventListener("scroll", syncViewportMetrics);
-  window.addEventListener("resize", syncViewportMetrics);
+  initKeyboardTracking();
 }
 
 const root = document.getElementById("root");
