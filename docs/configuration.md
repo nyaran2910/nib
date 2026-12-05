@@ -10,6 +10,26 @@
 | 2. フォルダ固有設定（任意） | `<folder>/.nib/config.toml` | iCloud 同期可 | 存在する場合のみグローバル設定を上書き |
 | 3. 端末ローカル状態 | `~/.local/state/nib/state.json` | **同期しない** | サイドパネル開閉、最近開いたパス、最終ファイル |
 | 認証情報（端末ローカル） | `~/.local/state/nib/credentials.json` | **同期しない** | Cloudflare R2 API キー（Unix `0600` 権限） |
+| ウィンドウ（端末ローカル、Mac） | `~/.local/state/nib/windows.json` | **同期しない** | 最後に閉じたウィンドウと、`Close Window` で閉じたウィンドウ（フォルダ・パネル・Pane・タブ・未保存の本文） |
+
+## 新しいウィンドウ
+
+新しいウィンドウは空のタブで始まります。閉じたウィンドウを戻すかどうかは `startup_behavior`（設定画面 → `General` → `New window`）で決めます。
+
+| 値 | 新しいウィンドウに出るもの |
+| --- | --- |
+| `"empty"` | いつも空のタブ |
+| `"restore"` | 最後に閉じたウィンドウ（閉じ方は問わない） |
+| `"close_window"`（デフォルト） | `Close Window`（`nib:close-window`、`Cmd+Shift+W`）で閉じたウィンドウだけ。それ以外の閉じ方なら空 |
+
+- `Close Window` は編集中のノートを保存し、確認なしでウィンドウを閉じます。
+- 戻したウィンドウは 1 回で使い切ります。同じ状態のウィンドウが何度も開くことはありません。
+- 対象は、ノートを指定せずに開くウィンドウです。アプリの起動、Dock から開いたとき、`New Window`（`Cmd+Shift+N`）が当たります。ノートやタブを別ウィンドウに出したとき、コマンドラインでフォルダを指定したときは戻しません。
+- 閉じるボタンでウィンドウを閉じるとき、名前のないノートに書きかけがあって、次のウィンドウで戻らない設定なら、破棄してよいか確認します。
+- `Cmd+Q` で終了したときは、いちばん手前にあったウィンドウを「最後に閉じたウィンドウ」として残します。
+- スマホは 1 画面なので、この設定はありません。前回開いていたノートを開きます。
+- AppleScript でも開けます: `tell application "Nib" to make new window`（macOS。用語は `src-tauri/Nib.sdef`。ほかに `count windows`、`close window 1`、`quit`）。
+- 以前のセッション機能（`[session]`、`sessions.json`、`Cmd+Shift+L`）はなくなりました。古い設定は読み込み時に移ります。`restore_on_startup = true` だった場合は `"close_window"`、`startup_behavior = "last_note"` だった場合は `"restore"` になります。更新後の最初の起動では、最後のセッションのウィンドウを `Close Window` で閉じたものとして 1 回だけ戻します。
 
 ## 2 カラム設定画面 & キーボード操作
 
@@ -122,6 +142,7 @@ keys_first = false               # true（既定）なら、アプリ全体の�
 | `nib:archive-note` | アーカイブ／解除 | — |
 | `nib:go-back` / `nib:go-forward` | 見ていたノートへ戻る／進む | `Ctrl--` / `Ctrl-Shift--` |
 | `nib:reopen-tab` | 閉じたタブを開く | — |
+| `nib:close-window` | ノートを保存して、確認なしでウィンドウを閉じる。[新しいウィンドウ](#新しいウィンドウ)で戻せる | `Mod-Shift-w` |
 | `nib:toggle-bold` / `nib:toggle-italic` / `nib:toggle-code` | 太字／斜体／コード | `Mod-b` / `Mod-i` / `Mod-e` |
 | `nib:heading-1` … `nib:heading-6` | 見出し | `Mod-Alt-1` … `Mod-Alt-6` |
 | `nib:toggle-task` | タスクの追加／チェック | `Mod-l` |

@@ -36,7 +36,7 @@ impl KeyOverride {
     }
 }
 
-/// Layout of the phone interface. Desktop windows keep theirs in sessions.
+/// Layout of the phone interface. Desktop windows keep theirs in `windows.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MobileConfig {
@@ -92,7 +92,8 @@ pub type ContainerSettings = BTreeMap<String, serde_json::Value>;
 pub struct AppConfig {
     /// Default directory opened on launch when no CLI path is provided
     pub default_directory: Option<String>,
-    /// "empty" (open blank tab) | "last_note" (re-open previous Markdown file)
+    /// What a window opened without a note shows: "empty" (a blank tab), "restore" (the window
+    /// closed last) or "close_window" (only a window closed with Close Window, `nib:close-window`)
     pub startup_behavior: String,
     /// UI language: "system" | "en" | "ja"
     pub language: String,
@@ -108,7 +109,9 @@ pub struct AppConfig {
     explorer: Option<ContainerSettings>,
     #[serde(skip_serializing)]
     properties: Option<ContainerSettings>,
-    pub session: SessionConfig,
+    /// `[session]` of configs from before sessions were removed
+    #[serde(skip_serializing)]
+    session: Option<toml::Value>,
     pub keymap: KeymapConfig,
     /// `[keybindings]` of older configs, moved into `keymap` on load
     #[serde(skip_serializing)]
@@ -184,7 +187,6 @@ pub fn default_statusbar_items() -> Vec<StatusBarItemConfig> {
         align: align.to_string(),
     };
     vec![
-        mk("session", "left"),
         mk("folder", "left"),
         mk("sync", "left"),
         mk("vim_mode", "left"),
@@ -225,17 +227,6 @@ pub struct UiVisibilityConfig {
     pub show_topbar_settings: bool,
     pub show_statusbar: bool,
     pub show_sidebar_search: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SessionConfig {
-    /// Auto-save session snapshot interval in minutes (0 = manual + on close/quit only; e.g. 15)
-    pub auto_save_interval_min: u32,
-    /// Max number of auto-saved ephemeral ring-buffer snapshots kept
-    pub ring_buffer_size: usize,
-    /// Automatically restore the last saved session on startup
-    pub restore_on_startup: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,16 +415,6 @@ impl Default for UiVisibilityConfig {
     }
 }
 
-impl Default for SessionConfig {
-    fn default() -> Self {
-        Self {
-            auto_save_interval_min: 0,
-            ring_buffer_size: 8,
-            restore_on_startup: true,
-        }
-    }
-}
-
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
@@ -492,7 +473,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             default_directory: None,
-            startup_behavior: "empty".to_string(),
+            startup_behavior: "close_window".to_string(),
             language: "system".to_string(),
             editor: EditorConfig::default(),
             appearance: AppearanceConfig::default(),
@@ -502,7 +483,7 @@ impl Default for AppConfig {
             containers: BTreeMap::new(),
             explorer: None,
             properties: None,
-            session: SessionConfig::default(),
+            session: None,
             keymap: KeymapConfig::default(),
             keybindings: None,
             storage: StorageConfig::default(),
@@ -535,6 +516,37 @@ impl AppConfig {
                 _ => continue,
             };
             settings.insert("keymap".to_string(), preset.into());
+        }
+    }
+
+    /// Sessions restored the last window on startup unless turned off, whatever
+    /// `startup_behavior` said; "last_note" wanted the last note back.
+    fn migrate_startup(&mut self) {
+        if let Some(session) = self.session.take() {
+            let restored = session
+                .get("restore_on_startup")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true);
+            self.startup_behavior = match (restored, self.startup_behavior.as_str()) {
+                (_, "last_note") => "restore",
+                (true, _) => "close_window",
+                (false, _) => "empty",
+            }
+            .to_string();
+        }
+        if !matches!(self.startup_behavior.as_str(), "empty" | "restore" | "close_window") {
+            self.startup_behavior = AppConfig::default().startup_behavior;
+        }
+    }
+
+    /// Close Window kept its ID with "-session" until sessions were removed with their commands.
+    fn migrate_commands(&mut self) {
+        let bindings = &mut self.keymap.bindings;
+        if let Some(keys) = bindings.remove("nib:close-window-session") {
+            bindings.entry("nib:close-window".to_string()).or_insert(keys);
+        }
+        for gone in ["nib:sessions", "nib:session-save", "nib:session-restore-last"] {
+            bindings.remove(gone);
         }
     }
 
@@ -659,6 +671,8 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
 
     config.migrate_container_settings();
     config.migrate_keymap();
+    config.migrate_commands();
+    config.migrate_startup();
     config.migrate_webp();
 
     // Migrate old "local" provider string to "local_folder"
@@ -694,6 +708,7 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
             "hidden".to_string()
         };
     }
+    config.statusbar.items.retain(|item| item.id != "session");
     if config.statusbar.items.is_empty() {
         config.statusbar.items = default_statusbar_items();
     } else {
@@ -763,7 +778,7 @@ fn rebase_container_paths(raw: &str, home: &str) -> String {
 }
 
 /// iOS moves the app's data to a new container path on every reinstall, which would leave the
-/// saved absolute paths (vault, recent notes, sessions) pointing nowhere. Run before reading them.
+/// saved absolute paths (vault, recent notes) pointing nowhere. Run before reading them.
 #[cfg(target_os = "ios")]
 pub fn repair_container_paths() {
     let Some(home) = dirs::home_dir() else { return };
@@ -772,7 +787,6 @@ pub fn repair_container_paths() {
     for path in [
         global_config_file(),
         local_state_file(),
-        state_dir.join("sessions.json"),
         state_dir.join("trash.json"),
     ] {
         let Ok(raw) = fs::read_to_string(&path) else {
@@ -1015,6 +1029,39 @@ mod tests {
         again.migrate_keymap();
         assert_eq!(again.keymap.bindings, cfg.keymap.bindings);
         assert_eq!(again.keymap.preset, "hybrid");
+    }
+
+    #[test]
+    fn session_settings_become_a_startup_choice() {
+        let migrated = |raw: &str| {
+            let mut cfg: AppConfig = toml::from_str(raw).expect("parse");
+            cfg.migrate_keymap();
+            cfg.migrate_commands();
+            cfg.migrate_startup();
+            cfg
+        };
+        let restoring = "startup_behavior = \"empty\"\n[session]\nrestore_on_startup = true\n";
+        assert_eq!(migrated(restoring).startup_behavior, "close_window");
+        let off = "startup_behavior = \"empty\"\n[session]\nrestore_on_startup = false\n";
+        assert_eq!(migrated(off).startup_behavior, "empty");
+        let last_note = "startup_behavior = \"last_note\"\n[session]\nring_buffer_size = 8\n";
+        assert_eq!(migrated(last_note).startup_behavior, "restore");
+        // Chosen after sessions were removed
+        assert_eq!(migrated("startup_behavior = \"empty\"").startup_behavior, "empty");
+        assert_eq!(migrated("").startup_behavior, "close_window");
+
+        let cfg = migrated(
+            r#"
+            [keybindings]
+            "nib:close-window-session" = "Mod-q"
+            "nib:sessions" = "Mod-Shift-x"
+            "#,
+        );
+        assert_eq!(cfg.keymap.bindings["nib:close-window"].keys, ["Mod-q"]);
+        assert!(!cfg.keymap.bindings.contains_key("nib:close-window-session"));
+        assert!(!cfg.keymap.bindings.contains_key("nib:sessions"));
+        let saved = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(!saved.contains("session"));
     }
 
     #[test]

@@ -7,6 +7,8 @@ mod ios_keyboard;
 #[cfg(desktop)]
 mod menu;
 mod providers;
+#[cfg(target_os = "macos")]
+mod scripting;
 mod state;
 
 use state::{AppState, WindowLaunchTarget};
@@ -24,6 +26,7 @@ fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
         Some(WindowLaunchTarget {
             root_dir: Some(resolved.to_string_lossy().to_string()),
             file_path: None,
+            from_command_line: true,
             ..Default::default()
         })
     } else if resolved.is_file() {
@@ -33,6 +36,7 @@ fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
         Some(WindowLaunchTarget {
             root_dir,
             file_path: Some(resolved.to_string_lossy().to_string()),
+            from_command_line: true,
             ..Default::default()
         })
     } else {
@@ -66,25 +70,21 @@ pub fn run() {
                 menu::set_menu(app.handle(), "en")?;
                 app.on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
             }
+            #[cfg(target_os = "macos")]
+            scripting::install(app.handle());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(true) => {
+                if let Ok(mut windows) = window.state::<AppState>().windows.lock() {
+                    windows.focused(window.label());
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
                 let label = window.label().to_string();
-                let ring_size = state
-                    .config
-                    .read()
-                    .map(|c| c.session.ring_buffer_size)
-                    .unwrap_or(8);
-                if let Ok(mut mgr) = state.sessions.lock() {
-                    if let Some(rec) = mgr.remove_live_window(&label) {
-                        if rec.kind == "named" {
-                            let _ = mgr.save_named(rec);
-                        } else {
-                            let _ = mgr.save_ephemeral(rec, ring_size);
-                        }
-                    }
+                if let Ok(mut windows) = state.windows.lock() {
+                    let _ = windows.closed(&label);
                 };
                 let removed = state
                     .window_targets
@@ -99,6 +99,7 @@ pub fn run() {
                     }
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::link::open_url,
@@ -135,11 +136,6 @@ pub fn run() {
             commands::config::get_config_paths,
             commands::config::get_local_state,
             commands::config::save_local_state,
-            commands::sessions::list_sessions,
-            commands::sessions::get_last_session,
-            commands::sessions::sync_live_session,
-            commands::sessions::save_session_snapshot,
-            commands::sessions::delete_session,
             commands::storage::get_storage_credentials_status,
             commands::storage::save_r2_credentials,
             commands::storage::clear_r2_credentials,
@@ -161,19 +157,17 @@ pub fn run() {
             commands::git::git_branches,
             commands::window::open_new_window,
             commands::window::get_window_launch_target,
+            commands::window::update_window_state,
+            commands::window::keep_window_state,
+            commands::window::take_window_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Nib")
         .run(|app_handle, event| match event {
-            tauri::RunEvent::Exit => {
-                let state = app_handle.state::<AppState>();
-                let ring_size = state
-                    .config
-                    .read()
-                    .map(|c| c.session.ring_buffer_size)
-                    .unwrap_or(8);
-                if let Ok(mut mgr) = state.sessions.lock() {
-                    mgr.flush_live_on_exit(ring_size);
+            // Quitting saves the window in front, not whichever is torn down last
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit => {
+                if let Ok(mut windows) = app_handle.state::<AppState>().windows.lock() {
+                    let _ = windows.quit();
                 };
             }
             #[cfg(target_os = "macos")]

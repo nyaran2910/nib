@@ -69,13 +69,7 @@ export interface KeymapConfig {
   bindings: Record<string, KeyOverride>;
 }
 
-export interface SessionConfig {
-  auto_save_interval_min: number;
-  ring_buffer_size: number;
-  restore_on_startup: boolean;
-}
-
-export interface SessionContainerState {
+export interface ContainerState {
   id: string;
   kind: string;
   pane_id: string;
@@ -85,20 +79,18 @@ export interface SessionContainerState {
   dirty: boolean;
 }
 
-export interface SessionPaneState {
+export interface PaneState {
   id: string;
   panel: string;
   active_container_id?: string | null;
   weight: number;
 }
 
-export interface SessionRecord {
-  id: string;
-  name: string;
-  kind: "named" | "ephemeral" | string;
+/** Folder, panels, panes and tabs of one window */
+export interface WindowState {
   root_dir?: string | null;
-  panes: SessionPaneState[];
-  containers: SessionContainerState[];
+  panes: PaneState[];
+  containers: ContainerState[];
   active_pane_id: string;
   active_editor_id?: string | null;
   left_visible: boolean;
@@ -108,14 +100,6 @@ export interface SessionRecord {
   right_width: number;
   bottom_height: number;
   center_layout?: unknown | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface SessionStoreData {
-  last_session_id?: string | null;
-  named: SessionRecord[];
-  history: SessionRecord[];
 }
 
 export interface StorageConfig {
@@ -202,7 +186,9 @@ export interface MobileConfig {
 
 export interface AppConfig {
   default_directory?: string | null;
-  startup_behavior: "empty" | "last_note" | string;
+  /** What a window opened without a note shows: a blank tab, the window closed last, or only a
+   * window closed with Close Window */
+  startup_behavior: "empty" | "restore" | "close_window" | string;
   language: LanguageSetting;
   editor: EditorConfig;
   appearance: AppearanceConfig;
@@ -211,7 +197,6 @@ export interface AppConfig {
   mobile: MobileConfig;
   /** Container kind -> its settings; the container declares them */
   containers: Record<string, Record<string, NibSettingValue>>;
-  session: SessionConfig;
   keymap: KeymapConfig;
   storage: StorageConfig;
 }
@@ -248,8 +233,8 @@ export interface InheritedPanelLayout {
   left_width: number;
   right_width: number;
   bottom_height: number;
-  panes: SessionPaneState[];
-  containers: SessionContainerState[];
+  panes: PaneState[];
+  containers: ContainerState[];
 }
 
 export interface WindowLaunchTarget {
@@ -258,6 +243,8 @@ export interface WindowLaunchTarget {
   draft_title?: string | null;
   draft_content?: string | null;
   inherited_layout?: InheritedPanelLayout | null;
+  /** Asked for with `nib <folder or note>` */
+  from_command_line?: boolean;
 }
 
 export interface SearchHit {
@@ -284,7 +271,7 @@ export interface TrashEntry {
 
 export const DEFAULT_CONFIG: AppConfig = {
   default_directory: null,
-  startup_behavior: "empty",
+  startup_behavior: "close_window",
   language: "system",
   editor: {
     vim_mode: false,
@@ -322,7 +309,6 @@ export const DEFAULT_CONFIG: AppConfig = {
   statusbar: {
     visibility: "always",
     items: [
-      { id: "session", visible: true, align: "left" },
       { id: "folder", visible: true, align: "left" },
       { id: "sync", visible: true, align: "left" },
       { id: "vim_mode", visible: true, align: "left" },
@@ -368,11 +354,6 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   containers: {},
-  session: {
-    auto_save_interval_min: 0,
-    ring_buffer_size: 8,
-    restore_on_startup: true,
-  },
   keymap: { preset: "default", bindings: {} },
   storage: {
     provider: "local_folder",
@@ -793,32 +774,22 @@ export async function listenEvent<T>(event: string, handler: (payload: T) => voi
   return listen<T>(event, (e) => handler(e.payload));
 }
 
-export async function listSessions(): Promise<SessionStoreData> {
-  if (!isTauriRuntime()) return { last_session_id: null, named: [], history: [] };
-  return invoke<SessionStoreData>("list_sessions");
+/** Keeps the window's state at hand for when it closes */
+export async function updateWindowState(windowState: WindowState): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("update_window_state", { windowState });
 }
 
-export async function getLastSession(): Promise<SessionRecord | null> {
+/** Close Window: the next new window can open with this one */
+export async function keepWindowState(windowState: WindowState): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("keep_window_state", { windowState });
+}
+
+/** The window to bring back: only one closed with Close Window, or the one closed last */
+export async function takeWindowState(onlyKept: boolean): Promise<WindowState | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<SessionRecord | null>("get_last_session");
-}
-
-export async function syncLiveSession(record: SessionRecord): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("sync_live_session", { record });
-}
-
-export async function saveSessionSnapshot(
-  record: SessionRecord,
-  asNamed: boolean,
-): Promise<SessionRecord> {
-  if (!isTauriRuntime()) return record;
-  return invoke<SessionRecord>("save_session_snapshot", { record, asNamed });
-}
-
-export async function deleteSessionRecord(sessionId: string): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("delete_session", { sessionId });
+  return invoke<WindowState | null>("take_window_state", { onlyKept });
 }
 
 export const DEFAULT_VAULT_INFO: VaultInfo = {

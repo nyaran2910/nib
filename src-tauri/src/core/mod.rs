@@ -4,6 +4,6 @@ pub mod images;
 pub mod plugins;
 pub mod repo;
 pub mod search;
-pub mod sessions;
 pub mod watcher;
 pub mod webp;
+pub mod window_state;

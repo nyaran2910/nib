@@ -612,7 +612,7 @@ export function DockPanel(props: { store: WindowStore; panel: PanelId }) {
       window.removeEventListener("pointercancel", onUp);
       setResizing(false);
       document.body.classList.remove("nib-resizing-col", "nib-resizing-row");
-      props.store.scheduleLiveSessionSync();
+      props.store.scheduleWindowStateSync();
     };
 
     window.addEventListener("pointermove", onMove);

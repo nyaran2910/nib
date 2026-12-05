@@ -28,16 +28,14 @@ import {
   createFolder,
   createNote,
   deleteNote,
-  deleteSessionRecord,
   getConfig,
   getConfigPaths,
-  getLastSession,
   getLocalState,
   getStorageCredentialsStatus,
   getVaultInfo,
   getWindowLaunchTarget,
   isTauriRuntime,
-  listSessions,
+  keepWindowState,
   listTrashedImages,
   movePaths,
   openInDefaultApp,
@@ -53,13 +51,13 @@ import {
   saveGlobalConfig,
   saveLocalState,
   saveR2Credentials,
-  saveSessionSnapshot,
   setupVault,
-  syncLiveSession,
   switchBranch,
   syncVaultNow,
+  takeWindowState,
   unwatchDirectory,
   updateVaultSyncSettings,
+  updateWindowState,
   writeNote,
   type AppConfig,
   type ConfigPathsInfo,
@@ -68,12 +66,11 @@ import {
   type LineNumberMode,
   type RenderMode,
   type SearchMode,
-  type SessionRecord,
-  type SessionStoreData,
   type SetupVaultPayload,
   type StorageCredentialsStatus,
   type SyncResult,
   type VaultInfo,
+  type WindowState,
 } from "./ipc";
 import { createNoteCommands, type QuickPickRequest } from "./noteCommands";
 import { createNoteHistory } from "./noteHistory";
@@ -279,7 +276,7 @@ const PANEL_TITLES: Record<PanelId, string> = {
   bottom: "Bottom Panel",
 };
 
-const DESKTOP_CATEGORIES = new Set(["Pane", "Panel", "Window", "Session"]);
+const DESKTOP_CATEGORIES = new Set(["Pane", "Panel", "Window"]);
 const DESKTOP_COMMANDS = new Set([
   "nib:move-container-next-pane",
   "nib:remove-container",
@@ -637,7 +634,6 @@ export function createWindowStore() {
   const [settingsOpen, setSettingsOpen] = createSignal<boolean>(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal<boolean>(false);
   const [searchModalOpen, setSearchModalOpen] = createSignal<boolean>(false);
-  const [sessionModalOpen, setSessionModalOpen] = createSignal<boolean>(false);
   const [statusbarCommandShown, setStatusbarCommandShown] = createSignal<boolean>(false);
   const [searchMode, setSearchMode] = createSignal<SearchMode>("omni");
   const [settingsTarget, setSettingsTarget] = createSignal<SettingsTarget>({});
@@ -649,22 +645,9 @@ export function createWindowStore() {
   const [trashedCount, setTrashedCount] = createSignal<number>(0);
   const [sidebarCreateMode, setSidebarCreateMode] = createSignal<"note" | "folder" | null>(null);
 
-  // tmux-style Session State
-  const [currentSessionId, setCurrentSessionId] = createSignal<string>(
-    `session-${Date.now().toString(36)}`,
-  );
-  const [currentSessionName, setCurrentSessionName] = createSignal<string>("default");
-  const [currentSessionKind, setCurrentSessionKind] = createSignal<"ephemeral" | "named">("ephemeral");
-  const [sessionCreatedAt, setSessionCreatedAt] = createSignal<string>(new Date().toISOString());
-  const [sessionStore, setSessionStore] = createSignal<SessionStoreData>({
-    last_session_id: null,
-    named: [],
-    history: [],
-  });
-
   let toastTimer: number | undefined;
   const autoSaveTimers = new Map<string, number>();
-  let liveSyncTimer: number | undefined;
+  let windowSyncTimer: number | undefined;
 
   const clearAutoSave = (containerId: string) => {
     const t = autoSaveTimers.get(containerId);
@@ -799,7 +782,6 @@ export function createWindowStore() {
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setSettingsOpen(false);
-    setSessionModalOpen(false);
     setShortcutsOpen(false);
     setVaultSetupOpen(false);
     setChangeDirModalOpen(true);
@@ -1215,84 +1197,48 @@ export function createWindowStore() {
     setPanelVisible(pane.panel, true);
     setActivePaneId(paneId);
     setLastPaneByPanel((prev) => ({ ...prev, [pane.panel]: paneId }));
-    scheduleLiveSessionSync();
+    scheduleWindowStateSync();
   };
 
-  const buildSessionRecord = (overrides?: Partial<SessionRecord>): SessionRecord => {
-    const now = new Date().toISOString();
-    return {
-      id: overrides?.id ?? currentSessionId(),
-      name: overrides?.name ?? currentSessionName(),
-      kind: overrides?.kind ?? currentSessionKind(),
-      root_dir: rootDir(),
-      panes: panes().map((p) => ({
-        id: p.id,
-        panel: p.panel,
-        active_container_id: p.activeContainerId,
-        weight: paneWeight(p.id),
-      })),
-      containers: containers().map((c) => ({
-        id: c.id,
-        kind: c.kind,
-        pane_id: c.paneId,
-        title: c.title,
-        path: c.path ?? null,
-        draft_content: c.kind === "editor" && (c.dirty || c.missing || !c.path) ? (c.content ?? "") : null,
-        dirty: Boolean(c.dirty),
-      })),
-      active_pane_id: activePaneId(),
-      active_editor_id: activeEditorId(),
-      left_visible: leftVisible(),
-      right_visible: rightVisible(),
-      bottom_visible: bottomVisible(),
-      left_width: leftPanelWidth(),
-      right_width: rightPanelWidth(),
-      bottom_height: bottomPanelHeight(),
-      center_layout: centerLayout(),
-      created_at: overrides?.created_at ?? sessionCreatedAt(),
-      updated_at: now,
-    };
-  };
+  const buildWindowState = (): WindowState => ({
+    root_dir: rootDir(),
+    panes: panes().map((p) => ({
+      id: p.id,
+      panel: p.panel,
+      active_container_id: p.activeContainerId,
+      weight: paneWeight(p.id),
+    })),
+    containers: containers().map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      pane_id: c.paneId,
+      title: c.title,
+      path: c.path ?? null,
+      draft_content: c.kind === "editor" && (c.dirty || c.missing || !c.path) ? (c.content ?? "") : null,
+      dirty: Boolean(c.dirty),
+    })),
+    active_pane_id: activePaneId(),
+    active_editor_id: activeEditorId(),
+    left_visible: leftVisible(),
+    right_visible: rightVisible(),
+    bottom_visible: bottomVisible(),
+    left_width: leftPanelWidth(),
+    right_width: rightPanelWidth(),
+    bottom_height: bottomPanelHeight(),
+    center_layout: centerLayout(),
+  });
 
-  const scheduleLiveSessionSync = () => {
-    if (liveSyncTimer !== undefined) window.clearTimeout(liveSyncTimer);
-    liveSyncTimer = window.setTimeout(() => {
-      void syncLiveSession(buildSessionRecord());
+  /** Keeps the window's state at hand for when it closes; phones have one window and no use for it */
+  const scheduleWindowStateSync = () => {
+    if (isMobile()) return;
+    if (windowSyncTimer !== undefined) window.clearTimeout(windowSyncTimer);
+    windowSyncTimer = window.setTimeout(() => {
+      void updateWindowState(buildWindowState());
     }, 500);
   };
 
-  const refreshSessions = async () => {
-    const data = await listSessions();
-    setSessionStore(data);
-    return data;
-  };
-
-  const saveCurrentSessionSnapshot = async (explicitName?: string): Promise<SessionRecord> => {
-    const asNamed = Boolean(explicitName) || currentSessionKind() === "named";
-    const rec = buildSessionRecord(
-      explicitName
-        ? {
-            id: `named-${Date.now().toString(36)}`,
-            name: explicitName,
-            kind: "named",
-            created_at: new Date().toISOString(),
-          }
-        : undefined,
-    );
-    const saved = await saveSessionSnapshot(rec, asNamed);
-    if (asNamed) {
-      setCurrentSessionId(saved.id);
-      setCurrentSessionName(saved.name);
-      setCurrentSessionKind("named");
-      setSessionCreatedAt(saved.created_at);
-    }
-    await refreshSessions();
-    pluginRegistry.emit("session:save", { sessionId: saved.id, name: saved.name });
-    showToast(t("Session saved: {name}", { name: saved.name }));
-    return saved;
-  };
-
-  const applySessionRecord = async (rec: SessionRecord) => {
+  /** Opens the folder, panels and tabs of a window that was closed */
+  const applyWindowState = async (rec: WindowState) => {
     if (rec.root_dir && rec.root_dir !== rootDir()) {
       await loadFolder(rec.root_dir);
     }
@@ -1345,7 +1291,7 @@ export function createWindowStore() {
         if (c.path) {
           const onDisk = await rereadNote(c.path).catch(() => null);
           missing = onDisk === null;
-          // Deleted since the session was saved, and no unsaved text to offer back
+          // Deleted since the window closed, and no unsaved text to offer back
           if (missing && !text) continue;
           if (onDisk !== null && !c.dirty) {
             text = onDisk;
@@ -1421,130 +1367,41 @@ export function createWindowStore() {
     if (rec.right_width >= 160) setRightPanelWidth(rec.right_width);
     if (rec.bottom_height >= 100) setBottomPanelHeight(rec.bottom_height);
 
-    setCurrentSessionId(rec.id);
-    setCurrentSessionName(rec.name);
-    setCurrentSessionKind(rec.kind === "named" ? "named" : "ephemeral");
-    setSessionCreatedAt(rec.created_at);
     setFileLoadVersion((v) => v + 1);
-
-    await syncLiveSession(buildSessionRecord());
-    pluginRegistry.emit("session:switch", { sessionId: rec.id, name: rec.name });
+    scheduleWindowStateSync();
     focusPane(validActivePane);
   };
 
-  const restoreSession = async (sessionId: string) => {
-    // Save current session state before switching so we never lose work
-    await syncLiveSession(buildSessionRecord());
-    const data = await refreshSessions();
-    const target = [...data.named, ...data.history].find((s) => s.id === sessionId);
-    if (!target) {
-      showToast(t("Session not found"));
-      return;
-    }
-    await applySessionRecord(target);
-    showToast(t("Session: {name}", { name: target.name }));
-  };
-
-  const restoreLastSession = async () => {
-    const last = await getLastSession();
-    if (!last) {
-      showToast(t("No previous session"));
-      return;
-    }
-    await applySessionRecord(last);
-    showToast(t("Session: {name}", { name: last.name }));
-  };
-
-  const createNamedSession = async (name: string, fromCurrent = true): Promise<SessionRecord> => {
-    const trimmed = name.trim() || `session-${sessionStore().named.length + 1}`;
-    const now = new Date().toISOString();
-    const newId = `named-${Date.now().toString(36)}`;
-
-    if (fromCurrent) {
-      const rec = buildSessionRecord({
-        id: newId,
-        name: trimmed,
-        kind: "named",
-        created_at: now,
-      });
-      const saved = await saveSessionSnapshot(rec, true);
-      setCurrentSessionId(saved.id);
-      setCurrentSessionName(saved.name);
-      setCurrentSessionKind("named");
-      setSessionCreatedAt(saved.created_at);
-      await syncLiveSession(saved);
-      await refreshSessions();
-      pluginRegistry.emit("session:switch", { sessionId: saved.id, name: saved.name });
-      showToast(t("Session: {name}", { name: saved.name }));
-      return saved;
-    }
-
-    // Blank new named session (keeps current root dir, resets panes/containers cleanly)
-    const freshEd = makeEmptyEditorContainer("pane-main-1");
-    const blankRec: SessionRecord = {
-      id: newId,
-      name: trimmed,
-      kind: "named",
-      root_dir: rootDir(),
-      panes: [
-        { id: "pane-left-1", panel: "left", active_container_id: "container-explorer", weight: 1 },
-        { id: "pane-main-1", panel: "center", active_container_id: freshEd.id, weight: 1 },
-        { id: "pane-right-1", panel: "right", active_container_id: null, weight: 1 },
-        { id: "pane-bottom-1", panel: "bottom", active_container_id: null, weight: 1 },
-      ],
-      containers: [
-        { id: "container-explorer", kind: "explorer", pane_id: "pane-left-1", title: "Explorer", path: null, draft_content: null, dirty: false },
-        { id: "container-properties", kind: "properties", pane_id: "pane-left-1", title: "Properties", path: null, draft_content: null, dirty: false },
-        { id: freshEd.id, kind: "editor", pane_id: "pane-main-1", title: "Untitled", path: null, draft_content: "", dirty: false },
-      ],
-      active_pane_id: "pane-main-1",
-      active_editor_id: freshEd.id,
-      left_visible: leftVisible(),
-      right_visible: false,
-      bottom_visible: false,
-      left_width: leftPanelWidth(),
-      right_width: rightPanelWidth(),
-      bottom_height: bottomPanelHeight(),
-      created_at: now,
-      updated_at: now,
-    };
-    const saved = await saveSessionSnapshot(blankRec, true);
-    await applySessionRecord(saved);
-    await refreshSessions();
-    showToast(t("New session: {name}", { name: saved.name }));
-    return saved;
-  };
-
-  const removeSession = async (sessionId: string) => {
-    await deleteSessionRecord(sessionId);
-    if (currentSessionId() === sessionId) {
-      setCurrentSessionId(`session-${Date.now().toString(36)}`);
-      setCurrentSessionName("default");
-      setCurrentSessionKind("ephemeral");
-    }
-    await refreshSessions();
-  };
-
-  const closeWindowWithSession = async () => {
-    // Save all dirty file-backed editors first
+  const saveEditedNotes = async () => {
     for (const c of editorContainers()) {
-      if (c.dirty && c.path) {
-        await saveContainer(c, true);
-      }
-    }
-    const rec = buildSessionRecord();
-    await saveSessionSnapshot(rec, currentSessionKind() === "named");
-    if (isTauriRuntime()) {
-      await getCurrentWindow().close();
+      if (c.dirty && c.path) await saveContainer(c, true);
     }
   };
 
-  const openSessionModal = () => {
-    setSearchModalOpen(false);
-    setCommandPaletteOpen(false);
-    setSettingsOpen(false);
-    setMobileTabsOpen(false);
-    setSessionModalOpen(true);
+  /** Close Window: saves the notes and puts the window away for the next new window, without asking */
+  const closeWindow = async () => {
+    await saveEditedNotes();
+    await keepWindowState(buildWindowState());
+    if (isTauriRuntime()) await getCurrentWindow().destroy();
+  };
+
+  /** Any other close saves the window as the last one, and asks before dropping scratch text that
+   * the next window will not bring back */
+  const beforeClose = async (event: { preventDefault: () => void }) => {
+    await saveEditedNotes();
+    const scratch = editorContainers().some(
+      (c) => !c.path && !c.isBlank && (c.content ?? "").trim().length > 0,
+    );
+    if (
+      scratch &&
+      config().startup_behavior !== "restore" &&
+      !(await confirmDialog(t("Discard unsaved scratch note?"), t("Discard")))
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (windowSyncTimer !== undefined) window.clearTimeout(windowSyncTimer);
+    await updateWindowState(buildWindowState());
   };
 
   const captureInheritedPanelLayout = (): InheritedPanelLayout => {
@@ -2021,7 +1878,7 @@ export function createWindowStore() {
         focusMainPanel();
       }
     }
-    scheduleLiveSessionSync();
+    scheduleWindowStateSync();
   };
 
   const cycleTabs = (delta: 1 | -1) => {
@@ -2145,7 +2002,7 @@ export function createWindowStore() {
       }
       const local = await getLocalState();
       await saveLocalState({ ...local, last_opened_file: path });
-      scheduleLiveSessionSync();
+      scheduleWindowStateSync();
       pluginRegistry.emit("file:open", { path });
     } finally {
       inFlightOpens.delete(path);
@@ -2480,7 +2337,7 @@ export function createWindowStore() {
     setActivePaneId(paneId);
     setLastPaneByPanel((prev) => ({ ...prev, [panelOfPane(paneId)]: paneId }));
     setFileLoadVersion((v) => v + 1);
-    scheduleLiveSessionSync();
+    scheduleWindowStateSync();
     if (!isMobileUI()) {
       queueMicrotask(() => editorHandles.get(newTab.id)?.focus());
     }
@@ -2727,7 +2584,6 @@ export function createWindowStore() {
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setSettingsOpen(false);
-    setSessionModalOpen(false);
     setVaultSetupOpen(false);
     setMobileTabsOpen(false);
     setShortcutsOpen((prev) => !prev);
@@ -2737,7 +2593,6 @@ export function createWindowStore() {
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setSettingsOpen(false);
-    setSessionModalOpen(false);
     setShortcutsOpen(false);
     setMobileTabsOpen(false);
     setVaultSetupOpen(true);
@@ -2931,10 +2786,7 @@ export function createWindowStore() {
       { id: "nib:reopen-tab", title: "Reopen Closed Tab", category: "Container", run: () => void reopenClosedTab() },
       { id: "nib:new-tab", title: "New Tab", category: "Container", defaultKeybinding: "Mod-t", noRepeat: true, run: () => openEmptyTab() },
       { id: "nib:close-tab", title: "Close Tab", category: "Container", defaultKeybinding: "Mod-w", run: () => void closeTab() },
-      { id: "nib:close-window-session", title: "Close Window (Save Session)", category: "Session", defaultKeybinding: "Mod-Shift-w", noRepeat: true, run: () => void closeWindowWithSession() },
-      { id: "nib:sessions", title: "Sessions", category: "Session", defaultKeybinding: "Mod-Shift-l", run: () => openSessionModal() },
-      { id: "nib:session-save", title: "Save Session Snapshot", category: "Session", run: () => void saveCurrentSessionSnapshot() },
-      { id: "nib:session-restore-last", title: "Restore Last Session", category: "Session", run: () => void restoreLastSession() },
+      { id: "nib:close-window", title: "Close Window", category: "Window", defaultKeybinding: "Mod-Shift-w", noRepeat: true, run: () => void closeWindow() },
       { id: "nib:next-tab", title: "Next Container", category: "Container", keys: ["Mod-Shift-]", "Ctrl-Tab"], run: () => nextTab() },
       { id: "nib:prev-tab", title: "Previous Container", category: "Container", keys: ["Mod-Shift-[", "Ctrl-Shift-Tab"], run: () => prevTab() },
       { id: "nib:move-container-next-pane", title: "Move Container to Next Pane", category: "Container", run: () => moveActiveContainerToNextPane() },
@@ -3032,11 +2884,11 @@ export function createWindowStore() {
     setR2CredsStatus(creds);
     setVaultInfo(vInfo);
     applyThemeTokens(initialConfig);
+    if (!mobilePlatform && isTauriRuntime()) void getCurrentWindow().onCloseRequested(beforeClose);
 
     // On mobile (iOS), run Obsidian-style first-launch vault setup if uninitialized
     if (vInfo.platform === "mobile" && !vInfo.state.initialized) {
       setVaultSetupOpen(true);
-      scheduleLiveSessionSync();
       return;
     }
 
@@ -3049,10 +2901,21 @@ export function createWindowStore() {
       }
     }
 
-    await refreshSessions();
+    // A new window without a note of its own can bring back a closed one, as Settings say. A folder
+    // given on the command line is opened as asked.
+    const startup = initialConfig.startup_behavior;
+    const restores =
+      !mobilePlatform &&
+      (startup === "restore" || startup === "close_window") &&
+      !target.file_path &&
+      target.draft_content == null &&
+      !target.from_command_line;
+    const saved = restores ? await takeWindowState(startup === "close_window") : null;
+    const restored = Boolean(saved && saved.containers.length > 0);
+    if (saved && restored) await applyWindowState(saved);
 
     // Inherit panel layout when spawned from a detached tab or "New Window"
-    const inherited = target.inherited_layout;
+    const inherited = restored ? null : target.inherited_layout;
     if (inherited && !mobilePlatform) {
       const nextPanes: PaneNode[] = [];
       const seenPaneIds = new Set<string>();
@@ -3138,8 +3001,8 @@ export function createWindowStore() {
         });
         setFileLoadVersion((v) => v + 1);
       }
-    } else if (inherited) {
-      // Spawned explicitly as a fresh window with inherited panels — stay on clean blank tab
+    } else if (inherited || restored) {
+      // A fresh window with inherited panels stays on its blank tab
     } else if (mobilePlatform) {
       // On mobile (Obsidian iOS behavior): reopen last opened note (or first vault note), never auto-create Untitled
       let opened = false;
@@ -3161,34 +3024,12 @@ export function createWindowStore() {
           }
         }
       }
-    } else if (initialConfig.session?.restore_on_startup) {
-      const last = await getLastSession();
-      if (last && last.containers.length > 0) {
-        await applySessionRecord(last);
-        if (vInfo.state.mode === "github" && vInfo.state.initialized && vInfo.state.sync_on_startup) {
-          void syncNow(true);
-        }
-        return;
-      }
-      if (initialConfig.startup_behavior === "last_note" && local.last_opened_file) {
-        try {
-          await openFile(local.last_opened_file);
-        } catch {
-          // Stay on clean empty tab
-        }
-      }
-    } else if (initialConfig.startup_behavior === "last_note" && local.last_opened_file) {
-      try {
-        await openFile(local.last_opened_file);
-      } catch {
-        // Stay on clean empty tab
-      }
     }
 
     if (vInfo.state.mode === "github" && vInfo.state.initialized && vInfo.state.sync_on_startup) {
       void syncNow(true);
     }
-    scheduleLiveSessionSync();
+    scheduleWindowStateSync();
   };
 
   const attachPluginHost = () =>
@@ -3221,12 +3062,6 @@ export function createWindowStore() {
       splitPane: (paneId) => splitPane(paneId),
       openContainer: (kind, paneId) =>
         openContainerKindInPane(paneId ?? activePaneId(), kind as ContainerKind),
-      listSessions: () => refreshSessions(),
-      getCurrentSession: () => buildSessionRecord(),
-      saveSessionSnapshot: (name) => saveCurrentSessionSnapshot(name),
-      restoreSession: (id) => restoreSession(id),
-      createNamedSession: (name, fromCurrent) => createNamedSession(name, fromCurrent),
-      deleteSession: (id) => removeSession(id),
       showToast: (msg) => showToast(msg),
       getConfig: () => config(),
       updateConfig: (next) => updateConfig(next),
@@ -3347,22 +3182,8 @@ export function createWindowStore() {
     setCommandPaletteOpen,
     searchModalOpen,
     setSearchModalOpen,
-    sessionModalOpen,
-    setSessionModalOpen,
-    openSessionModal,
-    currentSessionId,
-    currentSessionName,
-    currentSessionKind,
-    sessionStore,
-    setSessionStore,
-    refreshSessions,
-    saveCurrentSessionSnapshot,
-    createNamedSession,
-    restoreSession,
-    restoreLastSession,
-    removeSession,
-    closeWindowWithSession,
-    scheduleLiveSessionSync,
+    closeWindow,
+    scheduleWindowStateSync,
     attachPluginHost,
     searchMode,
     setSearchMode,

@@ -23,7 +23,6 @@ import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DockPanel } from "./components/DockPanel";
 import { QuickPick } from "./components/QuickPick";
 import { SearchModal } from "./components/SearchModal";
-import { SessionModal } from "./components/SessionModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
@@ -49,7 +48,6 @@ import {
   setMenuLanguage,
   unwatchDirectory,
   type AppConfig,
-  type SessionStoreData,
   type VaultInfo,
 } from "./state/ipc";
 import { ARCHIVE_TAG } from "./state/noteCommands";
@@ -68,7 +66,7 @@ export function App() {
   const plugins = createPluginManager(store);
   const leavingNote = createLeavingNote(store);
 
-  // Keep in-process tmux session server warm whenever layout, containers, or root change
+  // Keep the window's state at hand for when it closes
   createEffect(() => {
     store.panes();
     store.containers();
@@ -81,21 +79,10 @@ export function App() {
     store.rightPanelWidth();
     store.bottomPanelHeight();
     store.rootDir();
-    store.scheduleLiveSessionSync();
+    store.scheduleWindowStateSync();
   });
 
   createEffect(() => void setMenuLanguage(language()).catch(() => {}));
-
-  // Optional tmux-continuum style periodic snapshot auto-save (0 = manual + close/quit only)
-  createEffect(() => {
-    const minutes = store.config().session?.auto_save_interval_min ?? 0;
-    if (minutes <= 0) return;
-    const ms = Math.max(1, minutes) * 60_000;
-    const timer = window.setInterval(() => {
-      void store.saveCurrentSessionSnapshot();
-    }, ms);
-    onCleanup(() => window.clearInterval(timer));
-  });
 
   // Periodic GitHub vault auto-sync while app is open (default: every 5 minutes)
   createEffect(() => {
@@ -152,9 +139,6 @@ export function App() {
           store.applyThemeTokens(effective);
           pluginRegistry.emit("config:change", { config: effective });
         }
-      }),
-      listenEvent<SessionStoreData>("sessions:updated", (data) => {
-        store.setSessionStore(data);
       }),
       listenEvent<VaultInfo>("vault:updated", (info) => {
         store.setVaultInfo(info);
@@ -285,7 +269,6 @@ export function App() {
     store.commandPaletteOpen() ||
     store.vaultSetupOpen() ||
     store.changeDirModalOpen() ||
-    store.sessionModalOpen() ||
     store.shortcutsOpen() ||
     Boolean(store.quickPick()) ||
     Boolean(store.contextMenu());
@@ -428,7 +411,6 @@ export function App() {
       <QuickPick store={store} />
       <KeyHints store={store} />
       <ChangeDirModal store={store} />
-      <SessionModal store={store} />
       <SettingsModal store={store} plugins={plugins} />
       <ShortcutsModal store={store} />
       <VaultSetupModal store={store} />

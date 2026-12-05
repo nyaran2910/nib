@@ -30,7 +30,6 @@ export function currentKeyFocus(store: WindowStore): KeyFocus | null {
   const picking =
     store.searchModalOpen() ||
     store.commandPaletteOpen() ||
-    store.sessionModalOpen() ||
     store.quickPick();
   if (picking) return { context: new Set(["list", "input"]), typing: true };
 

@@ -4,7 +4,6 @@ import {
   Folder,
   GitBranch,
   Keyboard,
-  Layers,
   PanelBottom,
   PanelLeft,
   PanelRight,
@@ -23,7 +22,6 @@ import { formatShortcutInline } from "../utils/keybinds";
 import { RENDER_MODE_LABELS } from "../editor/renderModes";
 
 export const STATUSBAR_ITEM_META: Record<string, { label: string; description: string }> = {
-  session: { label: "Session", description: "Current tmux-style session switcher" },
   folder: { label: "Folder", description: "Active workspace directory picker" },
   sync: { label: "Git Sync", description: "GitHub sync status (shown when Git sync is active)" },
   vim_mode: { label: "Vim Mode", description: "NORMAL / INSERT / VISUAL / STANDARD indicator" },
@@ -97,17 +95,6 @@ export function StatusBar(props: { store: WindowStore }) {
 
   const renderBuiltinItem = (id: string): JSX.Element | null => {
     switch (id) {
-      case "session":
-        return (
-          <button
-            class="nib-status-session-btn"
-            title={hint(t("Sessions"), "nib:sessions")}
-            onClick={() => props.store.openSessionModal()}
-          >
-            <Layers size={13} />
-            <span>{props.store.currentSessionName()}</span>
-          </button>
-        );
       case "folder":
         return (
           <button

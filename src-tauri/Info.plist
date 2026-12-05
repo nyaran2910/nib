@@ -8,5 +8,10 @@
 		<string>en</string>
 		<string>ja</string>
 	</array>
+	<!-- AppleScript, e.g. `tell application "Nib" to make new window` (Nib.sdef, src/scripting.rs) -->
+	<key>NSAppleScriptEnabled</key>
+	<true/>
+	<key>OSAScriptingDefinition</key>
+	<string>Nib.sdef</string>
 </dict>
 </plist>

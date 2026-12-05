@@ -1744,30 +1744,6 @@ body.nib-resizing-row * {
   box-shadow: 0 1px 0 var(--nib-border);
 }
 
-.nib-status-session-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--nib-text-secondary);
-  border-radius: 4px;
-  padding: 2px 6px;
-  font-family: var(--nib-font-sans);
-  font-size: 11px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  transition: background 110ms ease, color 110ms ease;
-}
-
-@media (hover: hover) {
-  .nib-status-session-btn:hover {
-    background: var(--nib-sidebar-hover);
-    color: var(--nib-text);
-  }
-}
-
 .nib-status-plugin-btn {
   cursor: pointer;
 }
@@ -1782,71 +1758,6 @@ body.nib-resizing-row * {
   flex: 1;
   min-height: 0;
   overflow: auto;
-}
-
-/* --- Session Switcher Modal --- */
-.nib-session-actions-bar {
-  display: flex;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--nib-border);
-  background: var(--nib-bg-elevated);
-}
-
-.nib-session-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  padding: 4px 10px;
-}
-
-.nib-session-item {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-}
-
-.nib-session-title-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.nib-session-badge {
-  font-family: var(--nib-font-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--nib-sidebar-hover);
-  color: var(--nib-text-secondary);
-}
-
-.nib-session-badge.is-named {
-  color: var(--nib-text);
-  border: 1px solid var(--nib-border-strong);
-}
-
-.nib-session-badge.is-live {
-  background: var(--nib-mode-insert-bg);
-  color: var(--nib-mode-insert-fg);
-}
-
-.nib-session-tree-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding-left: 2px;
-}
-
-.nib-session-tree-line {
-  font-family: var(--nib-font-mono);
-  font-size: 11px;
-  color: var(--nib-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .nib-mode-badge {

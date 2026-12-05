@@ -1,6 +1,6 @@
 import type { Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { AppConfig, SessionRecord, SessionStoreData } from "../state/ipc";
+import type { AppConfig } from "../state/ipc";
 
 export type Disposable = () => void;
 
@@ -159,8 +159,6 @@ export interface NibWorkspaceEventMap {
   "notes:change": Record<string, never>;
   "editor:change": { path: string | null; content: string };
   "layout:change": { activePaneId: string; focusedPanel: string };
-  "session:switch": { sessionId: string; name: string };
-  "session:save": { sessionId: string; name: string };
   "config:change": { config: AppConfig };
 }
 
@@ -186,12 +184,6 @@ export interface NibHostBridge {
   togglePanel: (panel: "left" | "right" | "bottom") => Promise<void>;
   splitPane: (paneId?: string) => void;
   openContainer: (kind: string, paneId?: string) => void;
-  listSessions: () => Promise<SessionStoreData>;
-  getCurrentSession: () => SessionRecord;
-  saveSessionSnapshot: (name?: string) => Promise<SessionRecord>;
-  restoreSession: (sessionId: string) => Promise<void>;
-  createNamedSession: (name: string, fromCurrent?: boolean) => Promise<SessionRecord>;
-  deleteSession: (sessionId: string) => Promise<void>;
   showToast: (message: string) => void;
   getConfig: () => AppConfig;
   updateConfig: (next: AppConfig) => Promise<void>;
@@ -237,15 +229,6 @@ export interface NibPluginAPI {
       event: K,
       handler: (payload: NibWorkspaceEventMap[K]) => void,
     ) => Disposable;
-  };
-
-  sessions: {
-    list: () => Promise<SessionStoreData>;
-    getCurrent: () => SessionRecord | null;
-    saveSnapshot: (name?: string) => Promise<SessionRecord | null>;
-    restore: (sessionId: string) => Promise<void>;
-    createNamed: (name: string, fromCurrent?: boolean) => Promise<SessionRecord | null>;
-    delete: (sessionId: string) => Promise<void>;
   };
 
   ui: {

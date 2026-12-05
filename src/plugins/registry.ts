@@ -19,7 +19,7 @@ import type {
 /**
  * Unified Obsidian / VS Code inspired Extension & Command Registry.
  * Built-in features and user plugins share the same Command, Container, Editor Extension,
- * StatusBar, Session, and Workspace Event APIs (`window.nib`).
+ * StatusBar and Workspace Event APIs (`window.nib`).
  */
 export class PluginRegistry {
   private plugins = new Map<string, { plugin: NibPlugin; disposables: Disposable[] }>();
@@ -232,21 +232,6 @@ export class PluginRegistry {
         splitPane: (paneId) => this.host?.splitPane(paneId),
         openContainer: (kind, paneId) => this.host?.openContainer(kind, paneId),
         on: (event, handler) => wrap(this.on(event, handler)),
-      },
-
-      sessions: {
-        list: async () =>
-          (await this.host?.listSessions()) ?? { last_session_id: null, named: [], history: [] },
-        getCurrent: () => this.host?.getCurrentSession() ?? null,
-        saveSnapshot: async (name) => (await this.host?.saveSessionSnapshot(name)) ?? null,
-        restore: async (sessionId) => {
-          await this.host?.restoreSession(sessionId);
-        },
-        createNamed: async (name, fromCurrent = true) =>
-          (await this.host?.createNamedSession(name, fromCurrent)) ?? null,
-        delete: async (sessionId) => {
-          await this.host?.deleteSession(sessionId);
-        },
       },
 
       ui: {

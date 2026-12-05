@@ -58,8 +58,7 @@ export const PRESET_COMMAND_KEYS: Record<string, NibPresetKeys> = {
   "nib:toggle-editor-width": { vim: "Space u w" },
   "nib:toggle-archived": { vim: "Space u a" },
   "nib:sync-now": { vim: "Space g g", emacs: "Ctrl-x g" },
-  "nib:sessions": { vim: "Space q s" },
-  "nib:close-window-session": { vim: "Space q q", emacs: "Ctrl-x Ctrl-c" },
+  "nib:close-window": { vim: "Space q q", emacs: "Ctrl-x Ctrl-c" },
   "nib:open-settings": { vim: "Space ," },
   "nib:shortcuts": { vim: "Space ?", emacs: "Ctrl-h b" },
 };

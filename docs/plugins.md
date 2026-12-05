@@ -179,10 +179,9 @@ nib.blocks.register({
 | 名前空間 | 主なメソッド |
 | --- | --- |
 | `api.commands` | `register(cmd)`, `execute(id)`, `list()`（Command Palette & Hotkeys 設定へ自動統合） |
-| `api.containers` | `register(def)`, `list()`, `settings(kind)`（空 Pane の Container 検索ピッカー・D&D・セッション保存・設定画面へ自動統合） |
+| `api.containers` | `register(def)`, `list()`, `settings(kind)`（空 Pane の Container 検索ピッカー・D&D・ウィンドウの保存・設定画面へ自動統合） |
 | `api.editor` | `registerExtension(id, cm6Ext)`, `getActiveView()`, `getContent()`, `setContent(text)` |
 | `api.workspace` | `getRootDir()`, `getActiveFilePath()`, `openFile(path, line?)`, `getLayout()`, `togglePanel()`, `splitPane()`, `openContainer(kind)`, `on(event, handler)` |
-| `api.sessions` | `list()`, `getCurrent()`, `saveSnapshot(name?)`, `restore(id)`, `createNamed(name, fromCurrent?)`, `delete(id)` |
 | `api.ui` | `showToast(msg)`, `registerStatusBarItem(item)` |
 | `api.config` | `get()`, `update(nextConfig)` |
 
@@ -192,8 +191,6 @@ nib.blocks.register({
 - `"file:save"` `{ path }`
 - `"editor:change"` `{ path, content }`
 - `"layout:change"` `{ activePaneId, focusedPanel }`
-- `"session:switch"` `{ sessionId, name }`
-- `"session:save"` `{ sessionId, name }`
 - `"config:change"` `{ config }`
 
 ### コンテナの設定と操作

@@ -1,4 +1,5 @@
 use crate::core::config::expand_tilde;
+use crate::core::window_state::WindowState;
 use crate::state::{AppState, InheritedPanelLayout, WindowLaunchTarget};
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -26,6 +27,7 @@ pub fn open_new_window(
             draft_title,
             draft_content,
             inherited_layout,
+            from_command_line: false,
         },
         screen_x,
         screen_y,
@@ -147,4 +149,46 @@ pub fn emit_to_focused_window(app: &AppHandle, event: &str) {
     if let Some((_, win)) = app.webview_windows().into_iter().next() {
         let _ = win.emit(event, ());
     }
+}
+
+/// The window's current folder, panels and tabs, saved when it closes.
+#[tauri::command]
+pub fn update_window_state(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    window_state: WindowState,
+) -> Result<(), String> {
+    state
+        .windows
+        .lock()
+        .map_err(|_| "Window state lock poisoned".to_string())?
+        .update(window.label(), window_state);
+    Ok(())
+}
+
+/// Close Window: the next new window opens with this one when Settings ask for it.
+#[tauri::command]
+pub fn keep_window_state(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    window_state: WindowState,
+) -> Result<(), String> {
+    state
+        .windows
+        .lock()
+        .map_err(|_| "Window state lock poisoned".to_string())?
+        .keep(window.label(), window_state)
+}
+
+/// The window a new window brings back, once: only one closed with Close Window, or the last closed.
+#[tauri::command]
+pub fn take_window_state(
+    state: State<'_, AppState>,
+    only_kept: bool,
+) -> Result<Option<WindowState>, String> {
+    state
+        .windows
+        .lock()
+        .map_err(|_| "Window state lock poisoned".to_string())?
+        .take(only_kept)
 }

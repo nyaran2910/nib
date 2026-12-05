@@ -5,7 +5,6 @@ import {
   GitBranch,
   Image as ImageIcon,
   Keyboard,
-  Layers,
   Layout,
   Puzzle,
   RefreshCw,
@@ -36,11 +35,12 @@ import type { PluginManager } from "../plugins/sandbox/manager";
 import { MobileSettings } from "../mobile/MobileSettings";
 import type { WindowStore } from "../state/store";
 import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
+import { formatShortcutInline } from "../utils/keybinds";
 import { isMobileUI } from "../utils/longPress";
 import { createPresence } from "../utils/presence";
 import { STATUSBAR_ITEM_META } from "./StatusBar";
 
-type SectionId = "general" | "sync" | "ui" | "editor" | "mobile" | "containers" | "plugins" | "sessions" | "storage" | "keybinds";
+type SectionId = "general" | "sync" | "ui" | "editor" | "mobile" | "containers" | "plugins" | "storage" | "keybinds";
 
 const FONT_PRESETS: Array<{ label: string; value: string }> = [
   {
@@ -87,7 +87,6 @@ const SECTIONS: Array<{ id: SectionId; label: string; keywords: string }> = [
   { id: "mobile", label: "Phone", keywords: "phone mobile toolbar panel right" },
   { id: "containers", label: "Containers", keywords: "containers" },
   { id: "plugins", label: "Plugins", keywords: "plugins extensions" },
-  { id: "sessions", label: "Sessions", keywords: "session tmux resurrect restore startup auto save interval ring buffer history" },
   { id: "storage", label: "Images", keywords: "image storage folder webp quality cloudflare r2 bucket key trash" },
   { id: "keybinds", label: "Keybinds", keywords: "keybind keybinding hotkey shortcut command mac windows" },
 ];
@@ -188,6 +187,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
   const qLower = () => search().trim().toLowerCase();
   const isSearching = () => qLower().length > 0;
   const rowMatches = (text: string) => isSearching() && text.toLowerCase().includes(qLower());
+  const closeWindowKeys = () => formatShortcutInline(props.store.keymap.keyOf("nib:close-window"));
 
   /** Actions inside a container are set in that container's own group */
   const appCommands = () => commandCatalog().filter((c) => !c.container);
@@ -618,8 +618,6 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
         return <Puzzle size={14} />;
       case "containers":
         return <FolderTree size={14} />;
-      case "sessions":
-        return <Layers size={14} />;
       case "storage":
         return <ImageIcon size={14} />;
       case "keybinds":
@@ -792,9 +790,9 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
 
                   <div
                     data-setting-row
-                    class={`nib-setting-row nib-desktop-only ${rowMatches("startup empty tab last note open") ? "is-search-match" : ""}`}
+                    class={`nib-setting-row nib-desktop-only ${rowMatches("startup new window empty tab restore last window close") ? "is-search-match" : ""}`}
                   >
-                    <span>{t("On startup")}</span>
+                    <span>{t("New window")}</span>
                     <select
                       class="nib-input"
                       value={draft().startup_behavior}
@@ -803,7 +801,12 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                       }
                     >
                       <option value="empty">{t("Empty tab")}</option>
-                      <option value="last_note">{t("Last opened note")}</option>
+                      <option value="restore">{t("Last closed window")}</option>
+                      <option value="close_window">
+                        {closeWindowKeys()
+                          ? t("Window closed with {keys}", { keys: closeWindowKeys() })
+                          : t("Window closed with Close Window")}
+                      </option>
                     </select>
                   </div>
 
@@ -1246,73 +1249,6 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
 
               <Show when={showSection("plugins")}>
                 <PluginSettings manager={props.plugins} />
-              </Show>
-
-              <Show when={showSection("sessions")}>
-                <section class="nib-settings-section">
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("restore last session startup") ? "is-search-match" : ""}`}
-                  >
-                    <span>{t("Restore last session on startup")}</span>
-                    <input
-                      type="checkbox"
-                      checked={draft().session.restore_on_startup}
-                      onChange={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          session: { ...p.session, restore_on_startup: e.currentTarget.checked },
-                        }))
-                      }
-                    />
-                  </div>
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("auto save interval minutes resurrect") ? "is-search-match" : ""}`}
-                  >
-                    <span>{t("Auto-save interval (min, 0 = off)")}</span>
-                    <input
-                      class="nib-input"
-                      type="number"
-                      min="0"
-                      max="240"
-                      style={{ width: "86px" }}
-                      value={draft().session.auto_save_interval_min}
-                      onInput={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          session: {
-                            ...p.session,
-                            auto_save_interval_min: Math.max(0, Number(e.currentTarget.value) || 0),
-                          },
-                        }))
-                      }
-                    />
-                  </div>
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("ring buffer history size") ? "is-search-match" : ""}`}
-                  >
-                    <span>{t("Auto history size")}</span>
-                    <input
-                      class="nib-input"
-                      type="number"
-                      min="1"
-                      max="50"
-                      style={{ width: "86px" }}
-                      value={draft().session.ring_buffer_size}
-                      onInput={(e) =>
-                        setDraft((p) => ({
-                          ...p,
-                          session: {
-                            ...p.session,
-                            ring_buffer_size: Math.max(1, Number(e.currentTarget.value) || 8),
-                          },
-                        }))
-                      }
-                    />
-                  </div>
-                </section>
               </Show>
 
               <Show when={showSection("sync")}>

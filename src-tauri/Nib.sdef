@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<!-- AppleScript terms of Nib on macOS, e.g. `tell application "Nib" to make new window`.
+     `make` is handled by NibMakeCommand in src/scripting.rs; the rest by Cocoa itself. -->
+<dictionary title="Nib Terminology">
+  <suite name="Standard Suite" code="????" description="Windows of Nib.">
+    <command name="make" code="corecrel" description="Open a new window, as File → New Window does.">
+      <cocoa class="NibMakeCommand"/>
+      <parameter name="new" code="kocl" type="type" description="window">
+        <cocoa key="ObjectClass"/>
+      </parameter>
+    </command>
+
+    <command name="close" code="coreclos" description="Close a window, as its close button does.">
+      <cocoa class="NSCloseCommand"/>
+      <direct-parameter type="specifier" description="The window to close."/>
+    </command>
+
+    <command name="count" code="corecnte" description="Count the windows.">
+      <cocoa class="NSCountCommand"/>
+      <direct-parameter type="specifier" description="What to count in."/>
+      <parameter name="each" code="kocl" type="type" optional="yes" description="The class to count.">
+        <cocoa key="ObjectClass"/>
+      </parameter>
+      <result type="integer"/>
+    </command>
+
+    <command name="quit" code="aevtquit" description="Quit Nib.">
+      <cocoa class="NSQuitCommand"/>
+    </command>
+
+    <class name="application" code="capp" description="Nib.">
+      <cocoa class="NSApplication"/>
+      <element type="window" access="r">
+        <cocoa key="orderedWindows"/>
+      </element>
+      <property name="name" code="pnam" type="text" access="r" description="The name of the application."/>
+      <property name="frontmost" code="pisf" type="boolean" access="r" description="Whether Nib is the active application.">
+        <cocoa key="isActive"/>
+      </property>
+      <responds-to command="quit">
+        <cocoa method="handleQuitScriptCommand:"/>
+      </responds-to>
+    </class>
+
+    <class name="window" code="cwin" description="A Nib window.">
+      <cocoa class="NSWindow"/>
+      <property name="name" code="pnam" type="text" access="r" description="The window's title.">
+        <cocoa key="title"/>
+      </property>
+      <property name="id" code="ID  " type="integer" access="r" description="The window's unique identifier.">
+        <cocoa key="uniqueID"/>
+      </property>
+      <property name="index" code="pidx" type="integer" description="The window's place, front to back.">
+        <cocoa key="orderedIndex"/>
+      </property>
+      <responds-to command="close">
+        <cocoa method="handleCloseScriptCommand:"/>
+      </responds-to>
+    </class>
+  </suite>
+</dictionary>

@@ -37,6 +37,11 @@
     "icon": [
       "icons/icon.png",
       "icons/icon.icns"
-    ]
+    ],
+    "macOS": {
+      "files": {
+        "Resources/Nib.sdef": "./Nib.sdef"
+      }
+    }
   }
 }

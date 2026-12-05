@@ -51,7 +51,7 @@ iOS の WebView では、JavaScript が 1 コマずつ動かすものは 60fps �
 ## Info.plist と再インストール
 
 - `src-tauri/Info.ios.plist` はビルド時に Info.plist へ合成されます。`UIApplicationSceneManifest` がないと、iOS は横向きにしても縦向きのセーフエリアを返し続けます。
-- iOS は入れ直すたびにアプリの保存場所（コンテナの UUID）を変えます。起動時に `core/config.rs` の `repair_container_paths` が、`config.toml`・`state.json`・`sessions.json`・`trash.json` に残った古いパスを今の場所へ直します。
+- iOS は入れ直すたびにアプリの保存場所（コンテナの UUID）を変えます。起動時に `core/config.rs` の `repair_container_paths` が、`config.toml`・`state.json`・`trash.json` に残った古いパスを今の場所へ直します。
 
 ## iOS での同期方針
 
