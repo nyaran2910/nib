@@ -12,7 +12,7 @@ Nib は Tauri v2 のデスクトップ・モバイル共通エントリポイン
 - **右上**: 同期と「コマンドを実行」。最近使ったコマンドが上に並びます。入力中は「完了」に変わります。
 - **編集ツールバー（`src/mobile/EditorToolbar.tsx`）**: 入力中、キーボードの上に出ます。右端のボタンでキーボードを閉じます。このボタンは、プロパティなどほかの入力欄でも出ます。並べるボタンは設定 → `Phone` で変えられ、どのコマンドでも置けます。
 - **タブ一覧（`src/mobile/TabOverview.tsx`）**: 開いているノートを、見ていたときの表示のままカードで並べます。カードの左スワイプで閉じ、`最近` で最近変更したノートを開けます。
-- **左右のパネル（`src/mobile/Drawer.tsx`・`SideDrawers.tsx`）**: 画面のどこからでも横にスワイプすると開きます。`⋯` か、名前の長押しで、コンテナの追加・反対側への移動・取り外しができます。右パネルは設定 → `Phone` で切れます。
+- **左右のパネル（`src/mobile/Drawer.tsx`・`SideDrawers.tsx`）**: 画面の左端・右端（28px 以内）から内側へスワイプすると開きます。ノートの途中を横にスワイプしても開かないので、表やコードの横スクロールと取り合いません。開いているときは、どこを横にスワイプしても閉じます。`⋯` か、名前の長押しで、コンテナの追加・反対側への移動・取り外しができます。右パネルは設定 → `Phone` で切れます。
 - **空のタブ（`src/components/StartPage.tsx`）**: 新規ノート・検索・クイックメモ・コマンドのボタンです。
 
 配置は `config.toml` の `[mobile]` に入ります（[`configuration.md`](./configuration.md#スマホの画面)）。指で動かす部品は `src/mobile/spring.ts` のばねで動かし、途中で触っても続きから動きます。
@@ -50,6 +50,31 @@ iOS の WebView では、JavaScript が 1 コマずつ動かすものは 60fps �
 - 離れるノートの写し（`captureNote`）は、エディタより先に取ります。`createLeavingNote` を画面より前に作るのはこのためです。
 - 120Hz には `Info.ios.plist` の `CADisableMinimumFrameDurationOnPhone` が要ります。WebKit の非公開設定 `PreferPageRenderingUpdatesNear60FPSEnabled` は使いません。iOS 27.2 のシミュレーターでは、切ると 60fps が 30fps に落ちました。
 
+## ショートカット・Siri・Spotlight
+
+ショートカットアプリに Nib のアクションが並びます。デイリーノートやブックマークのような Obsidian 独自のものは除き、Obsidian と同じことができます。
+
+| アクション | 内容 | Nib を開くか |
+|---|---|---|
+| 新規ノート | 名前・内容・フォルダを指定して作る。同じ名前があれば番号を付ける | 「ノートを開く」がオンなら開く |
+| ノートを開く | 選んだノートを開く | 開く |
+| ノートに追加 | 末尾、またはプロパティの直後に行として足す | 開かない |
+| ノートのテキストを取得 | プロパティも含めた本文を返す | 開かない |
+| ノートを探す | 名前か本文に言葉を含むノートを返す（名前で見つかったものが先） | 開かない |
+| ノートを検索 | 言葉を入れた状態で検索を開く | 開く |
+| メモを書く | 新しいタブを開く | 開く |
+| Nib を開く | 前回の続きから開く | 開く |
+
+「新規ノート」「メモを書く」「ノートを検索」は、Siri と Spotlight からも使えます（例:「Nibで新規ノート」）。ノートは保管庫の中のパス（`フォルダ/ノート.md`）で指すので、再インストールで保存場所が変わっても、作ったショートカットはそのまま動きます。
+
+仕組み:
+
+- アクションは `src-tauri/ios/NibIntents.swift`（App Intents）、訳は `src-tauri/ios/ja.lproj/` にあります。
+- ノートの読み書きは Rust の `src-tauri/src/core/intents.rs` が行い、Swift は `nib_intent`（`ios_intents.rs`）に JSON を 1 つ渡して返事を受け取ります。Nib が裏で起こされただけのときも、画面を待たずに動きます。
+- 画面が要るもの（開く・検索・メモ）は Rust に積まれ、画面が `take_intents` で受け取ります。起動途中に来たものは、読み込みが終わってから行います。
+- App Intents は iOS 16 から、Siri と Spotlight 用の短い名前は iOS 17 からなので、最低バージョンは iOS 17 です。
+- 開いた直後のエディタには、キーボードが自動では出ません。WKWebView は、ユーザーの操作なしでキーボードを出さないためです。
+
 ## Info.plist と再インストール
 
 - `src-tauri/Info.ios.plist` はビルド時に Info.plist へ合成されます。`UIApplicationSceneManifest` がないと、iOS は横向きにしても縦向きのセーフエリアを返し続けます。
@@ -68,7 +93,7 @@ iOS 18 以降の Appearances（Single Size `1024x1024` / `universal` / `ios`）�
 - **ダークモード (`luminosity: dark`)**: `AppIcon-Dark.png` — 黒背景 (`#0C0C0C`) ＋ 白ペン (`#FFFFFF`)
 - **ティンテッド (`luminosity: tinted`)**: `AppIcon-Tinted.png` — 黒背景 (`#000000`) ＋ 白ペン (`#FFFFFF`)
 
-マスターアセットは Git 管理下の `src-tauri/icons/ios/AppIcon.appiconset/` に保管しています。`pnpm tauri ios init` を再実行した直後は生成先へ上書きコピーしてください。
+マスターアセットは Git 管理下の `src-tauri/icons/ios/AppIcon.appiconset/` に保管しています。`src-tauri/gen/` は Git に入れていないので、`pnpm tauri ios init` を実行したあとは `pnpm ios:setup` で生成先へコピーします。
 
 ## iOS ビルド初期化手順（Xcode + Rust 導入後）
 
@@ -79,9 +104,8 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 # Tauri v2 iOS プロジェクト生成
 pnpm tauri ios init
 
-# Light / Dark / Tinted 対応の Nib アイコンを反映
-rm -rf src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset
-cp -R src-tauri/icons/ios/AppIcon.appiconset src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset
+# ショートカットのアクション・アイコン・iOS 17 を、生成したプロジェクトに入れる（xcodegen が要ります）
+pnpm ios:setup
 
 # iOS シミュレータ / 実機で起動
 pnpm tauri ios dev

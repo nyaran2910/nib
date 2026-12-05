@@ -12,6 +12,7 @@ An ultra-lightweight, multi-window, local-first Markdown notes app for **macOS**
 - **Obsidian-style Command Palette & searchable Settings**: Every action is a command (`Cmd+P`) and customizable hotkey (`Cmd+,`).
 - **Image Storage (WebP toggle + Cloudflare R2)**: Configurable WebP auto-conversion, AWS SigV4 Cloudflare R2 upload, offline local cache fallback, and persisted soft-delete image trash.
 - **OS-following Light / Dark Mode & iOS mobile layout**: Adapts natively to macOS/iOS appearance, safe areas, slide-over drawer, and mobile bottom bar.
+- **iOS Shortcuts, Siri & Spotlight**: Create notes, add text to them, read or find them without opening the app, or open a note, search or a fresh memo.
 
 ## Documentation
 

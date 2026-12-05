@@ -1,6 +1,7 @@
 pub mod config;
 pub mod fs;
 pub mod git;
+pub mod intents;
 pub mod link;
 pub mod plugins;
 pub mod storage;

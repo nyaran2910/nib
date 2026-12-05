@@ -38,6 +38,9 @@
       "icons/icon.png",
       "icons/icon.icns"
     ],
+    "iOS": {
+      "minimumSystemVersion": "17.0"
+    },
     "macOS": {
       "files": {
         "Resources/Nib.sdef": "./Nib.sdef"

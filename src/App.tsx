@@ -157,6 +157,7 @@ export function App() {
           }, 250);
         }
       }),
+      listenEvent("intents:pending", () => void store.runIntents()),
       listenEvent("menu:new-note", () => void store.createNewNote()),
       listenEvent("menu:open-folder", () => void store.openFolderPicker()),
       listenEvent("menu:save", () => void store.saveActiveFile()),
@@ -170,6 +171,8 @@ export function App() {
       listenEvent("menu:toggle-vim", () => void store.toggleVimMode()),
       listenEvent("menu:toggle-render", () => void store.cycleRenderMode()),
     ]);
+    // Shortcuts may have asked for something before the window was up
+    void store.runIntents();
 
     onCleanup(() => {
       window.removeEventListener("keydown", keys.handle, true);

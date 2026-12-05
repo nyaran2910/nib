@@ -1,0 +1,46 @@
+/* Shortcuts actions (NibIntents.swift) */
+"New Note" = "新規ノート";
+"Creates a note in your vault. A note with the same name is never replaced; the new one gets a number." = "保管庫にノートを作ります。同じ名前のノートがあっても上書きせず、番号を付けた名前で作ります。";
+"Create ${name} in ${folder}" = "${folder}に${name}を作成";
+"Name" = "名前";
+"Content" = "内容";
+"Folder" = "フォルダ";
+"Open Note" = "ノートを開く";
+"Untitled" = "名称未設定";
+
+"Opens a note in Nib." = "Nibでノートを開きます。";
+"Note" = "ノート";
+"Open ${note}" = "${note}を開く";
+
+"Add to Note" = "ノートに追加";
+"Adds text on lines of its own at the end of a note, or at its beginning after the properties, without opening Nib." = "Nibを開かずに、ノートの末尾、またはプロパティのすぐ後の先頭に、テキストを新しい行として追加します。";
+"Add ${text} to ${note}" = "${note}に${text}を追加";
+"Text" = "テキスト";
+"Position" = "位置";
+"At the End" = "末尾";
+"At the Beginning" = "先頭";
+
+"Get Note Text" = "ノートのテキストを取得";
+"Gets the text of a note, properties included." = "ノートのテキストを、プロパティも含めて取得します。";
+"Get the text of ${note}" = "${note}のテキストを取得";
+
+"Find Notes" = "ノートを探す";
+"Finds notes whose name or text contains the words, without opening Nib. Notes found by their name come first." = "Nibを開かずに、名前か本文にその言葉を含むノートを探します。名前で見つかったノートが先に並びます。";
+"Find notes containing ${query}" = "${query}を含むノートを探す";
+"Limit" = "上限";
+
+"Search Notes" = "ノートを検索";
+"Opens search in Nib, with the words already in it." = "Nibの検索を、言葉を入れた状態で開きます。";
+"Search notes for ${query}" = "${query}でノートを検索";
+
+"Quick Memo" = "メモを書く";
+"Opens a new tab in Nib, ready to write." = "Nibで新しいタブを開き、すぐに書ける状態にします。";
+
+"Open Nib" = "Nibを開く";
+"Opens Nib where you left it." = "前回の続きからNibを開きます。";
+
+/* Errors */
+"Open Nib and set up a vault first." = "先にNibを開いて、保管庫を設定してください。";
+"That note is no longer in the vault." = "そのノートは保管庫にもうありません。";
+"That place is not in the vault." = "その場所は保管庫の外です。";
+"Nib couldn’t do that. %@" = "Nibで実行できませんでした。%@";

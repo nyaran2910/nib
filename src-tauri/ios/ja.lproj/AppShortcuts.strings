@@ -1,0 +1,7 @@
+/* Siri and Spotlight phrases (NibShortcuts in NibIntents.swift) */
+"New note in ${applicationName}" = "${applicationName}で新規ノート";
+"Create a note in ${applicationName}" = "${applicationName}でノートを作成";
+"Quick memo in ${applicationName}" = "${applicationName}でメモを書く";
+"Write a memo in ${applicationName}" = "${applicationName}でメモ";
+"Search ${applicationName}" = "${applicationName}を検索";
+"Search notes in ${applicationName}" = "${applicationName}でノートを検索";

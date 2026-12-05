@@ -1,6 +1,7 @@
 pub mod config;
 pub mod git_sync;
 pub mod images;
+pub mod intents;
 pub mod plugins;
 pub mod repo;
 pub mod search;

@@ -3,6 +3,8 @@ mod core;
 #[cfg(target_os = "ios")]
 mod ios_chrome;
 #[cfg(target_os = "ios")]
+mod ios_intents;
+#[cfg(target_os = "ios")]
 mod ios_keyboard;
 #[cfg(desktop)]
 mod menu;
@@ -58,6 +60,8 @@ pub fn run() {
                 };
             }
 
+            #[cfg(target_os = "ios")]
+            ios_intents::install(app.handle());
             #[cfg(target_os = "ios")]
             if let Some(window) = app.get_webview_window("main") {
                 ios_keyboard::install(&window)?;
@@ -160,6 +164,7 @@ pub fn run() {
             commands::window::update_window_state,
             commands::window::keep_window_state,
             commands::window::take_window_state,
+            commands::intents::take_intents,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Nib")

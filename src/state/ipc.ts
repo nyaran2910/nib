@@ -800,6 +800,18 @@ export async function keepWindowState(windowState: WindowState): Promise<void> {
   await invoke("keep_window_state", { windowState });
 }
 
+/** What Shortcuts asked of the window (iOS; see `src-tauri/src/core/intents.rs`) */
+export type IntentRequest =
+  | { op: "open"; path: string; write: boolean }
+  | { op: "search"; query: string }
+  | { op: "memo" }
+  | { op: "changed" };
+
+export async function takeIntents(): Promise<IntentRequest[]> {
+  if (!isTauriRuntime()) return [];
+  return (await invoke<IntentRequest[] | null>("take_intents")) ?? [];
+}
+
 /** The window to bring back: only one closed with Close Window, or the one closed last */
 export async function takeWindowState(onlyKept: boolean): Promise<WindowState | null> {
   if (!isTauriRuntime()) return null;

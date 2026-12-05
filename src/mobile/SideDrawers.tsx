@@ -6,20 +6,16 @@ import type { DrawerSide } from "./layout";
 import { createGlide } from "./spring";
 
 const SLOP = 10;
+/** A closed panel opens only from a swipe that starts this close to its edge of the screen */
+const EDGE = 28;
 /** Where a flick would come to rest, judged from its speed */
 const PROJECT_MS = 160;
 
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-/** Something under the finger that can still scroll the way it is moving keeps the gesture. */
-function scrollsSideways(from: HTMLElement | null, dx: number): boolean {
-  for (let el = from; el && el !== document.body; el = el.parentElement) {
-    if (el.scrollWidth <= el.clientWidth + 4) continue;
-    if (!/auto|scroll/.test(getComputedStyle(el).overflowX)) continue;
-    if (dx > 0 ? el.scrollLeft > 0 : el.scrollLeft < el.scrollWidth - el.clientWidth - 1) return true;
-  }
-  return false;
-}
+/** The screen edge a touch starts on, if any. */
+const edgeAt = (x: number): DrawerSide | null =>
+  x <= EDGE ? "left" : x >= window.innerWidth - EDGE ? "right" : null;
 
 /** The two side panels. One position covers both: 1 is the left one open, -1 the right one. */
 export function SideDrawers(props: { store: WindowStore; blocked: () => boolean }) {
@@ -46,7 +42,7 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
 
   const widthOf = (at: number) => (at < 0 ? wraps.right : wraps.left)?.offsetWidth || 330;
 
-  let start = { x: 0, y: 0, at: 0 };
+  let start = { x: 0, y: 0, at: 0, edge: null as DrawerSide | null };
   let last = { x: 0, time: 0, speed: 0 };
   let state: "idle" | "deciding" | "dragging" | "refused" = "idle";
 
@@ -55,7 +51,7 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
     const el = e.target as HTMLElement | null;
     if (props.blocked() || e.touches.length !== 1 || el?.closest("input, textarea, select, .nib-bar, .nib-toolbar")) return;
     const { clientX: x, clientY: y } = e.touches[0];
-    start = { x, y, at: position.get() };
+    start = { x, y, at: position.get(), edge: edgeAt(x) };
     last = { x, time: performance.now(), speed: 0 };
     state = "deciding";
   };
@@ -68,8 +64,10 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
       if (Math.hypot(dx, y - start.y) < SLOP) return;
       const closed = Math.abs(start.at) < 0.5;
       const sideways = Math.abs(dx) > Math.abs(y - start.y) * 1.2;
+      // Closed, a panel comes out only from its own edge, so swipes on the note stay the note's.
+      // Open, it closes with a swipe anywhere.
       const allowed = closed
-        ? (dx > 0 || rightEnabled()) && !scrollsSideways(e.target as HTMLElement, dx)
+        ? (dx > 0 && start.edge === "left") || (dx < 0 && start.edge === "right" && rightEnabled())
         : Math.sign(dx) !== Math.sign(start.at);
       if (!sideways || !allowed) {
         state = "refused";

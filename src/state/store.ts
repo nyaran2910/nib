@@ -54,6 +54,7 @@ import {
   setupVault,
   switchBranch,
   syncVaultNow,
+  takeIntents,
   takeWindowState,
   unwatchDirectory,
   updateVaultSyncSettings,
@@ -2533,10 +2534,14 @@ export function createWindowStore() {
     showToast(next ? t("Animations: On") : t("Animations: Off"));
   };
 
-  const openSearch = (mode: SearchMode) => {
+  /** Words search starts with, taken by the search window when it opens */
+  const [searchSeed, setSearchSeed] = createSignal("");
+
+  const openSearch = (mode: SearchMode, query = "") => {
     setCommandPaletteOpen(false);
     setSettingsOpen(false);
     setMobileTabsOpen(false);
+    setSearchSeed(query);
     setSearchMode(mode);
     setSearchModalOpen(true);
   };
@@ -2563,6 +2568,36 @@ export function createWindowStore() {
     updateContainer(id, { isBlank: false, title: "Untitled" });
     setFileLoadVersion((v) => v + 1);
     queueMicrotask(() => editorHandles.get(id)?.focus());
+  };
+
+  /** Does what Shortcuts asked for (iOS): open a note, search, or start a memo. */
+  const runIntents = async () => {
+    if (!vaultInfo().state.initialized || !rootDir()) return;
+    const requests = await takeIntents();
+    if (requests.length === 0) return;
+    if (requests.some((r) => r.op === "changed")) {
+      await refreshTree();
+      await reconcileOpenNotes();
+    }
+    for (const request of requests) {
+      if (request.op === "changed") continue;
+      setSettingsOpen(false);
+      setCommandPaletteOpen(false);
+      setShortcutsOpen(false);
+      setMobileTabsOpen(false);
+      closeDrawers();
+      if (request.op === "open") {
+        setSearchModalOpen(false);
+        await openFile(request.path, null, undefined, request.write);
+      } else if (request.op === "search") {
+        openSearch("omni", request.query);
+      } else {
+        setSearchModalOpen(false);
+        const blank = activeEditorContainer();
+        if (!blank || blank.path || !blank.isBlank) openEmptyTab();
+        startScratchNote();
+      }
+    }
   };
 
   const openAddContainer = (paneId = activePaneId()) => {
@@ -3098,6 +3133,8 @@ export function createWindowStore() {
     openContextMenu,
     closeContextMenu,
     startScratchNote,
+    runIntents,
+    searchSeed,
     runVaultSetup,
     saveVaultSyncSettings,
     clearGithubPat,

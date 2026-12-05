@@ -73,7 +73,7 @@ export function SearchModal(props: { store: WindowStore }) {
     const isOpen = props.store.searchModalOpen();
     if (isOpen && !wasOpen) {
       clearDebounce();
-      setQuery("");
+      setQuery(props.store.searchSeed());
       setSelectedTag(null);
       cursor.reset();
       setResultsStale(true);
