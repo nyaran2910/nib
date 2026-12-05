@@ -337,7 +337,7 @@ fn build_git_auth_header(token: Option<&str>) -> Option<String> {
 }
 
 #[cfg(desktop)]
-fn run_git(
+pub(crate) fn run_git(
     cwd: Option<&Path>,
     args: &[&str],
     token: Option<&str>,
@@ -384,7 +384,7 @@ fn git_stdout(output: &std::process::Output) -> String {
 }
 
 #[cfg(desktop)]
-fn git_stderr(output: &std::process::Output) -> String {
+pub(crate) fn git_stderr(output: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if err.is_empty() {
         git_stdout(output)
@@ -572,6 +572,30 @@ pub fn setup_desktop_github_vault(
     sync_desktop_git_vault(vault_dir, branch, token, commit_msg)
 }
 
+/// Commits everything that changed and returns how many files that were.
+#[cfg(desktop)]
+pub(crate) fn commit_all(vault_dir: &Path, message: &str) -> Result<usize, String> {
+    let status_out = run_git(Some(vault_dir), &["status", "--porcelain"], None)?;
+    let changed = git_stdout(&status_out).lines().filter(|l| !l.trim().is_empty()).count();
+    if changed == 0 {
+        return Ok(0);
+    }
+    let add_out = run_git(Some(vault_dir), &["add", "-A"], None)?;
+    if !add_out.status.success() {
+        return Err(format!("git add failed: {}", git_stderr(&add_out)));
+    }
+    let commit_out = run_git(Some(vault_dir), &["commit", "-m", message], None)?;
+    if commit_out.status.success() {
+        return Ok(changed);
+    }
+    // What `git status` lists is not always something to commit, such as a changed submodule
+    let staged = run_git(Some(vault_dir), &["diff", "--cached", "--quiet"], None)?;
+    if staged.status.success() {
+        return Ok(0);
+    }
+    Err(format!("git commit failed: {}", git_stderr(&commit_out)))
+}
+
 #[cfg(desktop)]
 pub fn sync_desktop_git_vault(
     vault_dir: &Path,
@@ -601,22 +625,7 @@ pub fn sync_desktop_git_vault(
         .unwrap_or_else(|| branch.to_string());
 
     // 2. Stage & commit local changes if any
-    let status_out = run_git(Some(vault_dir), &["status", "--porcelain"], None)?;
-    let dirty_lines: Vec<String> = git_stdout(&status_out)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(String::from)
-        .collect();
-    if !dirty_lines.is_empty() {
-        let add_out = run_git(Some(vault_dir), &["add", "-A"], None)?;
-        if !add_out.status.success() {
-            return Err(format!("git add failed: {}", git_stderr(&add_out)));
-        }
-        let commit_out = run_git(Some(vault_dir), &["commit", "-m", commit_msg], None)?;
-        if commit_out.status.success() {
-            pushed += dirty_lines.len();
-        }
-    }
+    pushed += commit_all(vault_dir, commit_msg)?;
 
     let has_local_head = run_git(Some(vault_dir), &["rev-parse", "--verify", "HEAD"], None)
         .map(|o| o.status.success())
@@ -819,13 +828,13 @@ pub fn sync_desktop_git_vault(
 // ---------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct GhRefResponse {
-    object: GhRefObject,
+pub(crate) struct GhRefResponse {
+    pub(crate) object: GhRefObject,
 }
 
 #[derive(Deserialize)]
-struct GhRefObject {
-    sha: String,
+pub(crate) struct GhRefObject {
+    pub(crate) sha: String,
 }
 
 #[derive(Deserialize)]
@@ -899,7 +908,7 @@ struct GhPutContentsReq {
     branch: String,
 }
 
-fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
+pub(crate) fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
         reqwest::header::USER_AGENT,
@@ -922,7 +931,7 @@ fn gh_client(token: Option<&str>) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
 }
 
-async fn gh_get_json<T: for<'de> Deserialize<'de>>(
+pub(crate) async fn gh_get_json<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<(u16, Option<T>, String), String> {
@@ -945,7 +954,7 @@ async fn gh_get_json<T: for<'de> Deserialize<'de>>(
     }
 }
 
-async fn gh_post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
+pub(crate) async fn gh_post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     url: &str,
     body: &B,
@@ -973,7 +982,7 @@ async fn gh_post_json<B: Serialize, T: for<'de> Deserialize<'de>>(
         .map_err(|e| format!("Failed to parse GitHub JSON: {e}"))
 }
 
-async fn download_gh_blob(
+pub(crate) async fn download_gh_blob(
     client: &reqwest::Client,
     repo_api: &str,
     sha: &str,
@@ -1059,20 +1068,6 @@ async fn download_blobs_concurrent(
     Ok(written)
 }
 
-#[allow(dead_code)]
-pub async fn sync_github_api_vault(
-    vault_dir: &Path,
-    owner: &str,
-    repo: &str,
-    branch: &str,
-    token: Option<&str>,
-    commit_msg: &str,
-    base_blobs: &HashMap<String, String>,
-) -> Result<SyncResult, String> {
-    let repo_api = format!("https://api.github.com/repos/{owner}/{repo}");
-    sync_with_api(&repo_api, vault_dir, branch, token, commit_msg, base_blobs).await
-}
-
 /// GitHub answers 404 both for a missing branch and for a repository it will not show. `Ok` means
 /// the repository is there and only lacks its first commit.
 async fn check_missing_ref(
@@ -1094,7 +1089,9 @@ async fn check_missing_ref(
     }
 }
 
-async fn sync_with_api(
+/// `repo_api` is the repository's address, such as `https://api.github.com/repos/me/notes`.
+#[cfg_attr(desktop, allow(dead_code))]
+pub async fn sync_with_api(
     repo_api: &str,
     vault_dir: &Path,
     branch: &str,

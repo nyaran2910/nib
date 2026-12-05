@@ -17,6 +17,7 @@ export function describeSync(result: SyncResult): string {
 
 /** Errors arrive from the Rust side in English; the ones people run into are translated here. */
 const ERRORS: Array<[pattern: RegExp, text: string]> = [
+  [/^"(?<name>.*)" cannot be a branch name$/, "“{name}” cannot be a branch name"],
   [/^"(?<name>.+)" already exists$/, "“{name}” already exists"],
   [
     /^(?<name>\S+) was not found, or the token has no access to it\.$/,

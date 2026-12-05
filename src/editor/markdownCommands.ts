@@ -88,6 +88,18 @@ const togglePrefix =
 export const toggleHeading = (level: number): Command =>
   togglePrefix(() => `${"#".repeat(level)} `, new RegExp(`^\\s*#{${level}}\\s`));
 
+/** Steps through the heading levels used most: none, 1, 2, 3 and back to none. */
+export const cycleHeading: Command = (view) => {
+  const level = /^\s*(#{1,6})\s/.exec(selectedLines(view)[0])?.[1].length ?? 0;
+  const next = level >= 3 ? 0 : level + 1;
+  mapLines(view, (text) =>
+    text.replace(
+      BLOCK_PREFIX,
+      (_all, indent: string) => indent + (next ? `${"#".repeat(next)} ` : ""),
+    ),
+  );
+};
+
 export const toggleBulletList = togglePrefix(() => "- ", /^\s*[-*+]\s+(?!\[[ xX]\])/);
 export const toggleNumberedList = togglePrefix((index) => `${index + 1}. `, /^\s*\d+[.)]\s/);
 export const toggleQuote = togglePrefix(() => "> ", /^\s*>\s/);

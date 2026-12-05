@@ -9,7 +9,9 @@ use crate::core::git_sync::{
 #[cfg(desktop)]
 use crate::core::git_sync::{setup_desktop_github_vault, sync_desktop_git_vault};
 #[cfg(mobile)]
-use crate::core::git_sync::sync_github_api_vault;
+use crate::core::git_sync::sync_with_api;
+#[cfg(desktop)]
+use crate::core::repo::local;
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -224,10 +226,9 @@ pub async fn setup_vault(
         };
 
         #[cfg(mobile)]
-        let res = sync_github_api_vault(
+        let res = sync_with_api(
+            &format!("https://api.github.com/repos/{owner}/{repo}"),
             &target_dir,
-            &owner,
-            &repo,
             &branch,
             token.as_deref(),
             &commit_msg,
@@ -305,97 +306,172 @@ pub fn update_vault_sync_settings(
     Ok(info)
 }
 
-#[tauri::command]
-pub async fn sync_vault_now(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    target_dir: Option<String>,
-) -> Result<SyncResult, String> {
-    let vault = state
-        .local_state
-        .read()
-        .map(|s| s.vault.clone())
-        .unwrap_or_default();
+/// One sync or branch change at a time, also when several windows ask for one.
+static REPO_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    let token = load_storage_credentials().github_token;
-    let commit_msg = format_commit_message(&vault.commit_message_template, device_label());
-    let branch = if vault.github_branch.trim().is_empty() {
-        "main".to_string()
-    } else {
-        vault.github_branch.clone()
+pub(crate) fn vault_state(state: &AppState) -> VaultSyncState {
+    let mut vault = state.local_state.read().map(|s| s.vault.clone()).unwrap_or_default();
+    if vault.github_branch.trim().is_empty() {
+        vault.github_branch = "main".to_string();
+    }
+    vault
+}
+
+/// Changes what this device remembers about the vault and tells every window.
+fn update_vault(
+    app: &AppHandle,
+    state: &AppState,
+    change: impl FnOnce(&mut VaultSyncState),
+) -> Result<(), String> {
+    let vault = {
+        let mut guard = state
+            .local_state
+            .write()
+            .map_err(|_| "Failed to lock local state".to_string())?;
+        change(&mut guard.vault);
+        save_local_state(&guard)?;
+        guard.vault.clone()
     };
+    let _ = app.emit("vault:updated", build_vault_info(vault));
+    Ok(())
+}
+
+/// The opened folder when it is a Git repository, else the configured GitHub vault.
+#[cfg(desktop)]
+pub(crate) fn repo_dir(vault: &VaultSyncState, target_dir: Option<&str>) -> Result<PathBuf, String> {
+    [target_dir, vault.vault_path.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(expand_tilde)
+        .find(|dir| dir.join(".git").exists())
+        .ok_or_else(|| "No Git vault configured yet. Run 'Setup Vault / Sync' first.".to_string())
+}
+
+#[cfg(desktop)]
+fn is_vault(vault: &VaultSyncState, dir: &std::path::Path) -> bool {
+    vault.vault_path.as_deref().map(expand_tilde).as_deref() == Some(dir)
+}
+
+/// The vault folder and its repository's address on GitHub.
+#[cfg(mobile)]
+pub(crate) fn github_vault(vault: &VaultSyncState) -> Result<(PathBuf, String), String> {
+    if vault.mode != "github" {
+        return Err("GitHub sync is not enabled for this vault.".to_string());
+    }
+    let dir = vault
+        .vault_path
+        .as_deref()
+        .map(expand_tilde)
+        .ok_or_else(|| "Vault folder is not configured.".to_string())?;
+    let raw_repo = vault
+        .github_repo
+        .as_deref()
+        .ok_or_else(|| "GitHub repository URL is not configured.".to_string())?;
+    let (owner, repo) = parse_github_repo(raw_repo)?;
+    Ok((dir, format!("https://api.github.com/repos/{owner}/{repo}")))
+}
+
+async fn sync_locked(
+    app: &AppHandle,
+    state: &AppState,
+    target_dir: Option<&str>,
+    commit_msg: &str,
+) -> Result<SyncResult, String> {
+    let vault = vault_state(state);
+    let token = load_storage_credentials().github_token;
 
     #[cfg(desktop)]
     let (res, is_vault_target) = {
-        // On desktop, allow syncing the currently opened Git folder OR the configured GitHub vault
-        let opened_git = target_dir
-            .as_deref()
-            .map(expand_tilde)
-            .filter(|p| p.join(".git").exists());
-        let vault_path_buf = vault.vault_path.as_deref().map(expand_tilde);
-        let dir = opened_git
-            .or_else(|| vault_path_buf.clone().filter(|p| p.join(".git").exists()))
-            .ok_or_else(|| {
-                "No Git vault configured yet. Run 'Setup Vault / Sync' first.".to_string()
-            })?;
-        let matches_vault = vault_path_buf.as_deref() == Some(dir.as_path());
-        let branch_clone = branch.clone();
-        let token_clone = token.clone();
-        let msg_clone = commit_msg.clone();
-        let out = tokio::task::spawn_blocking(move || {
-            sync_desktop_git_vault(&dir, &branch_clone, token_clone.as_deref(), &msg_clone)
+        let dir = repo_dir(&vault, target_dir)?;
+        let is_vault_target = is_vault(&vault, &dir);
+        let (branch, message) = (vault.github_branch.clone(), commit_msg.to_string());
+        let res = tokio::task::spawn_blocking(move || {
+            sync_desktop_git_vault(&dir, &branch, token.as_deref(), &message)
         })
         .await
         .map_err(|e| format!("Git sync task failed: {e}"))??;
-        (out, matches_vault)
+        (res, is_vault_target)
     };
 
     #[cfg(mobile)]
     let (res, is_vault_target) = {
         let _ = target_dir;
-        if vault.mode != "github" {
-            return Err("GitHub sync is not enabled for this vault.".to_string());
-        }
-        let dir = vault
-            .vault_path
-            .as_deref()
-            .map(expand_tilde)
-            .ok_or_else(|| "Vault folder is not configured.".to_string())?;
-        let raw_repo = vault
-            .github_repo
-            .as_deref()
-            .ok_or_else(|| "GitHub repository URL is not configured.".to_string())?;
-        let (owner, repo) = parse_github_repo(raw_repo)?;
-        let out = sync_github_api_vault(
-            &dir,
-            &owner,
-            &repo,
-            &branch,
-            token.as_deref(),
-            &commit_msg,
-            &vault.synced_blobs,
-        )
-        .await?;
-        (out, true)
+        let (dir, api) = github_vault(&vault)?;
+        let (branch, synced) = (&vault.github_branch, &vault.synced_blobs);
+        (sync_with_api(&api, &dir, branch, token.as_deref(), commit_msg, synced).await?, true)
     };
 
     if is_vault_target {
-        let next_vault = {
-            let mut guard = state
-                .local_state
-                .write()
-                .map_err(|_| "Failed to lock local state".to_string())?;
+        update_vault(app, state, |vault| {
             if let Some(blobs) = res.updated_blobs.clone() {
-                guard.vault.synced_blobs = blobs;
+                vault.synced_blobs = blobs;
             }
-            guard.vault.last_sync_sha = res.head_sha.clone();
-            guard.vault.last_synced_at = Some(res.synced_at.clone());
-            save_local_state(&guard)?;
-            guard.vault.clone()
-        };
-        let _ = app.emit("vault:updated", build_vault_info(next_vault));
+            vault.last_sync_sha = res.head_sha.clone();
+            vault.last_synced_at = Some(res.synced_at.clone());
+        })?;
     }
-
     let _ = app.emit("vault:synced", res.clone());
     Ok(res)
+}
+
+#[tauri::command]
+pub async fn sync_vault_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_dir: Option<String>,
+    message: Option<String>,
+) -> Result<SyncResult, String> {
+    let _turn = REPO_LOCK.lock().await;
+    let message = message
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| default_message(&vault_state(&state)));
+    sync_locked(&app, &state, target_dir.as_deref(), &message).await
+}
+
+fn default_message(vault: &VaultSyncState) -> String {
+    format_commit_message(&vault.commit_message_template, device_label())
+}
+
+/// Commits what is there, changes to another branch (a new one with `create`) and syncs that.
+#[tauri::command]
+pub async fn switch_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_dir: Option<String>,
+    name: String,
+    create: bool,
+) -> Result<SyncResult, String> {
+    let _turn = REPO_LOCK.lock().await;
+    let vault = vault_state(&state);
+    let message = default_message(&vault);
+    let target_dir = target_dir.as_deref();
+
+    #[cfg(desktop)]
+    {
+        let dir = repo_dir(&vault, target_dir)?;
+        let (repo, branch, text) = (dir.clone(), name.clone(), message.clone());
+        tokio::task::spawn_blocking(move || local::switch_branch(&repo, &branch, create, &text))
+            .await
+            .map_err(|e| format!("Git task failed: {e}"))??;
+        if is_vault(&vault, &dir) {
+            update_vault(&app, &state, |vault| vault.github_branch = name)?;
+        }
+        sync_locked(&app, &state, target_dir, &message).await
+    }
+
+    #[cfg(mobile)]
+    {
+        // Everything has to be on the old branch first, as the notes of the new one replace it
+        sync_locked(&app, &state, target_dir, &message).await?;
+        let repo = crate::commands::git::github_repo(&state)?;
+        if create {
+            repo.create_branch(&name).await?;
+        } else {
+            repo.head_of(&name).await?;
+        }
+        // From here on there is no way back: after a sync that stopped halfway, the old branch
+        // would take the new one's notes for edits. The next sync finishes it.
+        update_vault(&app, &state, |vault| vault.github_branch = name)?;
+        sync_locked(&app, &state, target_dir, &message).await
+    }
 }

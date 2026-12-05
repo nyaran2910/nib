@@ -58,6 +58,19 @@ layout = "columns"         # columns / stacked
 
 `tags` に `archive` を持つノートは Explorer に表示されません。右クリック → `Archive` で付け外しし、`nib:toggle-archived` で表示を切り替えます。
 
+## スマホの画面
+
+```toml
+[mobile]
+left = ["explorer"]               # 左パネルのコンテナ
+right = ["properties", "git"]     # 右パネル。git は GitHub 同期のときだけ出る
+right_panel = true
+toolbar_enabled = true
+toolbar = ["nib:undo", "nib:redo", "nib:outdent", "nib:indent"]  # 編集ツールバーのコマンド
+```
+
+アプリの中では、左右のパネルの `⋯` と、設定 → `Phone`（スマホだけに出ます）から変えられます。
+
 ## キーバインド
 
 ### プリセット
@@ -112,6 +125,10 @@ keys_first = false               # true（既定）なら、アプリ全体の�
 | `nib:toggle-bold` / `nib:toggle-italic` / `nib:toggle-code` | 太字／斜体／コード | `Mod-b` / `Mod-i` / `Mod-e` |
 | `nib:heading-1` … `nib:heading-6` | 見出し | `Mod-Alt-1` … `Mod-Alt-6` |
 | `nib:toggle-task` | タスクの追加／チェック | `Mod-l` |
+| `nib:indent` / `nib:outdent` / `nib:line-up` / `nib:line-down` | 字下げ・行の移動 | — |
+| `nib:cycle-heading` | 見出しの大きさを順に切り替え | — |
+| `nib:insert-image` / `nib:insert-tag` | 画像・タグを挿入 | — |
+| `nib:focus-git` | [Git コンテナ](./sync.md#git-コンテナ)を表示 | — |
 | `nib:insert-link` / `nib:insert-date` | リンク／日付を挿入 | `Mod-Shift-k` / — |
 | `nib:search-omni` / `nib:search-files` / `nib:search-content` | 検索 | `Mod-k` / `Mod-Shift-o` / `Mod-Shift-f` |
 | `nib:command-palette` | コマンドパレット（すべてのコマンドを実行できる） | `Mod-Shift-p` |

@@ -32,6 +32,8 @@ export interface NibCommand {
   container?: string;
   /** Runs once however long the key is held */
   noRepeat?: boolean;
+  /** Makes no sense on phones, e.g. splitting panes */
+  desktopOnly?: boolean;
   run: (ctx: NibCommandContext) => void | Promise<void>;
 }
 
@@ -127,6 +129,8 @@ export interface NibStatusBarItem {
 export interface NibWorkspaceEventMap {
   "file:open": { path: string };
   "file:save": { path: string };
+  /** Notes were saved, synced, created, moved or deleted */
+  "notes:change": Record<string, never>;
   "editor:change": { path: string | null; content: string };
   "layout:change": { activePaneId: string; focusedPanel: string };
   "session:switch": { sessionId: string; name: string };

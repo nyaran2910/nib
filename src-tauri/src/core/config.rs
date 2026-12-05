@@ -36,6 +36,54 @@ impl KeyOverride {
     }
 }
 
+/// Layout of the phone interface. Desktop windows keep theirs in sessions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MobileConfig {
+    /// Container kinds in the panel swiped in from the left
+    pub left: Vec<String>,
+    /// Container kinds in the panel swiped in from the right
+    pub right: Vec<String>,
+    pub right_panel: bool,
+    /// Editing toolbar above the keyboard
+    pub toolbar_enabled: bool,
+    /// Command IDs of its buttons
+    pub toolbar: Vec<String>,
+}
+
+impl Default for MobileConfig {
+    fn default() -> Self {
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect();
+        Self {
+            left: ids(&["explorer"]),
+            right: ids(&["properties", "git"]),
+            right_panel: true,
+            toolbar_enabled: true,
+            toolbar: ids(&[
+                "nib:undo",
+                "nib:redo",
+                "nib:outdent",
+                "nib:indent",
+                "nib:cycle-heading",
+                "nib:toggle-task",
+                "nib:toggle-bullet-list",
+                "nib:toggle-numbered-list",
+                "nib:toggle-bold",
+                "nib:toggle-italic",
+                "nib:toggle-strikethrough",
+                "nib:toggle-code",
+                "nib:toggle-quote",
+                "nib:insert-link",
+                "nib:insert-tag",
+                "nib:insert-image",
+                "nib:insert-code-block",
+                "nib:line-up",
+                "nib:line-down",
+            ]),
+        }
+    }
+}
+
 /// Setting key -> value of one container, as declared by the container itself in the frontend.
 pub type ContainerSettings = BTreeMap<String, serde_json::Value>;
 
@@ -52,6 +100,7 @@ pub struct AppConfig {
     pub appearance: AppearanceConfig,
     pub ui: UiVisibilityConfig,
     pub statusbar: StatusBarConfig,
+    pub mobile: MobileConfig,
     /// Container kind (e.g. "explorer") -> its settings
     pub containers: BTreeMap<String, ContainerSettings>,
     /// `[explorer]` / `[properties]` of older configs, moved into `containers` on load
@@ -311,6 +360,8 @@ pub struct LocalState {
     pub sidebar_visible: bool,
     pub last_opened_file: Option<String>,
     pub vault: VaultSyncState,
+    /// Vault path -> plugin ID -> hash of the code allowed to run on this device
+    pub allowed_plugins: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +494,7 @@ impl Default for AppConfig {
             appearance: AppearanceConfig::default(),
             ui: UiVisibilityConfig::default(),
             statusbar: StatusBarConfig::default(),
+            mobile: MobileConfig::default(),
             containers: BTreeMap::new(),
             explorer: None,
             properties: None,
@@ -503,6 +555,7 @@ impl Default for LocalState {
             sidebar_visible: true,
             last_opened_file: None,
             vault: VaultSyncState::default(),
+            allowed_plugins: BTreeMap::new(),
         }
     }
 }

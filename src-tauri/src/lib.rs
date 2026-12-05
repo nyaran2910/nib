@@ -1,6 +1,8 @@
 mod commands;
 mod core;
 #[cfg(target_os = "ios")]
+mod ios_chrome;
+#[cfg(target_os = "ios")]
 mod ios_keyboard;
 #[cfg(desktop)]
 mod menu;
@@ -55,6 +57,7 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             if let Some(window) = app.get_webview_window("main") {
                 ios_keyboard::install(&window)?;
+                ios_chrome::install(&window)?;
             }
 
             #[cfg(desktop)]
@@ -98,6 +101,12 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::plugins::list_plugins,
+            commands::plugins::allow_plugin,
+            commands::plugins::read_plugin,
+            commands::plugins::read_plugin_data,
+            commands::plugins::write_plugin_data,
+            commands::plugins::list_notes,
             commands::fs::read_directory_tree,
             commands::fs::refresh_directory_tree,
             commands::fs::suggest_directories,
@@ -138,6 +147,13 @@ pub fn run() {
             commands::sync::update_vault_sync_settings,
             commands::sync::clear_github_token,
             commands::sync::sync_vault_now,
+            commands::sync::switch_branch,
+            commands::git::git_status,
+            commands::git::git_history,
+            commands::git::git_commit_files,
+            commands::git::git_compare,
+            commands::git::git_discard,
+            commands::git::git_branches,
             commands::window::open_new_window,
             commands::window::get_window_launch_target,
         ])

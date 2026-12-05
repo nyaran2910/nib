@@ -8,6 +8,29 @@ import type { WindowStore } from "../state/store";
 import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { createPresence } from "../utils/presence";
 
+const RECENT_KEY = "nib:recent-commands";
+const RECENT_LIMIT = 6;
+
+/** Commands run lately on this device, newest first. Only a convenience, so losing it is fine. */
+function recentCommands(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberCommand(id: string): string[] {
+  const next = [id, ...recentCommands().filter((other) => other !== id)].slice(0, RECENT_LIMIT);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // Storage can be unavailable; the list then starts empty next time
+  }
+  return next;
+}
+
 function fuzzyMatch(query: string, target: string): boolean {
   const q = query.trim().toLowerCase().replace(/\s+/g, "");
   if (!q) return true;
@@ -23,16 +46,24 @@ export function CommandPalette(props: { store: WindowStore }) {
   let inputRef: HTMLInputElement | undefined;
   const presence = createPresence(() => props.store.commandPaletteOpen());
   const [query, setQuery] = createSignal("");
+  const [recent, setRecent] = createSignal(recentCommands());
 
   const filteredCommands = createMemo<NibCommand[]>(() => {
     const q = query();
-    return commandCatalog().filter(
+    const matches = commandCatalog().filter(
       (cmd) =>
+        !(cmd.desktopOnly && props.store.isMobile()) &&
         // A container's own actions need its cursor, so they stay on its keys
         !cmd.container &&
         (fuzzyMatch(q, `${cmd.category ?? ""} ${cmd.title} ${cmd.id}`) ||
           fuzzyMatch(q, `${t(cmd.category ?? "")} ${t(cmd.title)}`)),
     );
+    const used = (cmd: NibCommand) => {
+      const at = recent().indexOf(cmd.id);
+      return at < 0 ? Infinity : at;
+    };
+    // Array sorting is stable, so the rest keep their order
+    return [...matches].sort((a, b) => (used(a) === used(b) ? 0 : used(a) - used(b)));
   });
 
   const close = () => {
@@ -56,6 +87,7 @@ export function CommandPalette(props: { store: WindowStore }) {
 
   const execute = async (cmd: NibCommand) => {
     props.store.setCommandPaletteOpen(false);
+    setRecent(rememberCommand(cmd.id));
     await pluginRegistry.runCommand(cmd.id, {
       getEditorView: () => props.store.activeEditorView(),
       getActiveFilePath: () => props.store.activeFilePath(),
@@ -117,8 +149,20 @@ export function CommandPalette(props: { store: WindowStore }) {
             >
               <For each={filteredCommands()}>
                 {(cmd, idx) => {
+                  const isRecent = () => recent().includes(cmd.id);
+                  const heading = () => {
+                    if (idx() === 0 && isRecent()) return t("Recent");
+                    const previous = filteredCommands()[idx() - 1];
+                    return previous && recent().includes(previous.id) && !isRecent()
+                      ? t("All Commands")
+                      : null;
+                  };
                   const binding = () => props.store.keymap.keyOf(cmd.id);
                   return (
+                    <>
+                    <Show when={heading()}>
+                      {(text) => <div class="nib-palette-heading">{text()}</div>}
+                    </Show>
                     <div
                       class={`nib-palette-item ${idx() === cursor.index() ? "is-active" : ""}`}
                       onMouseMove={() => cursor.hover(idx())}
@@ -138,6 +182,7 @@ export function CommandPalette(props: { store: WindowStore }) {
                         </Show>
                       </div>
                     </div>
+                    </>
                   );
                 }}
               </For>

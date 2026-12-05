@@ -58,7 +58,7 @@ export interface ImagePasteOptions {
   onStatus?: (message: string) => void;
 }
 
-async function processImageFiles(
+export async function insertImages(
   files: File[],
   view: EditorView,
   options: ImagePasteOptions,
@@ -67,7 +67,7 @@ async function processImageFiles(
   const cfg = options.getStorageConfig();
   for (const file of files) {
     try {
-      options.onStatus?.("Processing image...");
+      options.onStatus?.(t("Adding image…"));
       const shouldConvert =
         cfg.auto_convert_webp &&
         file.type !== "image/webp" &&
@@ -139,7 +139,7 @@ export function createImagePasteExtension(options: ImagePasteOptions): Extension
 
       if (imageFiles.length === 0) return false;
       event.preventDefault();
-      void processImageFiles(imageFiles, view, options);
+      void insertImages(imageFiles, view, options);
       return true;
     },
     dragover(event) {
@@ -157,7 +157,7 @@ export function createImagePasteExtension(options: ImagePasteOptions): Extension
 
       event.preventDefault();
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? undefined;
-      void processImageFiles(imageFiles, view, options, pos);
+      void insertImages(imageFiles, view, options, pos);
       return true;
     },
   });

@@ -11,7 +11,7 @@
 |  SwiftUI: 下バー・タブ一覧・サイドバー・設定  |
 |  拡張機能のパネル（宣言を SwiftUI で描画）    |
 +-------------------+-----------------------+
-| WKWebView         | JavaScriptCore        |
+| WKWebView         | 隔離した WebView       |
 | CodeMirror エディタ | 拡張機能の JavaScript   |
 +-------------------+-----------------------+
 |  Rust コア（ファイル・検索・同期。Mac と共通） |
@@ -26,7 +26,7 @@
 
 - `WKWebView` の上に `UIHostingController` で SwiftUI を重ね、`glassEffect` の下バーと標準の `Menu` を表示する。
 - 下バーから既存のコマンドを実行する。`window.nib.api.commands.execute(...)` をそのまま使え、Web 側の変更は不要だった。
-- `JavaScriptCore` で拡張機能を動かし、`nib.register({ title, view(note) })` が返した宣言（リスト・行・アイコン・タップ）を SwiftUI の `List` として表示する。行をタップするとエディタが該当行へ移動する。
+- 拡張機能の JavaScript を別に動かし（試作では `JavaScriptCore`）、`nib.register({ title, view(note) })` が返した宣言（リスト・行・アイコン・タップ）を SwiftUI の `List` として表示する。行をタップするとエディタが該当行へ移動する。
 - 権限の追加は不要。無料 Apple ID の 7 日署名で配れる。
 
 動かし方: `pnpm tauri ios build --target aarch64-sim` のあと、`src-tauri/gen/apple/Externals/arm64/` の `libapp.a` を試作フォルダの `lib/` にコピーし、Swift ファイルと `main.mm` を `Sources/` に置いて `xcodegen generate` でプロジェクトを作ります。
@@ -40,14 +40,24 @@
 | コンテナの `view()`（宣言） | SwiftUI のネイティブ部品で表示される |
 | コンテナの `mount(el)`（DOM を直接描く） | その画面だけ `WKWebView` で表示される（見た目は Web） |
 
-`mount` は今の API なので、既存の書き方も捨てずに済みます。コンテナの設定とアクションはすでに宣言式なので（[`plugins.md`](./plugins.md)）、足すのは `view()` だけです。
+`view()` と `mount()` は、どちらも正式な書き方として Mac と iPhone で動いています（[`plugins.md`](./plugins.md)）。SwiftUI に移すときは、`view()` の描き手を足すだけで済みます。
+
+決めたこと:
+
+- **拡張機能は JavaScript、Swift は Nib 本体だけ。** Swift のコードは iOS ではあとから読み込めず、Mac でも動きません。
+- **実行は隔離した WebView で行う。** `JavaScriptCore` だけだと、通信・Worker・IndexedDB・Canvas がなく、動かせない拡張機能が多くなります。
+- **テーマは CSS ではなく値（色・余白・フォント）で作る。** CSS は SwiftUI の部品に届きません。
+- Obsidian の人気上位 60 個のうち、スマホで動くのは 55 個でした（2026-12 調べ）。この作りで原理的に無理なものはありません。画面を自由に描くもの（Excalidraw など）は `mount()`、本文の動作を変えるものはエディタ拡張、Obsidian の内部を書き換えるものは専用の API が要ります。
 
 ## 進める順番
 
-1. **下バーとメニュー**: 試作を整えて置き換える。いちばん見た目の差が出て、失敗しても Web 版に戻せる。
-2. **タブ一覧とサイドバー**: ファイル一覧は Rust から直接受け取る。
-3. **設定・初回セットアップ・検索**。
-4. **拡張機能の `view()`** を Mac と iOS の両方に追加する。
+拡張機能の API を先に固めます。先に SwiftUI を作ると、あとで API が変わるたびに両方を直すことになるためです。
+
+1. ~~`.nib/plugins/` からの読み込み・許可・隔離、ノートの検索、`view()` と `mount()`~~（済み）
+2. 本文のコードブロックへの埋め込み。
+3. Dataview 風・カレンダーなどを公開 API だけで作り、足りないものを足す。
+4. API を固定する。
+5. SwiftUI に置き換える。下バーとメニュー → タブ一覧とパネル → 設定・検索の順。`view()` の部品も SwiftUI で描く。
 
 ## 注意点
 

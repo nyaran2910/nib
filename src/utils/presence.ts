@@ -29,8 +29,9 @@ export function createPresence(isOpen: Accessor<boolean>): Presence {
       return;
     }
     setClosing(true);
-    // The field outlives the close, so let the keyboard leave together with the sheet
-    dismissKeyboard();
+    // The field outlives the close, so let the keyboard leave together with the sheet, unless
+    // writing already goes on in the note
+    if (!document.activeElement?.closest(".nib-dock-center")) dismissKeyboard();
     timer = window.setTimeout(() => {
       setMounted(false);
       setClosing(false);

@@ -39,6 +39,46 @@ pub struct TagCount {
 /// Notes with this tag are put away: the Explorer leaves them out
 pub const ARCHIVE_TAG: &str = "archive";
 
+/// A note as plugins see it, without its text
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteInfo {
+    pub path: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    /// Unix milliseconds
+    pub modified: u64,
+    /// The YAML between the `---` lines
+    pub frontmatter: String,
+    pub tasks: Vec<NoteTask>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteTask {
+    pub line: usize,
+    pub text: String,
+    pub done: bool,
+}
+
+fn note_tasks(lines: &[String]) -> Vec<NoteTask> {
+    let mut fenced = false;
+    let mut tasks = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let text = line.trim_start();
+        if text.starts_with("```") || text.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        let item = ["- ", "* ", "+ "].iter().find_map(|mark| text.strip_prefix(mark));
+        let Some(rest) = item.filter(|_| !fenced) else { continue };
+        let done = match rest.get(..4) {
+            Some("[ ] ") => false,
+            Some("[x] " | "[X] ") => true,
+            _ => continue,
+        };
+        tasks.push(NoteTask { line: at + 1, text: rest[4..].trim().to_string(), done });
+    }
+    tasks
+}
+
 struct IndexedDoc {
     title: String,
     relative_path: String,
@@ -102,6 +142,16 @@ fn frontmatter_tags(content: &str) -> Vec<String> {
     Vec::new()
 }
 
+fn is_note(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_lowercase)
+            .as_deref(),
+        Some("md" | "markdown" | "mdx" | "txt")
+    )
+}
+
 impl SearchIndex {
     pub fn new() -> Self {
         Self {
@@ -134,6 +184,35 @@ impl SearchIndex {
             .retain(|path, _| !path.starts_with(root) || seen.contains(path));
     }
 
+    pub fn notes(&self, root: &Path) -> Vec<NoteInfo> {
+        let mut notes: Vec<NoteInfo> = self
+            .docs
+            .iter()
+            .filter_map(|(path, doc)| {
+                let relative = path.strip_prefix(root).ok()?;
+                let modified = doc
+                    .modified
+                    .or_else(|| fs::metadata(path).and_then(|m| m.modified()).ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                let frontmatter = doc
+                    .raw_content
+                    .strip_prefix("---\n")
+                    .and_then(|rest| rest.split_once("\n---"))
+                    .map_or("", |(yaml, _)| yaml);
+                Some(NoteInfo {
+                    path: relative.to_string_lossy().replace('\\', "/"),
+                    title: doc.title.clone(),
+                    tags: doc.tags.clone(),
+                    modified: modified.map_or(0, |d| d.as_millis() as u64),
+                    frontmatter: frontmatter.to_string(),
+                    tasks: note_tasks(&doc.lines),
+                })
+            })
+            .collect();
+        notes.sort_by(|a, b| a.path.cmp(&b.path));
+        notes
+    }
+
     pub fn is_archived(&self, path: &Path) -> bool {
         self.docs
             .get(path)
@@ -161,13 +240,7 @@ impl SearchIndex {
             }
             if path.is_dir() {
                 self.walk_and_index(root, &path, depth + 1, seen);
-            } else if matches!(
-                path.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|s| s.to_lowercase())
-                    .as_deref(),
-                Some("md" | "markdown" | "mdx" | "txt")
-            ) {
+            } else if is_note(&path) {
                 seen.insert(path.clone());
                 let modified = entry.metadata().and_then(|m| m.modified()).ok();
                 if modified.is_some()
@@ -190,7 +263,11 @@ impl SearchIndex {
         }
     }
 
+    /// Takes over a file that was just written; only notes are searched.
     pub fn upsert(&mut self, path: &Path, content: &str) {
+        if !is_note(path) {
+            return;
+        }
         let rel = self
             .docs
             .get(path)
@@ -713,6 +790,19 @@ mod tests {
         assert_eq!(frontmatter_tags("---\ntags: [a, 'b c']\n---\n"), ["a", "b c"]);
         assert!(frontmatter_tags("---\nmytags: [a]\n---\n").is_empty());
         assert!(frontmatter_tags("---\ntags: [a]\nno end").is_empty());
+    }
+
+    #[test]
+    fn describes_notes_for_plugins() {
+        let mut idx = SearchIndex::new();
+        let text = "---\nstatus: draft\n---\n- [ ] one\n  * [x] 二つ目\n```\n- [ ] code\n```\n- [link](x)\n";
+        idx.upsert(Path::new("/vault/a/n.md"), text);
+        idx.upsert(Path::new("/other/m.md"), "");
+        let notes = idx.notes(Path::new("/vault"));
+        assert_eq!(notes.len(), 1);
+        assert_eq!((notes[0].path.as_str(), notes[0].frontmatter.as_str()), ("a/n.md", "status: draft"));
+        let tasks: Vec<_> = notes[0].tasks.iter().map(|t| (t.line, t.text.as_str(), t.done)).collect();
+        assert_eq!(tasks, [(4, "one", false), (5, "二つ目", true)]);
     }
 
     #[test]

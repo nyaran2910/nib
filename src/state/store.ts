@@ -1,3 +1,4 @@
+import { indentLess, indentMore, moveLineDown, moveLineUp, redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { createMemo, createSignal } from "solid-js";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -12,6 +13,7 @@ import { RENDER_MODE_LABELS } from "../editor/renderModes";
 import { setLanguageSetting, t } from "../i18n";
 import { describeSync, translateError } from "../i18n/messages";
 import { createKeymap } from "../keymap";
+import { drawerOf, placeInDrawer, type DrawerSide } from "../mobile/layout";
 import { pluginRegistry } from "../plugins/registry";
 import type { NibCommand, NibSettingValue } from "../plugins/types";
 import { isMobileUI } from "../utils/longPress";
@@ -53,6 +55,7 @@ import {
   saveSessionSnapshot,
   setupVault,
   syncLiveSession,
+  switchBranch,
   syncVaultNow,
   unwatchDirectory,
   updateVaultSyncSettings,
@@ -126,6 +129,7 @@ export interface ContainerDragState {
 export interface EditorHandle {
   view: EditorView;
   focus: () => void;
+  insertImages: (files: File[]) => void;
   /** Puts the cursor in the title with the whole name selected */
   editTitle: () => void;
 }
@@ -266,6 +270,31 @@ function titleFromPath(path: string): string {
   return name.replace(/\.(md|markdown)$/i, "");
 }
 
+const PANEL_TITLES: Record<PanelId, string> = {
+  left: "Left Panel",
+  center: "Main Panel",
+  right: "Right Panel",
+  bottom: "Bottom Panel",
+};
+
+const DESKTOP_CATEGORIES = new Set(["Pane", "Panel", "Window", "Session"]);
+const DESKTOP_COMMANDS = new Set([
+  "nib:move-container-next-pane",
+  "nib:remove-container",
+  "nib:reveal-note",
+  "nib:open-note-external",
+  "nib:open-note-window",
+  "nib:open-folder",
+  "nib:toggle-topbar",
+  "nib:toggle-statusbar",
+  "nib:toggle-vim",
+  "nib:cycle-line-numbers",
+  "nib:explorer-change-dir",
+  "nib:shortcuts",
+]);
+const isDesktopCommand = ({ id, category }: NibCommand): boolean =>
+  DESKTOP_CATEGORIES.has(category ?? "") || DESKTOP_COMMANDS.has(id);
+
 export function createWindowStore() {
   const [config, setConfig] = createSignal<AppConfig>(structuredClone(DEFAULT_CONFIG));
   const [configPaths, setConfigPaths] = createSignal<ConfigPathsInfo>({
@@ -400,6 +429,44 @@ export function createWindowStore() {
     const ed = activeEditorContainer();
     if (ed) updateContainer(ed.id, { dirty: next });
   };
+
+  // Phones have one panel per side, each showing one of its containers
+  const [drawerKind, setDrawerKind] = createSignal<Record<DrawerSide, string | null>>({
+    left: null,
+    right: null,
+  });
+  const closeDrawers = () => {
+    setLeftVisible(false);
+    setRightVisible(false);
+  };
+  const selectInDrawer = (kind: string) => {
+    const side = drawerOf(config(), kind);
+    if (side) setDrawerKind((prev) => ({ ...prev, [side]: kind }));
+  };
+  const openInDrawer = (kind: string) => {
+    if (!drawerOf(config(), kind)) void updateConfig(placeInDrawer(config(), kind, "left"));
+    selectInDrawer(kind);
+    const side = drawerOf(config(), kind);
+    setLeftVisible(side === "left");
+    setRightVisible(side === "right");
+  };
+  const addToDrawer = (side: DrawerSide) =>
+    setQuickPick({
+      placeholder: t("Add to {panel}…", { panel: t(PANEL_TITLES[side]) }),
+      items: containerCatalog()
+        .filter((c) => c.kind !== "editor" && drawerOf(config(), c.kind) !== side)
+        .map((c) => ({
+          id: c.kind,
+          label: t(c.title),
+          detail: t(c.description ?? ""),
+          keywords: (c.keywords ?? []).join(" "),
+          icon: () => ContainerIcon({ kind: c.kind, size: 18 }),
+        })),
+      onPick: (kind) => {
+        void updateConfig(placeInDrawer(config(), kind, side));
+        openInDrawer(kind);
+      },
+    });
 
   const keymap = createKeymap(config);
   const containerSetting = <T extends NibSettingValue>(kind: string, key: string): T =>
@@ -617,6 +684,8 @@ export function createWindowStore() {
     col: 1,
     words: 0,
     chars: 0,
+    canUndo: false,
+    canRedo: false,
   });
 
   const applyThemeTokens = (cfg: AppConfig) => {
@@ -753,6 +822,7 @@ export function createWindowStore() {
         // Explorer directory may have been moved or removed
       }
     }
+    pluginRegistry.emit("notes:change", {});
   };
 
   const saveContainer = async (tab: ContainerTab, silent = false) => {
@@ -772,6 +842,8 @@ export function createWindowStore() {
     if ((latest.contentRev ?? 0) === savedRev) {
       updateContainer(tab.id, { dirty: false });
     }
+    pluginRegistry.emit("file:save", { path: savedPath });
+    pluginRegistry.emit("notes:change", {});
     if (!silent) showToast(t("Saved"));
   };
 
@@ -1984,7 +2056,7 @@ export function createWindowStore() {
     if (existing) {
       await selectContainer(existing.id, !isMobileUI());
       if (line && line > 0) setPendingJumpLine(line);
-      if (isMobileUI()) setLeftVisible(false);
+      if (isMobileUI()) closeDrawers();
       return;
     }
 
@@ -2067,7 +2139,7 @@ export function createWindowStore() {
       if (isMobileUI()) {
         // iOS keeps the keyboard up only if focus moves straight from one field to the next
         if (startWriting) editorHandles.get(activeEditorId())?.focus();
-        setLeftVisible(false);
+        closeDrawers();
       }
       const local = await getLocalState();
       await saveLocalState({ ...local, last_opened_file: path });
@@ -2098,8 +2170,13 @@ export function createWindowStore() {
 
   /** Optional container-specific focus command (unbound by default, bindable in Settings). */
   const focusKind = (kind: ContainerKind) => {
+    if (isMobile()) return openInDrawer(kind);
     const container = containers().find((c) => c.kind === kind);
-    if (!container) return;
+    if (!container) {
+      const pane = panes().find((p) => p.panel === "right");
+      if (pane) openContainerKindInPane(pane.id, kind);
+      return;
+    }
     const panel = panelOfPane(container.paneId);
     const pane = getPane(container.paneId);
     if (
@@ -2123,7 +2200,9 @@ export function createWindowStore() {
       await loadFolder(picked);
     }
     const exp = containers().find((c) => c.kind === "explorer");
-    if (exp) {
+    if (isMobile()) {
+      openInDrawer("explorer");
+    } else if (exp) {
       const panel = panelOfPane(exp.paneId);
       setPanelVisible(panel, true);
       updatePane(exp.paneId, { activeContainerId: exp.id });
@@ -2145,6 +2224,30 @@ export function createWindowStore() {
     } finally {
       setSidebarCreateMode(null);
     }
+  };
+
+  /** Creates a note from a name typed in search, or a fresh untitled one with its title selected. */
+  const createNoteNamed = async (typed: string) => {
+    const root = rootDir();
+    if (!root) return;
+    const name = typed.trim().replace(/[/\\:]/g, "-");
+    if (name) return createNoteInline(name, root);
+    const taken = new Set(fileTree().map((node) => node.name.toLowerCase()));
+    let free = t("Untitled");
+    for (let n = 2; taken.has(`${free}.md`.toLowerCase()); n++) free = `${t("Untitled")} ${n}`;
+    await createNoteInline(free, root);
+    activeEditorHandle()?.editTitle();
+  };
+
+  const pickImages = () => {
+    const handle = activeEditorHandle();
+    if (!handle || activeEditorContainer()?.missing) return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.onchange = () => handle.insertImages([...(input.files ?? [])]);
+    input.click();
   };
 
   const createFolderInline = async (name: string, parentDir?: string | null) => {
@@ -2469,9 +2572,12 @@ export function createWindowStore() {
 
   const revealInExplorer = (path: string) => {
     const explorer = containers().find((c) => c.kind === "explorer");
-    if (!explorer) return;
-    setPanelVisible(panelOfPane(explorer.paneId), true);
-    updatePane(explorer.paneId, { activeContainerId: explorer.id });
+    if (isMobile()) {
+      openInDrawer("explorer");
+    } else if (explorer) {
+      setPanelVisible(panelOfPane(explorer.paneId), true);
+      updatePane(explorer.paneId, { activeContainerId: explorer.id });
+    }
     setRevealRequest({ path });
   };
 
@@ -2584,13 +2690,8 @@ export function createWindowStore() {
     queueMicrotask(() => editorHandles.get(id)?.focus());
   };
 
-  const PANEL_TITLES: Record<PanelId, string> = {
-    left: "Left Panel",
-    center: "Main Panel",
-    right: "Right Panel",
-    bottom: "Bottom Panel",
-  };
-  const openAddContainer = (paneId = activePaneId()) =>
+  const openAddContainer = (paneId = activePaneId()) => {
+    if (isMobile()) return addToDrawer("left");
     setQuickPick({
       placeholder: t("Add to {panel}…", { panel: t(PANEL_TITLES[panelOfPane(paneId)]) }),
       items: containerCatalog().map((c) => ({
@@ -2602,6 +2703,7 @@ export function createWindowStore() {
       })),
       onPick: (kind) => openContainerKindInPane(paneId, kind),
     });
+  };
 
   const openShortcuts = () => {
     setSearchModalOpen(false);
@@ -2673,18 +2775,39 @@ export function createWindowStore() {
   };
 
   let syncInFlight = false;
-  const syncNow = async (silent = false): Promise<SyncResult | null> => {
+  /** Saves what is still being typed, so that Git sees it. */
+  const flushOpenNotes = async () => {
+    for (const tab of editorContainers()) {
+      if (tab.dirty && tab.path) await saveContainer(tab, true);
+    }
+  };
+
+  /** Puts an older version of a note in its place, also when the note is gone. */
+  const restoreNote = async (relativePath: string, text: string) => {
+    const root = rootDir();
+    if (!root) return;
+    const path = `${root.replace(/\/+$/, "")}/${relativePath}`;
+    if (await noteCommands.replaceText(path, text)) return;
+    await writeNote(path, text, true);
+    await refreshTree();
+    await reconcileOpenNotes();
+  };
+
+  const syncNow = (silent = false, message?: string) =>
+    syncWith(silent, () => syncVaultNow(rootDir(), message));
+  const switchToBranch = (name: string, create: boolean) =>
+    syncWith(false, () => switchBranch(rootDir(), name, create));
+
+  const syncWith = async (
+    silent: boolean,
+    run: () => Promise<SyncResult>,
+  ): Promise<SyncResult | null> => {
     if (syncInFlight) return null;
     syncInFlight = true;
     setSyncStatus("syncing");
     try {
-      // Flush dirty file-backed editors before syncing so latest edits are committed
-      for (const c of editorContainers()) {
-        if (c.dirty && c.path) {
-          await saveContainer(c, true);
-        }
-      }
-      const res = await syncVaultNow(rootDir());
+      await flushOpenNotes();
+      const res = await run();
       setSyncStatus("ok");
       setSyncMessage(describeSync(res));
       await refreshVaultInfo();
@@ -2766,6 +2889,16 @@ export function createWindowStore() {
       ...[1, 2, 3, 4, 5, 6].map((level) => ({
         id: `nib:heading-${level}`, title: `Heading ${level}`, category: "Format", defaultKeybinding: `Mod-Alt-${level}`, when: "editor", run: edit(md.toggleHeading(level)),
       })),
+      { id: "nib:undo", title: "Undo", category: "Edit", run: edit(undo) },
+      { id: "nib:redo", title: "Redo", category: "Edit", run: edit(redo) },
+      { id: "nib:indent", title: "Indent", category: "Edit", run: edit(indentMore) },
+      { id: "nib:outdent", title: "Outdent", category: "Edit", run: edit(indentLess) },
+      { id: "nib:line-up", title: "Move Line Up", category: "Edit", run: edit(moveLineUp) },
+      { id: "nib:line-down", title: "Move Line Down", category: "Edit", run: edit(moveLineDown) },
+      { id: "nib:cycle-heading", title: "Heading Level", category: "Format", when: "editor", run: edit(md.cycleHeading) },
+      { id: "nib:insert-tag", title: "Insert Tag", category: "Insert", when: "editor", run: edit(md.insertText(() => "#")) },
+      { id: "nib:insert-image", title: "Insert Image", category: "Insert", when: "editor", run: pickImages },
+      { id: "nib:show-tabs", title: "Show Tabs", category: "Navigate", run: () => setMobileTabsOpen(isMobile()) },
       { id: "nib:toggle-task", title: "Task: Add, Check or Uncheck", category: "Format", defaultKeybinding: "Mod-l", when: "editor", run: edit(md.toggleTask) },
       { id: "nib:toggle-bullet-list", title: "Bullet List", category: "Format", defaultKeybinding: "Mod-Shift-8", when: "editor", run: edit(md.toggleBulletList) },
       { id: "nib:toggle-numbered-list", title: "Numbered List", category: "Format", defaultKeybinding: "Mod-Shift-7", when: "editor", run: edit(md.toggleNumberedList) },
@@ -2834,7 +2967,9 @@ export function createWindowStore() {
       { id: "nib:shortcuts", title: "Keyboard Shortcuts", category: "App", defaultKeybinding: "Mod-/", run: () => openShortcuts() },
     ];
 
-    const disposers = defs.map((cmd) => pluginRegistry.registerCommand(cmd));
+    const disposers = defs.map((cmd) =>
+      pluginRegistry.registerCommand({ ...cmd, desktopOnly: isDesktopCommand(cmd) }),
+    );
     return () => {
       for (const d of disposers) d();
     };
@@ -3097,6 +3232,11 @@ export function createWindowStore() {
     setShortcutsOpen,
     openShortcuts,
     openAddContainer,
+    drawerKind,
+    selectInDrawer,
+    addToDrawer,
+    closeDrawers,
+    createNoteNamed,
     changeDirModalOpen,
     setChangeDirModalOpen,
     openChangeDirModal,
@@ -3257,6 +3397,11 @@ export function createWindowStore() {
     revealInExplorer,
     history,
     setArchived: noteCommands.setArchived,
+    replaceNoteText: noteCommands.replaceText,
+    restoreNote,
+    flushOpenNotes,
+    switchBranch: switchToBranch,
+    gitSynced: () => vaultInfo().state.mode === "github" && vaultInfo().state.initialized,
     noteCommands,
     toggleHiddenPath,
     deleteItem,

@@ -4,6 +4,7 @@ import {
   BookOpen,
   Check,
   Command,
+  Copy,
   CopyPlus,
   ExternalLink,
   FolderInput,
@@ -15,7 +16,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-solid";
-import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { ChangeDirModal } from "./components/ChangeDirModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
@@ -29,15 +30,18 @@ import { StatusBar } from "./components/StatusBar";
 import { VaultSetupModal } from "./components/VaultSetupModal";
 import { ContainerIcon } from "./containers/ContainerIcon";
 import { registerBuiltinContainers } from "./containers/builtin";
+import { registerGitContainer } from "./containers/git";
 import { language, t } from "./i18n";
 import { RENDER_MODE_LABELS } from "./editor/renderModes";
 import { KeyHints } from "./keymap/KeyHints";
 import { createKeyDispatcher } from "./keymap/dispatcher";
 import { currentKeyFocus } from "./keymap/focus";
 import { BottomBar } from "./mobile/BottomBar";
-import { Drawer } from "./mobile/Drawer";
+import { EditorToolbar } from "./mobile/EditorToolbar";
+import { SideDrawers } from "./mobile/SideDrawers";
 import { TabOverview } from "./mobile/TabOverview";
 import { pluginRegistry } from "./plugins/registry";
+import { createPluginManager } from "./plugins/sandbox/manager";
 import {
   getConfig,
   listenEvent,
@@ -51,12 +55,16 @@ import { ARCHIVE_TAG } from "./state/noteCommands";
 import { createWindowStore, type PanelId } from "./state/store";
 import { hasTag } from "./utils/frontmatter";
 import { dismissKeyboard } from "./utils/keyboard";
-import { areAnimationsEnabled } from "./utils/longPress";
 
 export function App() {
   onCleanup(registerBuiltinContainers());
   const store = createWindowStore();
+  const gitSynced = createMemo(store.gitSynced);
+  createEffect(() => {
+    if (gitSynced()) onCleanup(registerGitContainer(() => store.focusKind("git")));
+  });
   const [booted, setBooted] = createSignal(false);
+  const plugins = createPluginManager(store);
 
   // Keep in-process tmux session server warm whenever layout, containers, or root change
   createEffect(() => {
@@ -149,12 +157,17 @@ export function App() {
       listenEvent<VaultInfo>("vault:updated", (info) => {
         store.setVaultInfo(info);
       }),
-      listenEvent<{ root: string }>("fs:changed", (payload) => {
-        if (payload.root === store.rootDir()) {
+      listenEvent<{ root: string; paths: string[] }>("fs:changed", (payload) => {
+        // What a plugin stores is its own business, and telling it about that would never end
+        const onlyPluginData = payload.paths.every((path) =>
+          /\/\.nib\/plugins\/[^/]+\/data\.json$/.test(path),
+        );
+        if (payload.root === store.rootDir() && !onlyPluginData) {
           if (fsRefreshTimer !== undefined) window.clearTimeout(fsRefreshTimer);
           fsRefreshTimer = window.setTimeout(() => {
             void store.refreshTree();
             void store.reconcileOpenNotes();
+            void plugins.refresh();
           }, 250);
         }
       }),
@@ -212,10 +225,7 @@ export function App() {
         label: t("Properties"),
         icon: () => <SlidersHorizontal size={18} />,
         disabled: !note || note.isBlank,
-        onSelect: () => {
-          store.focusKind("properties");
-          store.setLeftVisible(true);
-        },
+        onSelect: () => store.focusKind("properties"),
       },
       {
         label: t("Display: {mode}", { mode: t(RENDER_MODE_LABELS[store.config().editor.render_mode] ?? "Rich") }),
@@ -223,9 +233,9 @@ export function App() {
         onSelect: () => void store.cycleRenderMode(),
       },
       {
-        label: t("Commands…"),
-        icon: () => <Command size={18} />,
-        onSelect: () => store.openCommandPalette(),
+        label: t("Show Tabs"),
+        icon: () => <Copy size={18} />,
+        onSelect: () => store.setMobileTabsOpen(true),
       },
     ];
     if (note?.path && !note.missing) {
@@ -264,25 +274,7 @@ export function App() {
     store.openContextMenu(anchor.left, anchor.top - 10, items, "above");
   };
 
-  // Obsidian iOS-style interactive finger-tracking swipe drawer (swipe right from anywhere, swipe left to close)
-  let drawerWrapRef: HTMLDivElement | undefined;
-  let drawerBackdropRef: HTMLDivElement | undefined;
   let centerColRef: HTMLDivElement | undefined;
-
-  let swipeStartX = 0;
-  let swipeStartY = 0;
-  let swipeLastX = 0;
-  let swipeLastTime = 0;
-  let swipeVelX = 0;
-  let swipeActive = false;
-  let swipeLocked = false;
-  let swipeInitialOpen = false;
-  let swipeProgress = 0;
-  /** Where the drawer was on screen when the finger landed, also mid-animation */
-  let swipeBase = 0;
-
-  const getDrawerWidth = () =>
-    drawerWrapRef?.offsetWidth || Math.min(window.innerWidth * 0.84, 330);
 
   const hasAnyModalOpen = () =>
     store.mobileTabsOpen() ||
@@ -296,149 +288,9 @@ export function App() {
     Boolean(store.quickPick()) ||
     Boolean(store.contextMenu());
 
-  const currentDrawerProgress = () => {
-    if (!drawerWrapRef) return store.leftVisible() ? 1 : 0;
-    const x = new DOMMatrixReadOnly(getComputedStyle(drawerWrapRef).transform).m41;
-    return Math.max(0, Math.min(1, 1 + x / getDrawerWidth()));
-  };
-
-  const applyDrawerProgress = (progress: number, animate: boolean) => {
-    const p = Math.max(0, Math.min(1, progress));
-    const shouldAnimate = animate && areAnimationsEnabled();
-    const ease = "360ms cubic-bezier(0.32, 0.72, 0, 1)";
-    if (drawerWrapRef) {
-      drawerWrapRef.style.transition = shouldAnimate ? `transform ${ease}` : "none";
-      drawerWrapRef.style.transform = `translate3d(${(p - 1) * 100}%, 0, 0)`;
-    }
-    if (drawerBackdropRef) {
-      drawerBackdropRef.style.transition = shouldAnimate ? `opacity ${ease}` : "none";
-      drawerBackdropRef.style.opacity = String(p);
-    }
-  };
-
-  // Sync drawer transform smoothly whenever leftVisible toggles via button or tap
-  createEffect(() => {
-    const mobile = store.isMobile();
-    const open = store.leftVisible();
-    if (!mobile) {
-      if (drawerWrapRef) {
-        drawerWrapRef.style.transition = "";
-        drawerWrapRef.style.transform = "";
-      }
-      if (drawerBackdropRef) {
-        drawerBackdropRef.style.transition = "";
-        drawerBackdropRef.style.opacity = "";
-      }
-      return;
-    }
-    // A focused create/rename field would otherwise keep the keyboard up over the note
-    if (!open && drawerWrapRef?.contains(document.activeElement)) dismissKeyboard();
-    if (!swipeActive) {
-      applyDrawerProgress(open ? 1 : 0, true);
-    }
-  });
-
-  const handleShellTouchStart = (e: TouchEvent) => {
-    if (!store.isMobile() || hasAnyModalOpen() || e.touches.length !== 1) return;
-    const target = e.target as HTMLElement | null;
-    // Do not hijack gestures on interactive inputs or sliders
-    if (target?.closest("input, textarea, select")) return;
-    const t = e.touches[0];
-    swipeStartX = t.clientX;
-    swipeStartY = t.clientY;
-    swipeLastX = t.clientX;
-    swipeLastTime = performance.now();
-    swipeVelX = 0;
-    swipeActive = false;
-    swipeLocked = false;
-    swipeInitialOpen = store.leftVisible();
-    swipeBase = currentDrawerProgress();
-    swipeProgress = swipeBase;
-  };
-
-  const handleShellTouchMove = (e: TouchEvent) => {
-    if (!store.isMobile() || hasAnyModalOpen() || swipeLocked || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - swipeStartX;
-    const dy = t.clientY - swipeStartY;
-
-    if (!swipeActive) {
-      // Wait for clear directional intent
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-      if (Math.abs(dy) >= Math.abs(dx) * 0.85) {
-        swipeLocked = true;
-        return;
-      }
-      // Closed -> only swipe RIGHT opens; Open -> only swipe LEFT closes
-      if (!swipeInitialOpen && dx <= 0) {
-        swipeLocked = true;
-        return;
-      }
-      if (swipeInitialOpen && dx >= 0) {
-        swipeLocked = true;
-        return;
-      }
-      // Don't hijack horizontal scrolling inside code blocks / tables when closed
-      if (!swipeInitialOpen) {
-        let el = e.target as HTMLElement | null;
-        while (el && el !== document.body) {
-          if (el.scrollWidth > el.clientWidth + 4) {
-            const ov = getComputedStyle(el).overflowX;
-            if ((ov === "auto" || ov === "scroll") && el.scrollLeft > 0) {
-              swipeLocked = true;
-              return;
-            }
-          }
-          el = el.parentElement;
-        }
-      }
-      swipeActive = true;
-      // Dismiss iOS keyboard smoothly when pulling out the sidebar
-      dismissKeyboard();
-      if (drawerWrapRef) drawerWrapRef.classList.add("is-swiping");
-      if (drawerBackdropRef) drawerBackdropRef.classList.add("is-swiping");
-    }
-
-    if (e.cancelable) e.preventDefault();
-
-    const now = performance.now();
-    const dt = Math.max(1, now - swipeLastTime);
-    swipeVelX = (t.clientX - swipeLastX) / dt;
-    swipeLastX = t.clientX;
-    swipeLastTime = now;
-
-    const w = getDrawerWidth();
-    swipeProgress = Math.max(0, Math.min(1, swipeBase + dx / w));
-    applyDrawerProgress(swipeProgress, false);
-  };
-
-  const finishSwipe = (cancelled = false) => {
-    if (!swipeActive) {
-      swipeLocked = false;
-      return;
-    }
-    swipeActive = false;
-    swipeLocked = false;
-    if (drawerWrapRef) drawerWrapRef.classList.remove("is-swiping");
-    if (drawerBackdropRef) drawerBackdropRef.classList.remove("is-swiping");
-
-    let shouldOpen = swipeInitialOpen;
-    if (cancelled) shouldOpen = swipeInitialOpen;
-    else if (swipeVelX > 0.32) shouldOpen = true;
-    else if (swipeVelX < -0.32) shouldOpen = false;
-    else shouldOpen = swipeProgress >= 0.36;
-
-    store.setLeftVisible(shouldOpen);
-    applyDrawerProgress(shouldOpen ? 1 : 0, true);
-  };
-
   return (
     <div
       class={`nib-shell ${booted() ? "" : "is-booting"}`}
-      onTouchStart={handleShellTouchStart}
-      onTouchMove={handleShellTouchMove}
-      onTouchEnd={() => finishSwipe()}
-      onTouchCancel={() => finishSwipe(true)}
       onContextMenu={(e) => {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -458,19 +310,20 @@ export function App() {
             <PanelLeft size={20} />
           </button>
           <div class="nib-topbar-right">
-            <Show
-              when={
-                store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized
-              }
-            >
-              <button
-                class="nib-glass nib-round-btn nib-topbar-sync"
-                aria-label={t("Sync")}
-                onClick={() => void store.syncNow(false)}
+            <div class="nib-glass nib-topbar-actions">
+              <Show
+                when={
+                  store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized
+                }
               >
-                <RefreshCw size={18} class={store.syncStatus() === "syncing" ? "nib-spin" : ""} />
+                <button aria-label={t("Sync")} onClick={() => void store.syncNow(false)}>
+                  <RefreshCw size={19} class={store.syncStatus() === "syncing" ? "nib-spin" : ""} />
+                </button>
+              </Show>
+              <button aria-label={t("Run command")} onClick={() => store.openCommandPalette()}>
+                <Command size={19} />
               </button>
-            </Show>
+            </div>
             <button
               class="nib-round-btn is-done nib-topbar-done"
               aria-label={t("Done")}
@@ -488,18 +341,7 @@ export function App() {
           when={store.isMobile()}
           fallback={<DockPanel store={store} panel="left" />}
         >
-          <div
-            ref={drawerBackdropRef}
-            class={`nib-mobile-drawer-backdrop ${store.leftVisible() ? "is-open" : ""}`}
-            onClick={() => store.setLeftVisible(false)}
-          />
-          <div
-            ref={drawerWrapRef}
-            inert={!store.leftVisible()}
-            class={`nib-mobile-drawer-wrap ${store.leftVisible() ? "is-open" : ""}`}
-          >
-            <Drawer store={store} />
-          </div>
+          <SideDrawers store={store} blocked={hasAnyModalOpen} />
         </Show>
 
         {/* Main Panel + Bottom Panel Column */}
@@ -569,6 +411,7 @@ export function App() {
 
       <Show when={store.isMobile()}>
         <BottomBar store={store} page={() => centerColRef} onMenu={openNoteMenu} />
+        <EditorToolbar store={store} />
         <TabOverview store={store} page={() => centerColRef} />
       </Show>
 
@@ -584,7 +427,7 @@ export function App() {
       <KeyHints store={store} />
       <ChangeDirModal store={store} />
       <SessionModal store={store} />
-      <SettingsModal store={store} />
+      <SettingsModal store={store} plugins={plugins} />
       <ShortcutsModal store={store} />
       <VaultSetupModal store={store} />
       <ContextMenu store={store} />

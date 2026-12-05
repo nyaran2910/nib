@@ -19,52 +19,7 @@ import type { ContainerTab, EditorHandle, WindowStore } from "../state/store";
 import { formatShortcutInline } from "../utils/keybinds";
 import { isComposingKey } from "../utils/listCursor";
 import type { ContextMenuItem } from "./ContextMenu";
-
-function BlankTabView(props: { store: WindowStore; tab: () => ContainerTab }) {
-  const sc = (id: string) =>
-    formatShortcutInline(props.store.keymap.keyOf(id));
-
-  return (
-    <div class="nib-blank-tab">
-      <div class="nib-blank-tab-inner">
-        <button
-          class="nib-blank-tab-action"
-          onClick={() => void props.store.createNewNote()}
-        >
-          <span>{t("Create new note")}</span>
-          <span class="nib-blank-tab-kbd">{sc("nib:new-note")}</span>
-        </button>
-        <button
-          class="nib-blank-tab-action"
-          onClick={() => props.store.openSearch("files")}
-        >
-          <span>{t("Go to file")}</span>
-          <span class="nib-blank-tab-kbd">{sc("nib:search-files")}</span>
-        </button>
-        <button
-          class="nib-blank-tab-action"
-          onClick={() => props.store.openSearch("omni")}
-        >
-          <span>{t("Search notes")}</span>
-          <span class="nib-blank-tab-kbd">{sc("nib:search-omni")}</span>
-        </button>
-        <button
-          class="nib-blank-tab-action"
-          onClick={() => props.store.startScratchNote(props.tab().id)}
-        >
-          <span>{t("Start scratch note")}</span>
-        </button>
-        <button
-          class="nib-blank-tab-action is-subtle nib-desktop-only"
-          onClick={() => void props.store.closeTab(props.tab().id)}
-        >
-          <span>{t("Close")}</span>
-          <span class="nib-blank-tab-kbd">{sc("nib:close-tab")}</span>
-        </button>
-      </div>
-    </div>
-  );
-}
+import { StartPage } from "./StartPage";
 
 function EditorCanvas(props: {
   store: WindowStore;
@@ -130,6 +85,7 @@ function EditorCanvas(props: {
     handle = {
       view,
       focus: () => view.focus(),
+      insertImages: (files) => controller?.insertImages(files),
       editTitle: () => {
         titleRef?.focus();
         titleRef?.select();
@@ -419,7 +375,7 @@ export function EditorView(props: { store: WindowStore; tab: () => ContainerTab 
     >
       <Show
         when={!props.tab().isBlank}
-        fallback={<BlankTabView store={props.store} tab={props.tab} />}
+        fallback={<StartPage store={props.store} tabId={props.tab().id} />}
       >
         <EditorCanvas
           store={props.store}

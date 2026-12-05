@@ -1,6 +1,7 @@
 //! Runs the phone's sync against a small in-memory GitHub.
 
 use super::*;
+use crate::core::repo::{github::GithubRepo, ChangeKind, CommitRange, FileVersion};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -15,6 +16,8 @@ struct Remote {
     blobs: HashMap<String, String>,
     trees: Vec<Files>,
     head: Option<usize>,
+    /// Branches beside the default one
+    branches: HashMap<String, usize>,
     truncated: bool,
     /// Runs once, right before the next note is downloaded
     on_download: Option<Hook>,
@@ -43,8 +46,9 @@ impl Remote {
         files
     }
 
-    /// Commits, trees and the branch all go by the number of the tree they stand for.
+    /// Commits, trees and branches all go by the number of the tree they stand for.
     fn answer(&mut self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let sha_of = |number: usize| format!("{number:07}");
         let id = |prefix: &str| path.strip_prefix(prefix).map(|rest| rest.split('?').next().unwrap());
         if method == "GET" {
             if path.is_empty() {
@@ -52,8 +56,43 @@ impl Remote {
             }
             if path == format!("/git/ref/heads/{}", self.default_branch) {
                 return match self.head {
-                    Some(head) => (200, json!({ "object": { "sha": head.to_string() } })),
+                    Some(head) => (200, json!({ "object": { "sha": sha_of(head) } })),
                     None => (409, json!({ "message": "Git Repository is empty." })),
+                };
+            }
+            if let Some(head) = id("/git/ref/heads/").and_then(|name| self.branches.get(name)) {
+                return (200, json!({ "object": { "sha": sha_of(*head) } }));
+            }
+            if id("/branches").is_some() {
+                let names = self.branches.keys().chain([&self.default_branch]);
+                return (200, names.map(|name| json!({ "name": name })).collect());
+            }
+            if let Some(sha) = id("/commits/") {
+                let number: usize = sha.parse().unwrap();
+                let (old, new) = (&self.trees[number - 1], &self.trees[number]);
+                let file = |name: &String, status: &str| json!({ "filename": name, "status": status });
+                let files: Vec<_> = new
+                    .iter()
+                    .filter(|(path, sha)| old.get(*path) != Some(sha))
+                    .map(|(path, _)| file(path, if old.contains_key(path) { "modified" } else { "added" }))
+                    .chain(old.keys().filter(|p| !new.contains_key(*p)).map(|p| file(p, "removed")))
+                    .collect();
+                return (200, json!({ "files": files }));
+            }
+            if path.starts_with("/commits?") {
+                let all = (0..self.trees.len()).rev().map(|number| {
+                    let parents: Vec<_> = number.checked_sub(1).map(|p| json!({ "sha": sha_of(p) })).into_iter().collect();
+                    let author = json!({ "name": "Me", "date": "2026-12-04T10:00:00Z" });
+                    let text = json!({ "message": format!("commit {number}"), "author": author });
+                    json!({ "sha": sha_of(number), "commit": text, "parents": parents })
+                });
+                return (200, all.collect());
+            }
+            if let Some(name) = id("/contents/") {
+                let number: usize = path.split("ref=").nth(1).unwrap().parse().unwrap();
+                return match self.trees[number].get(name) {
+                    Some(sha) => (200, Value::String(self.blobs[sha].clone())),
+                    None => (404, json!({ "message": "Not Found" })),
                 };
             }
             if let Some(sha) = id("/git/commits/") {
@@ -92,13 +131,22 @@ impl Remote {
                 };
             }
             self.trees.push(tree);
-            return (201, json!({ "sha": (self.trees.len() - 1).to_string() }));
+            return (201, json!({ "sha": sha_of(self.trees.len() - 1) }));
         }
         if method == "POST" && path == "/git/commits" {
             return (201, json!({ "sha": body["tree"] }));
         }
+        if method == "POST" && path == "/git/refs" {
+            let name = body["ref"].as_str().unwrap().strip_prefix("refs/heads/").unwrap();
+            self.branches.insert(name.to_string(), body["sha"].as_str().unwrap().parse().unwrap());
+            return (201, json!({}));
+        }
         if method == "PATCH" {
-            self.head = Some(body["sha"].as_str().unwrap().parse().unwrap());
+            let head = body["sha"].as_str().unwrap().parse().unwrap();
+            match id("/git/refs/heads/").and_then(|name| self.branches.get_mut(name)) {
+                Some(branch) => *branch = head,
+                None => self.head = Some(head),
+            }
             return (200, json!({}));
         }
         (404, json!({ "message": "Not Found" }))
@@ -193,6 +241,11 @@ impl Phone {
 
     fn sync(&mut self) -> SyncResult {
         self.sync_branch("main").unwrap()
+    }
+
+    fn repo(&self, branch: &str) -> GithubRepo {
+        let (vault, base) = (self.vault.clone(), self.base.clone());
+        GithubRepo::new(self.api.clone(), Some("token"), branch.into(), vault, base).unwrap()
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -317,4 +370,62 @@ fn a_wrong_branch_or_repository_is_named() {
 fn an_empty_repository_connects() {
     let mut phone = Phone::new(&[]);
     assert_eq!(phone.sync().message, "Connected (empty repository)");
+}
+
+#[test]
+fn edits_and_history_can_be_looked_at_without_a_repository() {
+    let text = |text: &str| Some(FileVersion { text: Some(text.into()) });
+    let mut phone = Phone::new(&[("a.md", "one"), ("b.md", "b")]);
+    phone.push_from_mac(&[("a.md", "two"), ("c.md", "c")]);
+    phone.sync();
+    phone.write("a.md", "three");
+    phone.write("new.md", "n");
+    fs::remove_file(phone.vault.join("c.md")).unwrap();
+
+    let repo = phone.repo("main");
+    let changes: Vec<_> = repo.status().unwrap().changes.into_iter().map(|c| (c.path, c.kind)).collect();
+    let expected = [
+        ("a.md".to_string(), ChangeKind::Modified),
+        ("c.md".to_string(), ChangeKind::Deleted),
+        ("new.md".to_string(), ChangeKind::Added),
+    ];
+    assert_eq!(changes, expected);
+    phone.runtime.block_on(async {
+        let edit = repo.compare("a.md", None).await.unwrap();
+        assert_eq!((edit.before, edit.after), (text("two"), text("three")));
+        let log = repo.history(None, 0).await.unwrap();
+        assert_eq!((log.len(), log[0].message.as_str(), log[0].time), (2, "commit 1", 1796378400));
+        let range = CommitRange { from: log[0].parent.clone(), to: log[0].id.clone() };
+        assert_eq!(repo.commit_files(&range).await.unwrap().len(), 3);
+        let old = repo.compare("b.md", Some(&range)).await.unwrap();
+        assert_eq!((old.before, old.after), (text("b"), None));
+        for path in ["a.md", "c.md", "new.md"] {
+            repo.discard(path).await.unwrap();
+        }
+    });
+    assert!(repo.status().unwrap().changes.is_empty());
+    assert_eq!((phone.read("a.md").as_deref(), phone.read("c.md").as_deref()), (Some("two"), Some("c")));
+}
+
+#[test]
+fn changing_the_branch_brings_its_notes_and_loses_none() {
+    let mut phone = Phone::new(&[("a.md", "main"), ("only-main.md", "m")]);
+    phone.sync();
+    let repo = phone.repo("main");
+    phone.runtime.block_on(repo.create_branch("draft")).unwrap();
+    assert_eq!(phone.runtime.block_on(repo.branches()).unwrap(), ["draft", "main"]);
+
+    assert_eq!(phone.sync_branch("draft").unwrap().message, "Up to date");
+    phone.write("a.md", "draft");
+    phone.write("only-draft.md", "d");
+    fs::remove_file(phone.vault.join("only-main.md")).unwrap();
+    phone.sync_branch("draft").unwrap();
+    assert_eq!(phone.remote_files(), owned(&[("a.md", "main"), ("only-main.md", "m")]));
+
+    let back = phone.sync();
+    assert_eq!((back.pulled, back.deleted_local, back.pushed, back.conflicts.len()), (2, 1, 0, 0));
+    assert_eq!(phone.read("a.md").unwrap(), "main");
+    assert_eq!(phone.read("only-draft.md"), None);
+    phone.sync_branch("draft").unwrap();
+    assert_eq!(phone.read("only-draft.md").unwrap(), "d");
 }

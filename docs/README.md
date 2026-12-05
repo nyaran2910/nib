@@ -13,13 +13,13 @@ Nib は、**macOS / iOS 向けの超軽量・高速なローカルファース�
 4. [画像管理・WebP 自動変換・Cloudflare R2 (`images-and-r2.md`)](./images-and-r2.md)
    - WebP 自動変換 ON/OFF、R2 API キー設定、オフラインキャッシュ、参照カウントとゴミ箱
 5. [iOS / モバイル対応 (`mobile-ios.md`)](./mobile-ios.md)
-   - スマホ向け UI（ドロワー・ボトムバー・Safe Area）、iCloud 同期、Tauri v2 iOS ビルド手順
+   - スマホ向け UI（下バー・左右のパネル・編集ツールバー）、iCloud 同期、Tauri v2 iOS ビルド手順
 6. [Vault & ハイブリッド Git 同期 (`sync.md`)](./sync.md)
-   - Plan A ハイブリッド同期（macOS `.git` ＋ iOS GitHub API）、初回セットアップ、iCloud / Local 切替
+   - Plan A ハイブリッド同期（macOS `.git` ＋ iOS GitHub API）、Git コンテナ（差分・履歴・ブランチ）、初回セットアップ
 7. [セッション管理 (`sessions.md`)](./sessions.md)
    - tmux 風セッションサーバー、自動リングバッファ、名前付き永続セッション
-8. [プラグイン API (`plugins.md`)](./plugins.md)
-   - Obsidian / VS Code 思想の `window.nib` Disposable 拡張 API
+8. [プラグイン (`plugins.md`)](./plugins.md)
+   - `.nib/plugins/` に置く隔離されたプラグイン（実験中）と、開発用の `window.nib`
 9. [一般リリース方針・外部エコシステム規約チェックリスト (`release-policy.md`)](./release-policy.md)
    - GitHub 同期の規約（ToS / AUP / 商標）、API 負荷対策、Keychain・App Store 審査・配布方針
 10. [iOS の SwiftUI 化と拡張機能の両立 (`ios-native.md`)](./ios-native.md)

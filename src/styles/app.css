@@ -2084,6 +2084,44 @@ body.nib-resizing-row * {
   color: var(--nib-text-secondary);
 }
 
+.nib-palette-heading {
+  padding: 10px 10px 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-search-create {
+  appearance: none;
+  border: none;
+  flex-shrink: 0;
+  margin: 6px 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  font-family: var(--nib-font-sans);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nib-search-create span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .nib-search-create:hover {
+    background: var(--nib-sidebar-hover);
+    color: var(--nib-text);
+  }
+}
+
 .nib-palette-footer {
   padding: 8px 14px;
   border-top: 1px solid var(--nib-border);
@@ -2579,6 +2617,726 @@ body.nib-resizing-row * {
   display: inline-flex;
   gap: 5px;
   flex-shrink: 0;
+}
+
+/* --- Git --- */
+.nib-git {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  outline: none;
+  font-size: 13px;
+}
+
+.nib-git-list {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nib-git.is-wide .nib-git-list {
+  flex: 0 0 clamp(240px, 36%, 340px);
+  border-right: 1px solid var(--nib-border);
+}
+
+.nib-git-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nib-git-branch {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-family: var(--nib-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.nib-git-branch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-git-branch svg {
+  flex-shrink: 0;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-git section > h3 {
+  margin: 0;
+  padding: 0 8px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nib-text-secondary);
+}
+
+.nib-git section > h3 > span {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-git-filter {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-tertiary);
+  font-family: var(--nib-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 8px;
+  margin-right: -4px;
+  border-radius: 999px;
+}
+
+.nib-git-filter[aria-pressed="true"] {
+  background: var(--nib-sidebar-active);
+  color: var(--nib-text);
+}
+
+.nib-git-filter:disabled {
+  opacity: 0.4;
+}
+
+.nib-git-empty {
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--nib-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.nib-git-dim {
+  color: var(--nib-text-tertiary);
+  font-size: 11.5px;
+}
+
+.nib-git-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 4px 8px;
+}
+
+.nib-git-commit textarea {
+  resize: none;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 160px;
+  line-height: 1.45;
+}
+
+.nib-git-commit button:disabled {
+  opacity: 0.5;
+}
+
+.nib-git-file,
+.nib-git-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.nib-git-file {
+  min-height: 26px;
+  padding: 0 8px;
+}
+
+.nib-git-file > .nib-git-dim {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-git-file-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-git-file-name.is-deleted {
+  text-decoration: line-through;
+  color: var(--nib-text-secondary);
+}
+
+.nib-git-letter {
+  flex-shrink: 0;
+  width: 12px;
+  text-align: center;
+  font-family: var(--nib-font-mono);
+  font-size: 11px;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-git-discard {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nib-git-commit-row {
+  position: relative;
+  padding: 5px 8px;
+}
+
+/* The line through the commits */
+.nib-git-dot {
+  position: relative;
+  align-self: stretch;
+  flex: 0 0 7px;
+}
+
+.nib-git-dot::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: -5px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--nib-border-strong);
+}
+
+.nib-git-dot::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--nib-text-tertiary);
+}
+
+.nib-git-dot.is-local::after {
+  background: var(--nib-sidebar-bg);
+  border: 1.5px solid var(--nib-text-secondary);
+}
+
+.nib-git-commit-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.4;
+}
+
+.nib-git-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-right: -21px;
+}
+
+.nib-git-subject,
+.nib-git-meta > .nib-git-dim {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-git-commit-text svg {
+  vertical-align: -1.5px;
+  margin-left: 3px;
+}
+
+.nib-git-commit-row code {
+  font-family: var(--nib-font-mono);
+  font-size: 10.5px;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-git-chevron {
+  flex-shrink: 0;
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--nib-text-tertiary);
+  transition: transform 140ms ease;
+}
+
+.nib-git-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.nib-git-commit-files {
+  position: relative;
+  padding: 0 0 4px 15px;
+}
+
+.nib-git-commit-files::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--nib-border-strong);
+}
+
+.nib-git-commit-files > p {
+  margin: 0;
+  padding: 2px 8px 4px;
+  font-size: 12px;
+  color: var(--nib-text-secondary);
+  white-space: pre-wrap;
+}
+
+.nib-git-more {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  width: 100%;
+  min-height: 30px;
+  border-radius: 6px;
+  font-family: var(--nib-font-sans);
+  font-size: 12px;
+}
+
+.nib-git :is(.is-cursor, .is-selected) {
+  background: var(--nib-sidebar-active);
+}
+
+@media (hover: hover) {
+  .nib-git-branch:hover,
+  .nib-git-file:not(.is-cursor, .is-selected):hover,
+  .nib-git-commit-row:not(.is-cursor):hover,
+  .nib-git-more:hover,
+  .nib-git-discard:hover {
+    background: var(--nib-sidebar-hover);
+  }
+
+  .nib-git-file:not(:hover, .is-cursor) .nib-git-discard {
+    visibility: hidden;
+  }
+}
+
+.nib-diff {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--nib-bg);
+}
+
+.nib-diff-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--nib-border);
+}
+
+.nib-diff-title {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-weight: 500;
+}
+
+.nib-diff-title > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-diff-title > .nib-git-dim {
+  font-weight: 400;
+}
+
+.nib-diff-counts {
+  display: inline-flex;
+  gap: 6px;
+  padding-right: 4px;
+  font-family: var(--nib-font-mono);
+  font-size: 11px;
+}
+
+.nib-diff-counts .is-add {
+  color: var(--nib-mode-insert-fg);
+}
+
+.nib-diff-counts .is-del {
+  color: var(--nib-danger);
+}
+
+.nib-diff-header .nib-icon-btn:disabled {
+  opacity: 0.35;
+}
+
+.nib-diff-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.nib-diff-body.is-code {
+  font-family: var(--nib-font-mono);
+  font-size: 12px;
+}
+
+.nib-diff-line {
+  display: flex;
+  min-height: 1.6em;
+}
+
+.nib-diff-line.is-add {
+  background: var(--nib-mode-insert-bg);
+}
+
+.nib-diff-line.is-del {
+  background: var(--nib-danger-soft);
+}
+
+.nib-diff-line mark {
+  color: inherit;
+  border-radius: 3px;
+}
+
+.nib-diff-line.is-add mark {
+  background: var(--nib-mode-insert-bg);
+  box-shadow: 0 0 0 99px var(--nib-mode-insert-bg) inset;
+}
+
+.nib-diff-line.is-del mark {
+  background: var(--nib-danger-soft);
+  box-shadow: 0 0 0 99px var(--nib-danger-soft) inset;
+}
+
+.nib-diff-number {
+  flex: 0 0 34px;
+  padding-right: 8px;
+  text-align: right;
+  font-family: var(--nib-font-mono);
+  font-size: 10.5px;
+  line-height: calc(1.6 * 13px);
+  color: var(--nib-text-tertiary);
+  user-select: none;
+}
+
+.nib-diff-text {
+  flex: 1;
+  min-width: 0;
+  padding-right: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.nib-diff-line.is-del .nib-diff-text {
+  color: var(--nib-text-secondary);
+}
+
+.nib-diff-gap {
+  margin: 6px 0;
+  padding: 2px 12px 2px 34px;
+  font-size: 11px;
+  color: var(--nib-text-tertiary);
+  background: var(--nib-surface-control);
+}
+
+html[data-platform="mobile"] .nib-git {
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .nib-git-list {
+  padding: 4px 12px calc(16px + var(--nib-bottom-inset));
+  gap: 16px;
+}
+
+html[data-platform="mobile"] .nib-git-file,
+html[data-platform="mobile"] .nib-git-more {
+  min-height: 44px;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .nib-git-commit-row {
+  min-height: 52px;
+  border-radius: 10px;
+}
+
+html[data-platform="mobile"] .nib-git-branch {
+  height: 40px;
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .nib-git :is(h3, .nib-git-filter, .nib-git-empty) {
+  font-size: 13px;
+}
+
+html[data-platform="mobile"] .nib-git-filter {
+  padding: 6px 12px;
+}
+
+html[data-platform="mobile"] .nib-git-dim {
+  font-size: 13px;
+}
+
+html[data-platform="mobile"] .nib-git-commit-files > p {
+  font-size: 14px;
+}
+
+html[data-platform="mobile"] .nib-git-discard {
+  width: 36px;
+  height: 36px;
+}
+
+html[data-platform="mobile"] .nib-git-commit :is(textarea, button) {
+  font-size: 16px;
+  min-height: 42px;
+  border-radius: 10px;
+}
+
+html[data-platform="mobile"] .nib-diff {
+  background: transparent;
+}
+
+html[data-platform="mobile"] .nib-diff-body {
+  font-size: 15px;
+  padding-bottom: calc(16px + var(--nib-bottom-inset));
+}
+
+/* --- Plugins --- */
+.nib-plugin-frame {
+  border: none;
+}
+
+.nib-plugin-frame.is-main {
+  position: fixed;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+}
+
+.nib-plugin-frame.is-web {
+  width: 100%;
+  height: 100%;
+}
+
+.nib-plugin-container.is-view {
+  overflow: auto;
+  padding: 8px;
+  outline: none;
+}
+
+.nib-plugin-container.is-web {
+  padding: 0;
+  overflow: hidden;
+}
+
+.nib-mask-icon {
+  display: inline-block;
+  background: currentColor;
+}
+
+.nib-plugin-row {
+  align-items: flex-start;
+}
+
+.nib-plugin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nib-plugin-note {
+  font-size: 11.5px;
+  color: var(--nib-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.nib-plugin-refresh {
+  align-self: flex-start;
+  margin: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nib-view-list,
+.nib-view-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nib-view-group + .nib-view-group {
+  margin-top: 12px;
+}
+
+.nib-view-group > h3,
+.nib-view-heading {
+  margin: 0;
+  padding: 6px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nib-text-secondary);
+}
+
+.nib-view-text {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  color: var(--nib-text-secondary);
+  white-space: pre-wrap;
+}
+
+.nib-view-row {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: var(--nib-font-sans);
+  font-size: 13px;
+  text-align: left;
+}
+
+.nib-view-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-view-row svg,
+.nib-view-detail {
+  flex-shrink: 0;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-view-detail {
+  font-size: 12px;
+}
+
+.nib-view-button,
+.nib-view-input {
+  margin: 4px 10px;
+  align-self: flex-start;
+}
+
+.nib-view-input {
+  align-self: stretch;
+}
+
+.nib-view-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
+.nib-view-toggle input {
+  accent-color: var(--nib-text-secondary);
+  margin: 3px 0 0;
+}
+
+.nib-view-table {
+  overflow-x: auto;
+}
+
+.nib-view-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.nib-view-table th,
+.nib-view-table td {
+  padding: 6px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--nib-border);
+  white-space: nowrap;
+}
+
+.nib-view-table th {
+  font-weight: 600;
+  color: var(--nib-text-secondary);
+}
+
+@media (hover: hover) {
+  .nib-view-row:hover:not(:disabled),
+  .nib-view-table tr.is-link:hover td {
+    background: var(--nib-sidebar-hover);
+  }
+}
+
+.nib-view-table tr.is-link {
+  cursor: pointer;
+}
+
+html[data-platform="mobile"] :is(.nib-view-row, .nib-view-toggle) {
+  min-height: 42px;
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .nib-view-toggle {
+  align-items: center;
+}
+
+html[data-platform="mobile"] .nib-view-toggle input {
+  margin: 0;
+}
+
+html[data-platform="mobile"] .nib-view-table table {
+  font-size: 15px;
+}
+
+html[data-platform="mobile"] .nib-plugin-note {
+  font-size: 13px;
 }
 
 .nib-container-svg {
@@ -3462,7 +4220,7 @@ html[data-platform="mobile"] #root {
    in step with it. Backgrounds then continue behind the keyboard's rounded corners. */
 html[data-platform="mobile"] #root {
   box-sizing: border-box;
-  padding-bottom: var(--nib-kb);
+  padding-bottom: calc(var(--nib-kb) + var(--nib-toolbar, 0px));
 }
 
 html[data-platform="mobile"] #root,
@@ -3502,8 +4260,8 @@ html[data-platform="mobile"] .nib-setup-input {
 
 html[data-platform="mobile"] .nib-desktop-only,
 html[data-platform="mobile"] .nib-config-path,
-html[data-platform="mobile"] .nib-kbd-badge,
-html[data-platform="mobile"] .nib-blank-tab-kbd {
+html[data-platform="mobile"] .nib-palette-keys,
+html[data-platform="mobile"] .nib-kbd-badge {
   display: none !important;
 }
 
@@ -3521,23 +4279,6 @@ html[data-platform="mobile"] .nib-settings-mobile-topbar.nib-mobile-only {
 }
 
 /* Mobile blank tab ergonomics */
-html[data-platform="mobile"] .nib-blank-tab-inner {
-  width: min(320px, 100%);
-  gap: 8px;
-}
-
-html[data-platform="mobile"] .nib-blank-tab-action {
-  min-height: 48px;
-  font-size: 16px;
-  padding: 10px 16px;
-  border-radius: 12px;
-}
-
-html[data-platform="mobile"] .nib-blank-tab-action:active {
-  background: var(--nib-sidebar-hover);
-  color: var(--nib-text);
-}
-
 /* Mobile icon button minimum 44pt targets */
 html[data-platform="mobile"] .nib-icon-btn {
   min-width: 44px;

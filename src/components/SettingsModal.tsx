@@ -7,9 +7,11 @@ import {
   Keyboard,
   Layers,
   Layout,
+  Puzzle,
   RefreshCw,
   Search,
   Sliders,
+  Smartphone,
   X,
 } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
@@ -29,13 +31,16 @@ import {
   type StatusBarVisibility,
   type VaultMode,
 } from "../state/ipc";
+import { PluginSettings } from "../plugins/sandbox/PluginSettings";
+import type { PluginManager } from "../plugins/sandbox/manager";
+import { MobileSettings } from "../mobile/MobileSettings";
 import type { WindowStore } from "../state/store";
 import { createBottomSheetDrag } from "../utils/bottomSheetDrag";
 import { isMobileUI } from "../utils/longPress";
 import { createPresence } from "../utils/presence";
 import { STATUSBAR_ITEM_META } from "./StatusBar";
 
-type SectionId = "general" | "sync" | "ui" | "editor" | "containers" | "sessions" | "storage" | "keybinds";
+type SectionId = "general" | "sync" | "ui" | "editor" | "mobile" | "containers" | "plugins" | "sessions" | "storage" | "keybinds";
 
 const FONT_PRESETS: Array<{ label: string; value: string }> = [
   {
@@ -79,15 +84,17 @@ const SECTIONS: Array<{ id: SectionId; label: string; keywords: string }> = [
   { id: "sync", label: "Vault & Sync", keywords: "vault sync git github icloud local repo url token pat branch interval commit message startup" },
   { id: "ui", label: "UI", keywords: "ui tabbar topbar statusbar status bar hover command hidden align order left center right sidebar search render vim window settings visibility" },
   { id: "editor", label: "Editor", keywords: "editor vim render rich minimal raw frontmatter properties font family mono size line numbers relative absolute width centered full auto save" },
+  { id: "mobile", label: "Phone", keywords: "phone mobile toolbar panel right" },
   { id: "containers", label: "Containers", keywords: "containers" },
+  { id: "plugins", label: "Plugins", keywords: "plugins extensions" },
   { id: "sessions", label: "Sessions", keywords: "session tmux resurrect restore startup auto save interval ring buffer history" },
   { id: "storage", label: "Images", keywords: "image storage folder webp quality cloudflare r2 bucket key trash" },
   { id: "keybinds", label: "Keybinds", keywords: "keybind keybinding hotkey shortcut command mac windows" },
 ];
 
-const MOBILE_SECTIONS = new Set<SectionId>(["general", "sync", "editor", "containers", "storage"]);
+const MOBILE_SECTIONS = new Set<SectionId>(["general", "sync", "mobile", "editor", "containers", "plugins", "storage"]);
 
-export function SettingsModal(props: { store: WindowStore }) {
+export function SettingsModal(props: { store: WindowStore; plugins: PluginManager }) {
   let searchInputRef: HTMLInputElement | undefined;
   let bodyRef: HTMLDivElement | undefined;
   let sheetRef: HTMLDivElement | undefined;
@@ -175,7 +182,7 @@ export function SettingsModal(props: { store: WindowStore }) {
     const mobile = isMobileSettings();
     return mobile
       ? SECTIONS.filter((s) => MOBILE_SECTIONS.has(s.id))
-      : SECTIONS;
+      : SECTIONS.filter((s) => s.id !== "mobile");
   });
 
   const qLower = () => search().trim().toLowerCase();
@@ -605,6 +612,10 @@ export function SettingsModal(props: { store: WindowStore }) {
         return <Layout size={14} />;
       case "editor":
         return <Code2 size={14} />;
+      case "mobile":
+        return <Smartphone size={14} />;
+      case "plugins":
+        return <Puzzle size={14} />;
       case "containers":
         return <FolderTree size={14} />;
       case "sessions":
@@ -1218,6 +1229,10 @@ export function SettingsModal(props: { store: WindowStore }) {
                 </section>
               </Show>
 
+              <Show when={showSection("mobile")}>
+                <MobileSettings config={draft()} onChange={setDraft} />
+              </Show>
+
               <Show when={showSection("containers")}>
                 <ContainerSettings
                   config={draft()}
@@ -1227,6 +1242,10 @@ export function SettingsModal(props: { store: WindowStore }) {
                   mobile={isMobileSettings()}
                   target={props.store.settingsTarget().container}
                 />
+              </Show>
+
+              <Show when={showSection("plugins")}>
+                <PluginSettings manager={props.plugins} />
               </Show>
 
               <Show when={showSection("sessions")}>

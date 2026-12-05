@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { EditorView } from "@codemirror/view";
 import { isMobileUI } from "./longPress";
 
@@ -84,8 +85,12 @@ function commitKeyboard(next: number, durationMs: number): void {
   root.style.setProperty("--nib-kb-ms", `${Math.round(durationMs)}ms`);
   root.style.setProperty("--nib-kb", `${next}px`);
   document.body.classList.toggle("nib-keyboard-open", next > 0);
+  setKeyboardOpen(next > 0);
   if (next > 0) followKeyboard(durationMs);
 }
+
+const [keyboardOpen, setKeyboardOpen] = createSignal(false);
+export { keyboardOpen };
 
 export function dismissKeyboard(): void {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();

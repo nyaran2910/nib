@@ -4,29 +4,10 @@ import { ExplorerPane } from "../components/ExplorerPane";
 import { PropertiesPanel } from "../components/PropertiesPanel";
 import { pluginRegistry } from "../plugins/registry";
 import type { NibContainerAction } from "../plugins/types";
+import { LEAVE_ACTION, LIST_ACTIONS } from "./listActions";
 import type { ContainerDefinition } from "./types";
 
 const normalizeExtension = (value: string): string => value.replace(/^\./, "").trim().toLowerCase();
-
-/** Keys shared by every list-like container */
-const LIST_ACTIONS: NibContainerAction[] = [
-  {
-    id: "down",
-    title: "Move Down",
-    keys: { default: "Down", hybrid: ["j", "Ctrl-n", "Down"], vim: ["j", "Down"], emacs: ["Ctrl-n", "Down"] },
-  },
-  {
-    id: "up",
-    title: "Move Up",
-    keys: { default: "Up", hybrid: ["k", "Ctrl-p", "Up"], vim: ["k", "Up"], emacs: ["Ctrl-p", "Up"] },
-  },
-];
-
-const LEAVE_ACTION: NibContainerAction = {
-  id: "leave",
-  title: "Back to the Editor",
-  keys: { default: "Escape", hybrid: ["Escape", "Ctrl-g"], vim: "Escape", emacs: ["Ctrl-g", "Escape"] },
-};
 
 const editor: ContainerDefinition = {
   kind: "editor",

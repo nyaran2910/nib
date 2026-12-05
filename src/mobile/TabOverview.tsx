@@ -23,6 +23,7 @@ function recentNotes(nodes: FileNode[]): FileNode[] {
 }
 
 function Card(props: {
+  store: WindowStore;
   tab: ContainerTab;
   active: boolean;
   onOpen: () => void;
@@ -94,7 +95,7 @@ function Card(props: {
         aria-label={props.tab.title}
         onClick={() => !swiping && !press.wasLongPress() && props.onOpen()}
       >
-        <NotePage tab={props.tab} />
+        <NotePage store={props.store} tab={props.tab} />
       </button>
       <Show when={props.onClose}>
         <button class="nib-card-close" aria-label={t("Close tab")} onClick={() => props.onClose?.()}>
@@ -380,7 +381,7 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
             when={view() === "tabs"}
             fallback={
               <For each={recent().filter(matches)}>
-                {(tab) => <Card tab={tab} active={false} onOpen={() => void openRecent(tab.path!)} />}
+                {(tab) => <Card store={props.store} tab={tab} active={false} onOpen={() => void openRecent(tab.path!)} />}
               </For>
             }
           >
@@ -389,6 +390,7 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
                 <Show when={props.store.editorContainers().find((c) => c.id === id)}>
                   {(tab) => (
                     <Card
+                      store={props.store}
                       tab={tab()}
                       active={id === props.store.activeEditorId()}
                       onOpen={() => void openTab(id)}

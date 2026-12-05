@@ -187,6 +187,17 @@ export interface UploadedAsset {
   synced: boolean;
 }
 
+/** Layout of the phone interface */
+export interface MobileConfig {
+  /** Container kinds in the panel swiped in from the left */
+  left: string[];
+  right: string[];
+  right_panel: boolean;
+  toolbar_enabled: boolean;
+  /** Command IDs of the buttons above the keyboard */
+  toolbar: string[];
+}
+
 export interface AppConfig {
   default_directory?: string | null;
   startup_behavior: "empty" | "last_note" | string;
@@ -195,6 +206,7 @@ export interface AppConfig {
   appearance: AppearanceConfig;
   ui: UiVisibilityConfig;
   statusbar: StatusBarConfig;
+  mobile: MobileConfig;
   /** Container kind -> its settings; the container declares them */
   containers: Record<string, Record<string, NibSettingValue>>;
   session: SessionConfig;
@@ -326,6 +338,33 @@ export const DEFAULT_CONFIG: AppConfig = {
       { id: "settings", visible: true, align: "right" },
     ],
   },
+  mobile: {
+    left: ["explorer"],
+    right: ["properties", "git"],
+    right_panel: true,
+    toolbar_enabled: true,
+    toolbar: [
+      "nib:undo",
+      "nib:redo",
+      "nib:outdent",
+      "nib:indent",
+      "nib:cycle-heading",
+      "nib:toggle-task",
+      "nib:toggle-bullet-list",
+      "nib:toggle-numbered-list",
+      "nib:toggle-bold",
+      "nib:toggle-italic",
+      "nib:toggle-strikethrough",
+      "nib:toggle-code",
+      "nib:toggle-quote",
+      "nib:insert-link",
+      "nib:insert-tag",
+      "nib:insert-image",
+      "nib:insert-code-block",
+      "nib:line-up",
+      "nib:line-down",
+    ],
+  },
   containers: {},
   session: {
     auto_save_interval_min: 0,
@@ -441,6 +480,64 @@ export async function readNote(path: string): Promise<string> {
 export async function setMenuLanguage(language: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("set_menu_language", { language });
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  api: number;
+  permissions: string[];
+}
+
+export interface PluginStatus {
+  id: string;
+  manifest: PluginManifest | null;
+  /** Why it cannot run, when it cannot */
+  error: string | null;
+  hash: string;
+  /** "changed": was allowed, but its code is no longer the same */
+  status: "off" | "on" | "changed";
+}
+
+export interface NoteInfo {
+  /** Path in the vault */
+  path: string;
+  title: string;
+  tags: string[];
+  modified: number;
+  frontmatter: string;
+  tasks: Array<{ line: number; text: string; done: boolean }>;
+}
+
+export async function listPlugins(rootPath: string): Promise<PluginStatus[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PluginStatus[]>("list_plugins", { rootPath });
+}
+
+/** Allows a plugin on this device by the hash the user was shown; null withdraws it. */
+export async function allowPlugin(rootPath: string, id: string, hash: string | null): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("allow_plugin", { rootPath, id, hash });
+}
+
+export async function readPlugin(rootPath: string, id: string): Promise<string> {
+  return invoke<string>("read_plugin", { rootPath, id });
+}
+
+export async function readPluginData(rootPath: string, id: string): Promise<string | null> {
+  return invoke<string | null>("read_plugin_data", { rootPath, id });
+}
+
+export async function writePluginData(rootPath: string, id: string, data: string): Promise<void> {
+  return invoke("write_plugin_data", { rootPath, id, data });
+}
+
+export async function listNotes(rootPath: string): Promise<NoteInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<NoteInfo[]>("list_notes", { rootPath });
 }
 
 /** Returns the note's current content, or null when the file no longer exists. */
@@ -784,7 +881,77 @@ export async function clearGithubToken(): Promise<VaultInfo> {
   return invoke<VaultInfo>("clear_github_token");
 }
 
-export async function syncVaultNow(targetDir?: string | null): Promise<SyncResult> {
+export interface FileChange {
+  path: string;
+  kind: "added" | "modified" | "deleted";
+}
+
+export interface RepoStatus {
+  branch: string;
+  /** Edits since the last commit */
+  changes: FileChange[];
+}
+
+export interface GitCommit {
+  id: string;
+  parent: string | null;
+  message: string;
+  author: string;
+  /** Seconds since 1970 */
+  time: number;
+  pushed: boolean;
+}
+
+export interface CommitRange {
+  from: string | null;
+  to: string;
+}
+
+/** `null` where the file does not exist; its text is `null` when it is not text. */
+export interface FileVersions {
+  before: { text: string | null } | null;
+  after: { text: string | null } | null;
+}
+
+export const gitStatus = (targetDir: string | null): Promise<RepoStatus> =>
+  invoke("git_status", { targetDir });
+
+export const gitHistory = (
+  targetDir: string | null,
+  path: string | null,
+  skip: number,
+): Promise<GitCommit[]> => invoke("git_history", { targetDir, path, skip });
+
+export const gitCommitFiles = (
+  targetDir: string | null,
+  range: CommitRange,
+): Promise<FileChange[]> => invoke("git_commit_files", { targetDir, range });
+
+/** A file before and after a commit, or without one the last commit and now. */
+export const gitCompare = (
+  targetDir: string | null,
+  path: string,
+  range: CommitRange | null,
+): Promise<FileVersions> => invoke("git_compare", { targetDir, path, range });
+
+export const gitDiscard = (targetDir: string | null, path: string): Promise<void> =>
+  invoke("git_discard", { targetDir, path });
+
+/** `refresh` asks GitHub first. */
+export const gitBranches = (targetDir: string | null, refresh: boolean): Promise<string[]> =>
+  invoke("git_branches", { targetDir, refresh });
+
+/** Commits what is there, changes to another branch and syncs that. */
+export const switchBranch = (
+  targetDir: string | null,
+  name: string,
+  create: boolean,
+): Promise<SyncResult> => invoke("switch_branch", { targetDir, name, create });
+
+export async function syncVaultNow(
+  targetDir?: string | null,
+  message?: string,
+): Promise<SyncResult> {
   if (!isTauriRuntime()) {
     return {
       pulled: 0,
@@ -797,5 +964,5 @@ export async function syncVaultNow(targetDir?: string | null): Promise<SyncResul
       message: "Up to date",
     };
   }
-  return invoke<SyncResult>("sync_vault_now", { targetDir: targetDir ?? null });
+  return invoke<SyncResult>("sync_vault_now", { targetDir: targetDir ?? null, message: message ?? null });
 }

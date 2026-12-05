@@ -1,0 +1,8 @@
+{
+  "id": "sketch",
+  "name": "Sketch",
+  "version": "1.0.0",
+  "description": "A canvas to draw on, kept in the vault",
+  "api": 1,
+  "permissions": []
+}

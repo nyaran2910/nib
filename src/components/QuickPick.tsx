@@ -1,8 +1,13 @@
+import { Plus } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
+import type { QuickPickItem } from "../state/noteCommands";
 import type { WindowStore } from "../state/store";
 import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { createPresence } from "../utils/presence";
+
+/** ID of the item that makes a new one of what was typed */
+const CREATE = "\0create";
 
 /** One-off list to choose from, opened with `store.setQuickPick`. */
 export function QuickPick(props: { store: WindowStore }) {
@@ -15,12 +20,17 @@ export function QuickPick(props: { store: WindowStore }) {
     null,
   );
 
-  const matches = createMemo(() => {
-    const words = query().trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return (request()?.items ?? []).filter((item) => {
+  const matches = createMemo<QuickPickItem[]>(() => {
+    const typed = query().trim();
+    const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+    const all = request()?.items ?? [];
+    const found = all.filter((item) => {
       const text = `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`.toLowerCase();
       return words.every((word) => text.includes(word));
     });
+    const create = request()?.create;
+    if (!create || !typed || all.some((item) => item.id === typed)) return found;
+    return [...found, { id: CREATE, label: create.label(typed), icon: () => <Plus size={14} /> }];
   });
 
   const close = () => {
@@ -29,10 +39,11 @@ export function QuickPick(props: { store: WindowStore }) {
   };
   const cursor = createListCursor(props.store.keymap, () => matches().length, close);
   const choose = (id: string | undefined) => {
-    const pick = request()?.onPick;
-    if (!id || !pick) return;
+    const asked = request();
+    if (!id || !asked) return;
     props.store.setQuickPick(null);
-    pick(id);
+    if (id === CREATE) asked.create?.run(query().trim());
+    else asked.onPick(id);
   };
 
   createEffect(() => {

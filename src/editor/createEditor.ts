@@ -1,4 +1,11 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+  redoDepth,
+  undoDepth,
+} from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import {
   HighlightStyle,
@@ -25,7 +32,7 @@ import type { AppConfig, LineNumberMode, StorageConfig } from "../state/ipc";
 import { activePreset } from "../keymap/resolve";
 import { pluginRegistry } from "../plugins/registry";
 import { isMobileUI } from "../utils/longPress";
-import { createImagePasteExtension } from "./imagePaste";
+import { createImagePasteExtension, insertImages } from "./imagePaste";
 import { createRenderMarkdownExtension, externalEdit } from "./renderMarkdown";
 import { createMacEmacsInsertKeymap, createVimExtension, type VimModeLabel } from "./vimExtension";
 
@@ -34,6 +41,8 @@ export interface CursorMetrics {
   col: number;
   words: number;
   chars: number;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 export interface NibEditorController {
@@ -44,6 +53,7 @@ export interface NibEditorController {
   applyConfig: (config: AppConfig) => void;
   syncPlugins: () => void;
   syncReadOnly: () => void;
+  insertImages: (files: File[]) => Promise<void>;
   destroy: () => void;
 }
 
@@ -163,6 +173,8 @@ function computeMetrics(state: EditorState): CursorMetrics {
     col: pos - line.from + 1,
     words,
     chars: text.length,
+    canUndo: undoDepth(state) > 0,
+    canRedo: redoDepth(state) > 0,
   };
 }
 
@@ -289,6 +301,13 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     }
   };
 
+  const imageOptions = {
+    getStorageConfig: params.getStorageConfig,
+    getActiveFilePath: params.getActiveFilePath,
+    getRootDir: params.getRootDir,
+    onStatus: params.onStatus,
+  };
+
   const buildExtensions = (cfg: AppConfig): Extension[] => [
     emacsCompartment.of(makeEmacsExt(cfg)),
     vimCompartment.of(makeVimExt(cfg)),
@@ -300,12 +319,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     syntaxHighlighting(nibHighlightStyle),
     languageCompartment.of(isCurrentMarkdown() ? makeMarkdownLangExt() : []),
     renderMdCompartment.of(makeRenderMdExt(cfg)),
-    createImagePasteExtension({
-      getStorageConfig: params.getStorageConfig,
-      getActiveFilePath: params.getActiveFilePath,
-      getRootDir: params.getRootDir,
-      onStatus: params.onStatus,
-    }),
+    createImagePasteExtension(imageOptions),
     lineNumbersCompartment.of(isMobileUI() ? [] : makeLineNumbersExt(cfg.editor.line_number_mode)),
     indentCompartment.of(indentUnit.of(" ".repeat(Math.max(1, cfg.editor.tab_size)))),
     Prec.low(keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab])),
@@ -477,6 +491,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         view.dispatch({ effects });
       }
     },
+    insertImages: (files) => insertImages(files, view, imageOptions),
     syncReadOnly() {
       view.dispatch({ effects: readOnlyCompartment.reconfigure(makeReadOnlyExt()) });
     },

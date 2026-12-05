@@ -20,6 +20,8 @@ export interface QuickPickRequest {
   placeholder: string;
   items: QuickPickItem[];
   onPick: (id: string) => void;
+  /** Offers what was typed as a new item */
+  create?: { label: (name: string) => string; run: (name: string) => void };
 }
 
 interface Workspace {
@@ -55,6 +57,16 @@ export function createNoteCommands(ws: Workspace) {
     else ws.showToast(t("No note is open"));
   };
 
+  /** Replaces a note's text, through its tab when it is open. False when there is no such note. */
+  const replaceText = async (path: string, next: string): Promise<boolean> => {
+    const open = ws.editors().find((tab) => tab.path === path && !tab.missing);
+    if (!open) return writeNote(path, next);
+    ws.changeNote(next, open.id);
+    const changed = ws.editors().find((tab) => tab.id === open.id);
+    if (changed) await ws.saveNote(changed, true);
+    return true;
+  };
+
   const setArchived = async (paths: string[], archived: boolean): Promise<void> => {
     const notes = paths.filter((path) => /\.(md|markdown|mdx)$/i.test(path));
     try {
@@ -62,14 +74,7 @@ export function createNoteCommands(ws: Workspace) {
         const open = ws.editors().find((tab) => tab.path === path && !tab.missing);
         const text = open ? (open.content ?? "") : await rereadNote(path);
         if (text === null || hasTag(text, ARCHIVE_TAG) === archived) continue;
-        const next = withTag(text, ARCHIVE_TAG, archived);
-        if (!open) {
-          await writeNote(path, next);
-          continue;
-        }
-        ws.changeNote(next, open.id);
-        const changed = ws.editors().find((tab) => tab.id === open.id);
-        if (changed) await ws.saveNote(changed, true);
+        await replaceText(path, withTag(text, ARCHIVE_TAG, archived));
       }
       if (notes.length > 0) ws.showToast(archived ? t("Archived") : t("Unarchived"));
     } catch (err) {
@@ -80,6 +85,7 @@ export function createNoteCommands(ws: Workspace) {
 
   return {
     setArchived,
+    replaceText,
     toggleArchived: withNote((path, note) =>
       setArchived([path], !hasTag(note.content ?? "", ARCHIVE_TAG)),
     ),

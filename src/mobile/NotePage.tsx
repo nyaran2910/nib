@@ -1,6 +1,6 @@
 import { For, Match, Switch, createMemo, onMount } from "solid-js";
-import { t } from "../i18n";
-import type { ContainerTab } from "../state/store";
+import { StartPage } from "../components/StartPage";
+import type { ContainerTab, WindowStore } from "../state/store";
 
 /**
  * A note as a still page the size of the screen: for the tab overview and for sliding between
@@ -94,7 +94,7 @@ function SnapshotPage(props: { snapshot: Snapshot }) {
   return <div class="nib-page-snapshot nib-editor-container" ref={host} />;
 }
 
-export function NotePage(props: { tab: ContainerTab }) {
+export function NotePage(props: { store: WindowStore; tab: ContainerTab }) {
   const snapshot = () => {
     const found = snapshots.get(props.tab.id);
     return found?.content === props.tab.content ? found : undefined;
@@ -103,7 +103,7 @@ export function NotePage(props: { tab: ContainerTab }) {
     <div class="nib-page" aria-hidden="true" inert>
       <Switch fallback={<DrawnPage title={props.tab.title} content={props.tab.content ?? ""} />}>
         <Match when={props.tab.isBlank}>
-          <div class="nib-page-blank">{t("New tab")}</div>
+          <StartPage store={props.store} tabId={props.tab.id} />
         </Match>
         <Match when={snapshot()} keyed>
           {(found) => <SnapshotPage snapshot={found} />}

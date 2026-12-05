@@ -1,3 +1,4 @@
+import { FilePlus } from "lucide-solid";
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   listTags,
@@ -108,6 +109,12 @@ export function SearchModal(props: { store: WindowStore }) {
     props.store.focusEditor();
   };
 
+  const createFromQuery = async () => {
+    // Opened first, so on phones the keyboard passes from this field straight to the note
+    await props.store.createNoteNamed(query());
+    props.store.setSearchModalOpen(false);
+  };
+
   const openHit = async (hit: SearchHit) => {
     props.store.setSearchModalOpen(false);
     await props.store.openFile(hit.path, hit.line);
@@ -128,7 +135,9 @@ export function SearchModal(props: { store: WindowStore }) {
       e.preventDefault();
       if (resultsStale()) return;
       const chosen = results()[cursor.index()];
-      if (chosen) {
+      if (!chosen && query().trim()) {
+        void createFromQuery();
+      } else if (chosen) {
         void openHit(chosen);
       }
     }
@@ -211,6 +220,15 @@ export function SearchModal(props: { store: WindowStore }) {
                 )}
               </For>
             </div>
+          </Show>
+
+          <Show when={props.store.rootDir()}>
+            <button type="button" class="nib-search-create" onClick={() => void createFromQuery()}>
+              <FilePlus size={props.store.isMobile() ? 19 : 14} />
+              <span>
+                {query().trim() ? t("Create “{name}”", { name: query().trim() }) : t("New Note")}
+              </span>
+            </button>
           </Show>
 
           <div class="nib-palette-list" ref={cursor.listRef}>
