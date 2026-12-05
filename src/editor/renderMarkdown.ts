@@ -197,17 +197,30 @@ class ImagePreviewWidget extends WidgetType {
     readonly alt: string,
     readonly activeFilePath: string | null,
     readonly rootDir: string | null,
+    /** Set when the picture takes the place of its line: a click there puts the cursor here */
+    readonly editPos: number | null = null,
   ) {
     super();
   }
 
   eq(other: ImagePreviewWidget): boolean {
-    return this.src === other.src && this.alt === other.alt;
+    return this.src === other.src && this.alt === other.alt && this.editPos === other.editPos;
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const wrapper = document.createElement("div");
-    wrapper.className = "cm-rm-image-widget";
+    const { editPos } = this;
+    // In place of a line it has to stay inline: a block inside the line would leave an empty row
+    // above and below it
+    const wrapper: HTMLElement = document.createElement(editPos === null ? "div" : "span");
+    wrapper.className = editPos === null ? "cm-rm-image-widget" : "cm-rm-image-widget is-line";
+    if (editPos !== null) {
+      wrapper.addEventListener("click", (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+        if (!view.state.selection.main.empty) return;
+        view.dispatch({ selection: { anchor: Math.min(editPos, view.state.doc.length) } });
+        view.focus();
+      });
+    }
 
     const img = document.createElement("img");
     img.src = this.src;
@@ -271,6 +284,9 @@ class ImagePreviewWidget extends WidgetType {
 }
 
 const IMAGE_REGEX = /!\[([^\]]*)\]\(([^)"\n]+?)(?:\s+"[^"]*")?\)/g;
+/** A line with one picture and nothing else, which the picture takes the place of */
+const IMAGE_LINE_REGEX = /^\s*!\[([^\]]*)\]\(([^)"\n]+?)(?:\s+"[^"]*")?\)\s*$/;
+export const isImageLine = (text: string): boolean => IMAGE_LINE_REGEX.test(text);
 const INLINE_TAG_REGEX = /(^|\s)(#[A-Za-z0-9_\-/]+)/g;
 const STANDALONE_BLOCK_MATH_REGEX = /^\$\$(.+?)\$\$$/;
 const DISPLAY_INLINE_MATH_REGEX = /\$\$([^$\n]+?)\$\$/g;
@@ -317,20 +333,61 @@ function getFencedCodeLines(state: EditorState, maxLine: number): Set<number> {
   return out;
 }
 
+interface ImagePreviews {
+  decorations: DecorationSet;
+  /** Lines holding nothing but a picture */
+  imageLines: number[];
+  /** Which of those show the picture in place of their text, i.e. have no cursor */
+  replaced: string;
+}
+
+const replacedImageLines = (state: EditorState, imageLines: number[]): string => {
+  const active = getActiveLines(state);
+  return imageLines.filter((ln) => !active.has(ln)).join(",");
+};
+
+/**
+ * Pictures. One alone on its line is drawn in place of the line, until the cursor comes to it;
+ * the Markdown then shows with the picture under it, as it does for pictures among other text.
+ */
 function createImagePreviewField(
   getActiveFilePath: () => string | null,
   getRootDir: () => string | null,
-): StateField<DecorationSet> {
-  const build = (state: EditorState): DecorationSet => {
+): StateField<ImagePreviews> {
+  const build = (state: EditorState): ImagePreviews => {
     const builder = new RangeSetBuilder<Decoration>();
     const activeFile = getActiveFilePath();
     const rootDir = getRootDir();
     const fmEnd = getFrontmatterEndLine(state);
     const fencedLines = getFencedCodeLines(state, state.doc.lines);
+    const activeLines = getActiveLines(state);
+    const imageLines: number[] = [];
 
     for (let lineNo = Math.max(1, fmEnd + 1); lineNo <= state.doc.lines; lineNo++) {
       if (fencedLines.has(lineNo)) continue;
       const line = state.doc.line(lineNo);
+      const alone = IMAGE_LINE_REGEX.exec(line.text);
+      const aloneSrc = alone?.[2].trim();
+      if (alone && aloneSrc) {
+        imageLines.push(lineNo);
+        if (!activeLines.has(lineNo)) {
+          builder.add(
+            line.from,
+            line.to,
+            Decoration.replace({
+              widget: new ImagePreviewWidget(
+                resolveImageSrc(aloneSrc, activeFile, rootDir),
+                aloneSrc,
+                alone[1] ?? "",
+                activeFile,
+                rootDir,
+                line.to,
+              ),
+            }),
+          );
+          continue;
+        }
+      }
       IMAGE_REGEX.lastIndex = 0;
       let match: RegExpExecArray | null;
       while ((match = IMAGE_REGEX.exec(line.text)) !== null) {
@@ -350,17 +407,23 @@ function createImagePreviewField(
       }
     }
 
-    return builder.finish();
+    return {
+      decorations: builder.finish(),
+      imageLines,
+      replaced: imageLines.filter((ln) => !activeLines.has(ln)).join(","),
+    };
   };
 
-  return StateField.define<DecorationSet>({
-    create(state) {
-      return build(state);
+  return StateField.define<ImagePreviews>({
+    create: build,
+    update(previews, tr) {
+      if (tr.docChanged) return build(tr.state);
+      // Moving the cursor only matters when it reaches or leaves a picture's line
+      if (!activeLinesMayChange(tr)) return previews;
+      const replaced = replacedImageLines(tr.state, previews.imageLines);
+      return replaced === previews.replaced ? previews : build(tr.state);
     },
-    update(decos, tr) {
-      return tr.docChanged ? build(tr.state) : decos;
-    },
-    provide: (f) => EditorView.decorations.from(f),
+    provide: (f) => EditorView.decorations.from(f, (previews) => previews.decorations),
   });
 }
 
@@ -608,9 +671,12 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
         // Active cursor line stays raw Markdown
         if (activeLines.has(startLine.number)) return;
 
-        // Hide raw ![alt](url) markdown syntax on inactive lines (both rich & minimal)
+        // Hide raw ![alt](url) markdown syntax on inactive lines (both rich & minimal). A picture
+        // alone on its line takes the place of the whole line instead.
         if (node.name === "Image") {
-          items.push({ from: node.from, to: node.to, deco: Decoration.replace({}) });
+          if (!isImageLine(startLine.text)) {
+            items.push({ from: node.from, to: node.to, deco: Decoration.replace({}) });
+          }
           return false;
         }
 

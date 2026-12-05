@@ -60,13 +60,27 @@ export interface UiVisibilityConfig {
 
 export interface KeyOverride {
   keys: string[];
-  when?: string | null;
 }
 
+/** The keys of one panel or container */
+export interface ScopeKeymap {
+  /** A container's own preset; absent to use the global one */
+  preset?: NibKeymapPreset | string;
+  /** Whether global keys work here too (absent: they do) */
+  follow_global?: boolean;
+  /** Command ID -> its keys here */
+  bindings?: Record<string, KeyOverride>;
+}
+
+/** Global keys, then the keys of each panel and container: see `src/keymap/resolve.ts` */
 export interface KeymapConfig {
   preset: NibKeymapPreset | string;
-  /** Command ID -> its keys instead of the preset's */
+  /** Global keys: command ID -> its keys instead of the preset's */
   bindings: Record<string, KeyOverride>;
+  /** "center" | "left" | "right" | "bottom" */
+  panels?: Record<string, ScopeKeymap>;
+  /** Container kind -> its preset and keys */
+  containers?: Record<string, ScopeKeymap>;
 }
 
 export interface ContainerState {
@@ -274,7 +288,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   startup_behavior: "close_window",
   language: "system",
   editor: {
-    vim_mode: false,
+    vim_mode: true,
     render_mode: "rich",
     line_number_mode: "off",
     editor_width: "centered",
@@ -354,7 +368,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     ],
   },
   containers: {},
-  keymap: { preset: "default", bindings: {} },
+  keymap: { preset: "hybrid", bindings: {} },
   storage: {
     provider: "local_folder",
     local_images_dir: "images",

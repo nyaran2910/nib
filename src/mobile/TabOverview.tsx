@@ -7,6 +7,7 @@ import type { ContainerTab, WindowStore } from "../state/store";
 import { areAnimationsEnabled, createLongPress } from "../utils/longPress";
 import { rearrange } from "../utils/rearrange";
 import { NotePage, captureNote, forgetNote } from "./NotePage";
+import { overviewPull } from "./overviewPull";
 import { Segments } from "./Segments";
 
 const ZOOM_MS = 400;
@@ -122,6 +123,11 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
   const [searching, setSearching] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [recent, setRecent] = createSignal<ContainerTab[]>([]);
+  /** How far the page has been pulled up from the bar, while it is */
+  const [pullProgress, setPullProgress] = createSignal<number | null>(null);
+  let unmountTimer: number | undefined;
+  /** The active card has been scrolled into view for the pull */
+  let pullReady = false;
 
   const matches = (tab: ContainerTab) =>
     `${tab.title}\n${tab.content ?? ""}`.toLowerCase().includes(query().trim().toLowerCase());
@@ -144,24 +150,37 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     onCleanup(() => window.removeEventListener("resize", fitPages));
   });
 
+  /** Where a card has to be to lie exactly over the page at `from`, measured without moving it. */
+  const cardOver = (el: HTMLElement, from: { left: number; top: number; width: number }) => {
+    el.style.transform = "";
+    const still = el.querySelector(".nib-page")?.getBoundingClientRect();
+    if (!still) return null;
+    const card = el.getBoundingClientRect();
+    const larger = from.width / card.width;
+    // The card leaves out the top of the page
+    const crop = (card.top - still.top) * larger;
+    const transform = `translate3d(${from.left - card.left}px, ${from.top + crop - card.top}px, 0) scale(${larger.toFixed(5)})`;
+    return { card, still, transform };
+  };
+
   /**
    * Moves a card between its place in the grid and the page it stands for. The page itself makes the
    * same movement underneath: the card leaves out its top and bottom, which fade instead of vanishing.
    */
   const zoom = async (el: HTMLElement, direction: "in" | "out", onStart: () => void) => {
     const page = props.page();
-    const still = el.querySelector(".nib-page")?.getBoundingClientRect();
-    if (!page || !still) return onStart();
-    const card = el.getBoundingClientRect();
     const full = { width: window.innerWidth, left: 0, top: 0 };
     // Pulled up by the finger, the page is smaller and higher already
-    const from = direction === "in" ? page.getBoundingClientRect() : full;
+    const from = direction === "in" && page ? page.getBoundingClientRect() : full;
+    // A card that followed the finger is a layer of its own already
+    const ready = el.classList.contains("is-zooming");
+    const over = page && cardOver(el, from);
+    if (!page || !over) return onStart();
+    const { card, still } = over;
     const place = (left: number, top: number, scale: number) => ({
       transform: `translate3d(${left}px, ${top}px, 0) scale(${scale.toFixed(5)})`,
     });
-    const larger = from.width / card.width;
-    const crop = (card.top - still.top) * larger;
-    const cardAway = place(from.left - card.left, from.top + crop - card.top, larger);
+    const cardAway = { transform: over.transform };
     const pageAway = place(card.left, still.top, card.width / full.width);
     const cardPath = [cardAway, { transform: "none" }];
     const pagePath = [place(from.left, from.top, from.width / full.width), pageAway];
@@ -172,8 +191,10 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     el.classList.add("is-zooming");
     page.style.willChange = "transform";
     if (direction === "in") el.style.transform = cardAway.transform;
-    await nextFrame();
-    await nextFrame();
+    if (!ready) {
+      await nextFrame();
+      await nextFrame();
+    }
     el.style.transform = "";
     onStart();
     page.style.transition = "none";
@@ -198,21 +219,74 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
   };
 
   const open = async () => {
-    setView("tabs");
-    setQuery("");
-    setSearching(false);
-    captureNote(props.store.activeEditorContainer());
-    setMounted(true);
-    // Called from an effect, where Solid only draws the cards once that has returned
-    await Promise.resolve();
-    if (!props.store.mobileTabsOpen()) return setMounted(false);
-    fitPages();
+    window.clearTimeout(unmountTimer);
+    // Drawn already while the page was pulled up, with the card over it
+    const prepared = mounted() && pullReady;
+    if (!prepared) {
+      setView("tabs");
+      setQuery("");
+      setSearching(false);
+      captureNote(props.store.activeEditorContainer());
+      setMounted(true);
+      // Called from an effect, where Solid only draws the cards once that has returned
+      await Promise.resolve();
+      if (!props.store.mobileTabsOpen()) return setMounted(false);
+      fitPages();
+    }
     const active = card(props.store.activeEditorId());
-    active?.scrollIntoView({ block: "center" });
-    if (active && areAnimationsEnabled()) await zoom(active, "in", () => setShown(true));
-    else setShown(true);
+    if (!prepared) active?.scrollIntoView({ block: "center" });
+    const show = () => {
+      setShown(true);
+      setPullProgress(null);
+    };
+    if (active && areAnimationsEnabled()) await zoom(active, "in", show);
+    else show();
     if (props.store.mobileTabsOpen()) resetPage();
   };
+
+  // While the page is pulled up, the overview is drawn around it and its card lies over it
+  createEffect(
+    on(
+      overviewPull,
+      (pull) => {
+        if (props.store.mobileTabsOpen() || !areAnimationsEnabled()) return;
+        window.clearTimeout(unmountTimer);
+        if (pull) {
+          if (!mounted()) {
+            setView("tabs");
+            setQuery("");
+            setSearching(false);
+            setMounted(true);
+            return;
+          }
+          const el = card(props.store.activeEditorId());
+          if (!el) return;
+          if (!pullReady) {
+            fitPages();
+            el.scrollIntoView({ block: "center" });
+            pullReady = true;
+          }
+          const over = cardOver(el, pull.rect);
+          if (!over) return;
+          el.classList.add("is-zooming");
+          el.style.transform = over.transform;
+          setPullProgress(pull.progress);
+          return;
+        }
+        // Let go without opening: the page goes back, and the overview away
+        const el = card(props.store.activeEditorId());
+        el?.classList.remove("is-zooming");
+        if (el) el.style.transform = "";
+        setPullProgress(null);
+        unmountTimer = window.setTimeout(() => {
+          if (props.store.mobileTabsOpen() || overviewPull()) return;
+          pullReady = false;
+          setMounted(false);
+        }, 360);
+      },
+      { defer: true },
+    ),
+  );
 
   const close = async () => {
     resetPage();
@@ -226,7 +300,10 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
       leave();
       if (areAnimationsEnabled()) await wait(320);
     }
-    if (!props.store.mobileTabsOpen()) setMounted(false);
+    if (!props.store.mobileTabsOpen()) {
+      pullReady = false;
+      setMounted(false);
+    }
   };
 
   createEffect(
@@ -346,7 +423,12 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
 
   return (
     <Show when={mounted()}>
-      <div class={`nib-overview ${shown() ? "is-shown" : ""}`} role="dialog" aria-label={t("Tabs")}>
+      <div
+        class={`nib-overview ${shown() ? "is-shown" : ""} ${pullProgress() !== null && !shown() ? "is-pulling" : ""}`}
+        style={{ "--nib-pull": String(pullProgress() ?? 0) }}
+        role="dialog"
+        aria-label={t("Tabs")}
+      >
         <div class="nib-overview-top">
           <Show
             when={searching()}

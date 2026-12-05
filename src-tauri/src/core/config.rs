@@ -3,14 +3,50 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Keyboard setup: a preset plus the user's own changes to it.
+/// Keyboard setup in three layers: global keys, then the keys of each panel and of each container.
+/// Where the focus is, the container's keys come first, then its panel's, then the global ones.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeymapConfig {
-    /// "default" | "hybrid" | "vim" | "emacs"; empty in configs older than presets
+    /// "hybrid" | "vim" | "emacs"; empty in configs older than presets
     pub preset: String,
-    /// Command ID (e.g. "nib:save", "explorer:open") -> its keys instead of the preset's
+    /// Global keys: command ID (e.g. "nib:save") -> its keys instead of the preset's
     pub bindings: BTreeMap<String, KeyOverride>,
+    /// "center" | "left" | "right" | "bottom" -> keys that apply while the focus is in that panel
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub panels: BTreeMap<String, ScopeKeymap>,
+    /// Container kind (e.g. "explorer", "editor") -> its preset and keys
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub containers: BTreeMap<String, ScopeKeymap>,
+}
+
+/// The keys of one panel or container.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScopeKeymap {
+    /// A container's own preset; empty to use the global one
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    /// Whether global keys work here too, after this scope's own
+    #[serde(skip_serializing_if = "is_true")]
+    pub follow_global: bool,
+    /// Command ID -> its keys here: a container's own actions, or any global command bound locally
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, KeyOverride>,
+}
+
+impl Default for ScopeKeymap {
+    fn default() -> Self {
+        Self {
+            preset: String::new(),
+            follow_global: true,
+            bindings: BTreeMap::new(),
+        }
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -18,9 +54,6 @@ pub struct KeymapConfig {
 pub struct KeyOverride {
     /// Key sequences such as "Mod-s", "Ctrl-x Ctrl-s" or "g g"; empty unbinds the command
     pub keys: Vec<String>,
-    /// Where the keys apply, e.g. "editor" or "!editor"; omitted to keep the command's own rule
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
 }
 
 impl KeyOverride {
@@ -31,7 +64,6 @@ impl KeyOverride {
                 .map(String::from)
                 .into_iter()
                 .collect(),
-            when: None,
         }
     }
 }
@@ -368,7 +400,8 @@ pub struct ConfigPathsInfo {
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
-            vim_mode: false,
+            // The default hybrid preset edits notes the Vim way; phones never do
+            vim_mode: true,
             render_mode: "rich".to_string(),
             line_number_mode: "off".to_string(),
             editor_width: "centered".to_string(),
@@ -434,6 +467,8 @@ impl Default for StorageConfig {
 
 /// The only keybindings that existed before presets. Configs from then list every one of them, so
 /// anything that differs is a change the user made.
+const KEYMAP_PRESETS: &[&str] = &["hybrid", "vim", "emacs"];
+
 const LEGACY_KEYBINDINGS: &[(&str, &str)] = &[
     ("nib:save", "Mod-s"),
     ("nib:new-note", "Mod-n"),
@@ -493,6 +528,7 @@ impl Default for AppConfig {
 
 impl AppConfig {
     /// Before presets there was one keymap: Vim with Emacs-style Ctrl keys, now called "hybrid".
+    /// Containers then kept their preset as `keymap` among their settings, next to `keys_first`.
     fn migrate_keymap(&mut self) {
         for (id, keys) in self.keybindings.take().unwrap_or_default() {
             let unchanged = LEGACY_KEYBINDINGS
@@ -505,17 +541,26 @@ impl AppConfig {
                     .or_insert_with(|| KeyOverride::from_legacy(&keys));
             }
         }
-        if !self.keymap.preset.is_empty() {
-            return;
-        }
-        self.keymap.preset = "hybrid".to_string();
-        for settings in self.containers.values_mut() {
+        let legacy = self.keymap.preset.is_empty();
+        for (kind, settings) in self.containers.iter_mut() {
             let preset = match settings.remove("keymap_mode") {
-                Some(mode) if mode == "emacs" => "emacs",
-                Some(mode) if mode == "standard" => "default",
-                _ => continue,
+                Some(mode) if legacy && mode == "emacs" => Some("emacs".to_string()),
+                _ => settings
+                    .remove("keymap")
+                    .and_then(|v| v.as_str().map(String::from)),
             };
-            settings.insert("keymap".to_string(), preset.into());
+            settings.remove("keys_first");
+            if let Some(preset) = preset.filter(|p| KEYMAP_PRESETS.contains(&p.as_str())) {
+                let scope = self.keymap.containers.entry(kind.clone()).or_default();
+                if scope.preset.is_empty() {
+                    scope.preset = preset;
+                }
+            }
+        }
+        self.containers.retain(|_, settings| !settings.is_empty());
+        // "default" (mouse and Cmd keys only) went away; the default is now the hybrid preset
+        if !KEYMAP_PRESETS.contains(&self.keymap.preset.as_str()) {
+            self.keymap.preset = "hybrid".to_string();
         }
     }
 
@@ -664,7 +709,7 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
             .map_err(|e| format!("Failed to parse global config TOML: {e}"))?
     } else {
         let mut fresh = AppConfig::default();
-        fresh.keymap.preset = "default".to_string();
+        fresh.keymap.preset = "hybrid".to_string();
         let _ = save_global_config(&fresh);
         fresh
     };
@@ -1000,7 +1045,10 @@ mod tests {
         let explorer = &cfg.containers["explorer"];
         assert!(!explorer.contains_key("keymap_mode") && !explorer.contains_key("keymap"));
         assert_eq!(explorer["hidden_paths"][1], "日本語/メモ.md");
-        assert_eq!(cfg.containers["properties"]["keymap"], "default");
+        // The old "vim" and "standard" modes follow the app's preset
+        assert!(cfg.keymap.containers.is_empty());
+        assert!(!cfg.containers.contains_key("properties"));
+        assert!(!cfg.keymap.containers.contains_key("properties"));
         let plugin = &cfg.containers["my-plugin:view"];
         assert_eq!(plugin["depth"], 3);
         assert_eq!(plugin["ratio"], 0.5);
@@ -1029,6 +1077,59 @@ mod tests {
         again.migrate_keymap();
         assert_eq!(again.keymap.bindings, cfg.keymap.bindings);
         assert_eq!(again.keymap.preset, "hybrid");
+    }
+
+    #[test]
+    fn container_keys_move_into_the_keymap() {
+        let mut cfg: AppConfig = toml::from_str(
+            r#"
+            [keymap]
+            preset = "default"
+
+            [keymap.bindings."nib:save"]
+            keys = ["Mod-s"]
+            when = "editor"
+
+            [containers.explorer]
+            keymap = "vim"
+            keys_first = false
+            sort = "name"
+
+            [containers.git]
+            keymap = "default"
+            "#,
+        )
+        .expect("parse");
+        cfg.migrate_keymap();
+        assert_eq!(cfg.keymap.preset, "hybrid");
+        assert_eq!(cfg.keymap.containers["explorer"].preset, "vim");
+        assert!(cfg.keymap.containers["explorer"].follow_global);
+        assert!(!cfg.keymap.containers.contains_key("git"));
+        assert_eq!(cfg.containers["explorer"].len(), 1);
+        assert!(!cfg.containers.contains_key("git"));
+
+        let saved = toml::to_string_pretty(&cfg).expect("serialize");
+        assert!(!saved.contains("when") && !saved.contains("follow_global"));
+        let mut again: AppConfig = toml::from_str(&saved).expect("reparse");
+        again.migrate_keymap();
+        assert_eq!(again.keymap.containers, cfg.keymap.containers);
+        assert_eq!(again.keymap.bindings["nib:save"].keys, ["Mod-s"]);
+
+        let scoped: AppConfig = toml::from_str(
+            r#"
+            [keymap.panels.bottom]
+            follow_global = false
+
+            [keymap.panels.bottom.bindings."nib:toggle-bottom-panel"]
+            keys = ["q"]
+            "#,
+        )
+        .expect("parse");
+        let bottom = &scoped.keymap.panels["bottom"];
+        assert!(!bottom.follow_global && bottom.preset.is_empty());
+        assert_eq!(bottom.bindings["nib:toggle-bottom-panel"].keys, ["q"]);
+        let saved = toml::to_string_pretty(&scoped).expect("serialize");
+        assert!(saved.contains("follow_global = false"), "{saved}");
     }
 
     #[test]

@@ -781,6 +781,14 @@ html[data-platform="mobile"] .cm-rm-embed-edit {
   padding: 8px 0 12px;
 }
 
+.cm-rm-image-widget.is-line {
+  display: inline-block;
+  width: 100%;
+  box-sizing: border-box;
+  vertical-align: top;
+  cursor: text;
+}
+
 .cm-rm-image-widget img {
   max-width: 100%;
   max-height: 460px;

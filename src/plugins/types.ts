@@ -12,7 +12,7 @@ export interface NibPluginManifest {
   main: string;
 }
 
-export type NibKeymapPreset = "default" | "hybrid" | "vim" | "emacs";
+export type NibKeymapPreset = "hybrid" | "vim" | "emacs";
 
 /** One key sequence ("Mod-s", "Ctrl-x Ctrl-s", "g g") or several, for every preset or per preset. */
 export type NibKeys = string | string[];
@@ -26,7 +26,12 @@ export interface NibCommand {
   defaultKeybinding?: string;
   /** Keys per preset, in addition to `defaultKeybinding` */
   keys?: NibPresetKeys;
-  /** Where the keys apply, e.g. "editor", "!input" or "vim.normal || explorer" */
+  /**
+   * The container whose keys hold this command's keys, e.g. "editor": they then work only
+   * while it has the focus. Without it the keys are global.
+   */
+  scope?: string;
+  /** A further condition for the keys, e.g. "vim.normal" or "!input" */
   when?: string;
   /** Set for actions of a container: they only run while that container has the focus */
   container?: string;

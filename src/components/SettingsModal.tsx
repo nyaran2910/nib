@@ -15,11 +15,10 @@ import {
 } from "lucide-solid";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { ContainerSettings, containerSettingsText } from "../containers/ContainerSettings";
-import { commandCatalog } from "../containers/catalog";
 import { LANGUAGES, language, t } from "../i18n";
 import { describeSync, translateError } from "../i18n/messages";
-import { KeybindList, matchesCommandQuery } from "../keymap/KeybindList";
-import { PresetPicker } from "../keymap/PresetPicker";
+import { KeymapSettings, keymapMatches } from "../keymap/KeymapSettings";
+import type { KeyScope } from "../keymap/resolve";
 import {
   DEFAULT_CONFIG,
   pickFolderDialog,
@@ -113,7 +112,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
   const [r2AccessKey, setR2AccessKey] = createSignal("");
   const [r2SecretKey, setR2SecretKey] = createSignal("");
   const [credMessage, setCredMessage] = createSignal<string | null>(null);
-  const [keybindFilter, setKeybindFilter] = createSignal("");
+  const [keyScope, setKeyScope] = createSignal<KeyScope | null>(null);
 
   // Device-local Vault & Sync draft state (stored in state.json / credentials.json, never in config.toml)
   const [vaultMode, setVaultMode] = createSignal<VaultMode>("local");
@@ -137,7 +136,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
       setPane("nav");
       setFocusedRowIdx(0);
       setDirDropdownOpen(false);
-      setKeybindFilter("");
+      setKeyScope(null);
       setR2AccessKey("");
       setR2SecretKey("");
       setCredMessage(null);
@@ -189,9 +188,6 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
   const rowMatches = (text: string) => isSearching() && text.toLowerCase().includes(qLower());
   const closeWindowKeys = () => formatShortcutInline(props.store.keymap.keyOf("nib:close-window"));
 
-  /** Actions inside a container are set in that container's own group */
-  const appCommands = () => commandCatalog().filter((c) => !c.container);
-
   const matchingSections = createMemo(() => {
     const q = qLower();
     const base = visibleSections();
@@ -199,9 +195,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
     return base.filter((s) => {
       if (s.label.toLowerCase().includes(q) || s.keywords.includes(q)) return true;
       if (s.id === "containers") return containerSettingsText().includes(q);
-      if (s.id === "keybinds") {
-        return appCommands().some((c) => matchesCommandQuery(draft(), c, q));
-      }
+      if (s.id === "keybinds") return keymapMatches(draft(), q);
       return false;
     });
   });
@@ -212,10 +206,6 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
       setActiveSection(list[0].id);
     }
   });
-
-  const filteredCommands = createMemo(() =>
-    appCommands().filter((c) => matchesCommandQuery(draft(), c, qLower() || keybindFilter())),
-  );
 
   const showSection = (id: SectionId) =>
     isSearching() ? matchingSections().some((s) => s.id === id) : activeSection() === id;
@@ -1244,6 +1234,11 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                   query={qLower()}
                   mobile={isMobileSettings()}
                   target={props.store.settingsTarget().container}
+                  onShowKeys={(kind) => {
+                    setSearch("");
+                    setKeyScope({ kind: "container", id: kind });
+                    setActiveSection("keybinds");
+                  }}
                 />
               </Show>
 
@@ -1733,41 +1728,13 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
               </Show>
 
               <Show when={showSection("keybinds")}>
-                <section class="nib-settings-section">
-                  <Show when={!isSearching()}>
-                    <PresetPicker config={draft()} onChange={setDraft} />
-                  </Show>
-                  <div class="nib-keybinds-toolbar">
-                    <div class="nib-keybinds-filter-wrap">
-                      <Search size={13} class="nib-settings-search-ico" />
-                      <input
-                        class="nib-keybinds-filter-input"
-                        type="text"
-                        placeholder={t("Filter by command or key…")}
-                        value={keybindFilter()}
-                        onInput={(e) => setKeybindFilter(e.currentTarget.value)}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      class="nib-secondary-btn"
-                      disabled={Object.keys(draft().keymap.bindings).length === 0}
-                      onClick={() =>
-                        setDraft((prev) => ({ ...prev, keymap: { ...prev.keymap, bindings: {} } }))
-                      }
-                    >
-                      {t("Reset all")}
-                    </button>
-                  </div>
-                  <KeybindList
-                    showCategory
-                    config={draft()}
-                    commands={filteredCommands()}
-                    allCommands={commandCatalog()}
-                    onChange={setDraft}
-                    onMessage={props.store.showToast}
-                  />
-                </section>
+                <KeymapSettings
+                  config={draft()}
+                  onChange={setDraft}
+                  onMessage={props.store.showToast}
+                  query={qLower()}
+                  target={keyScope()}
+                />
               </Show>
             </div>
 

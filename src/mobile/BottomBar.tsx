@@ -5,8 +5,9 @@ import { t } from "../i18n";
 import type { ContainerTab, WindowStore } from "../state/store";
 import { keyboardOpen } from "../utils/keyboard";
 import { NotePage, captureNote } from "./NotePage";
+import { setOverviewPull } from "./overviewPull";
 import { PageChange, type LeavingNote } from "./PageChange";
-import { createGlide, createSpring } from "./spring";
+import { createGlide, type Layer } from "./spring";
 
 const PAGE_GAP = 14;
 /** Scrolling this far takes the bar from full size to just the title */
@@ -34,6 +35,9 @@ export function BottomBar(props: {
 }) {
   let barRef: HTMLElement | undefined;
   let pillRef: HTMLDivElement | undefined;
+  let miniRef: HTMLButtonElement | undefined;
+  let leftPairRef: HTMLDivElement | undefined;
+  let rightPairRef: HTMLDivElement | undefined;
   let titleRef: HTMLSpanElement | undefined;
   let nextTitleRef: HTMLSpanElement | undefined;
   let neighborRef: HTMLDivElement | undefined;
@@ -45,13 +49,60 @@ export function BottomBar(props: {
     !tab || tab.isBlank ? t("New tab") : tab.title;
   const syncing = () => props.store.syncStatus() === "syncing";
 
-  // --- Shrinking while reading: 0 is the full bar, 1 only the title
-  const shrink = createSpring(0, (value) => {
-    const at = clamp(value, 0, 1).toFixed(4);
-    barRef?.style.setProperty("--p", at);
-    document.querySelector<HTMLElement>(".nib-topbar")?.style.setProperty("--p", at);
-    setSmall(value > 0.5);
-  });
+  // --- Shrinking while reading: 0 is the full bar, 1 only the title. Nothing changes size: the
+  // full bar shrinks and fades into a small one, so the compositor can run it at the screen's rate.
+  /** How the full pill lies over the small one */
+  let shape = { dx: 0, dy: 16, ratio: 2 / 3 };
+  const measure = () => {
+    if (!pillRef || !miniRef || !pillRef.offsetHeight || !miniRef.offsetHeight) return;
+    const center = (el: HTMLElement) => ({
+      x: el.offsetLeft + el.offsetWidth / 2,
+      y: el.offsetTop + el.offsetHeight / 2,
+    });
+    const full = center(pillRef);
+    const mini = center(miniRef);
+    shape = { dx: mini.x - full.x, dy: mini.y - full.y, ratio: miniRef.offsetHeight / pillRef.offsetHeight };
+  };
+  const looks = (value: number): Layer[] => {
+    const at = clamp(value, 0, 1);
+    const fade = (rate: number, from = 0) => String(clamp(1 - (at - from) * rate, 0, 1));
+    const { dx, dy, ratio } = shape;
+    const pair = (side: 1 | -1) =>
+      ({
+        transform: `translate3d(${side * 64 * at}px, ${18 * at}px, 0) scale(${1 - 0.5 * at})`,
+        opacity: fade(1.7),
+      }) as const;
+    return [
+      [pillRef, { transform: `translate3d(${dx * at}px, ${dy * at}px, 0) scale(${1 + (ratio - 1) * at})`, opacity: fade(1.6) }],
+      [
+        miniRef,
+        {
+          transform: `translate3d(${-dx * (1 - at)}px, ${-dy * (1 - at)}px, 0) scale(${1 / ratio + (1 - 1 / ratio) * at})`,
+          opacity: String(clamp((at - 0.3) * 2, 0, 1)),
+        },
+      ],
+      [leftPairRef, pair(1)],
+      [rightPairRef, pair(-1)],
+      ...[...document.querySelectorAll<HTMLElement>(".nib-topbar > .nib-round-btn, .nib-topbar-right")].map(
+        (el): Layer => [el, { opacity: fade(1.6), translate: `0 ${-16 * at}px` }],
+      ),
+    ];
+  };
+  const glide = createGlide(0, looks);
+  const shrink = {
+    get: glide.get,
+    stop: () => glide.stop(),
+    set: (value: number) => {
+      measure();
+      setSmall(value > 0.5);
+      glide.set(value);
+    },
+    to: (target: number) => {
+      measure();
+      setSmall(target > 0.5);
+      glide.to(target, 0, 0.002);
+    },
+  };
   let lastTop = 0;
   let settledAt = 0;
   let direction = 0;
@@ -59,7 +110,7 @@ export function BottomBar(props: {
 
   const settleShrink = () => {
     const at = shrink.get();
-    if (at > 0 && at < 1) shrink.to(lastTop > 60 && (direction > 0 ? at > 0.25 : at > 0.75) ? 1 : 0, 0.002);
+    if (at > 0 && at < 1) shrink.to(lastTop > 60 && (direction > 0 ? at > 0.25 : at > 0.75) ? 1 : 0);
   };
   const onScroll = (e: Event) => {
     const el = e.target as HTMLElement;
@@ -87,7 +138,7 @@ export function BottomBar(props: {
   });
   const grow = () => {
     window.clearTimeout(scrollEnd);
-    shrink.to(0, 0.002);
+    shrink.to(0);
   };
   createEffect(
     on(
@@ -113,6 +164,8 @@ export function BottomBar(props: {
     queueMicrotask(() => {
       const width = Math.min(titleRef?.scrollWidth ?? 80, window.innerWidth * 0.6);
       barRef?.style.setProperty("--nib-pill-small", `${Math.max(86, Math.round(width * 0.78 + 34))}px`);
+      // The small bar has another width now
+      if (!glide.isMoving()) shrink.set(shrink.get());
     });
   });
 
@@ -207,6 +260,11 @@ export function BottomBar(props: {
     page.style.transformOrigin = "50% 100%";
     page.style.transform = height ? `translate3d(${dx * 0.7}px, ${-height * 0.45}px, 0) scale(${scale})` : "";
     page.style.borderRadius = `${Math.min(40, height / 3)}px`;
+    // The overview gathers around the page as it comes up
+    setOverviewPull({
+      rect: page.getBoundingClientRect(),
+      progress: clamp(height / (window.innerHeight * 0.5), 0, 1),
+    });
   };
   const releasePull = () => {
     const page = props.page();
@@ -225,6 +283,7 @@ export function BottomBar(props: {
     if (axis === "y") {
       if (start.y - last.y > 70 || (!still && last.speedY < -0.45)) props.store.setMobileTabsOpen(true);
       else releasePull();
+      setOverviewPull(null);
       return;
     }
     if (axis !== "x") return;
@@ -295,6 +354,7 @@ export function BottomBar(props: {
         onTouchCancel={onTouchEnd}
       >
         <div
+          ref={leftPairRef}
           class={`nib-glass nib-bar-pair is-left ${props.store.history.canGoForward() ? "is-wide" : ""}`}
         >
           <button
@@ -347,7 +407,18 @@ export function BottomBar(props: {
           <div class={`nib-bar-progress ${syncing() ? "is-busy" : ""}`} />
         </div>
 
+        <button
+          ref={miniRef}
+          class="nib-glass nib-bar-mini"
+          aria-label={t("Show Bar")}
+          tabIndex={-1}
+          onClick={() => !dragged && grow()}
+        >
+          <span class={note()?.missing ? "is-missing" : ""}>{titleOf(note())}</span>
+        </button>
+
         <div
+          ref={rightPairRef}
           class={`nib-glass nib-bar-pair is-right ${inNote() && props.store.cursor().canRedo ? "is-wide" : ""}`}
         >
           <button

@@ -172,6 +172,7 @@ export function createPluginManager(store: WindowStore) {
           title: label(raw.title, own),
           category: manifestText(manifest, "name"),
           keys: raw.keys as NibCommand["keys"],
+          scope: typeof raw.scope === "string" ? raw.scope : undefined,
           when: typeof raw.when === "string" ? raw.when : undefined,
           run: () => frame.send({ type: "run", id: own }),
         };

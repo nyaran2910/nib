@@ -1,5 +1,6 @@
 import type { NibKeymapPreset, NibPresetKeys } from "../plugins/types";
 
+/** From Vim to Emacs; ⌘ shortcuts work in all of them. Hybrid is the default. */
 export const KEYMAP_PRESETS: Array<{
   id: NibKeymapPreset;
   label: string;
@@ -7,11 +8,13 @@ export const KEYMAP_PRESETS: Array<{
   /** Whether choosing the preset turns Vim editing on in notes */
   vim: boolean;
 }> = [
-  { id: "default", label: "Default", description: "Mouse and ⌘ shortcuts", vim: false },
-  { id: "hybrid", label: "Hybrid", description: "Vim with Emacs-style Ctrl keys", vim: true },
   { id: "vim", label: "Vim", description: "Neovim-style, Space as leader", vim: true },
+  { id: "hybrid", label: "Hybrid", description: "Vim with Emacs-style Ctrl keys", vim: true },
   { id: "emacs", label: "Emacs", description: "Ctrl-x and Alt-x sequences", vim: false },
 ];
+
+export const presetLabel = (id: NibKeymapPreset): string =>
+  KEYMAP_PRESETS.find((p) => p.id === id)?.label ?? id;
 
 export const isKeymapPreset = (value: unknown): value is NibKeymapPreset =>
   KEYMAP_PRESETS.some((p) => p.id === value);

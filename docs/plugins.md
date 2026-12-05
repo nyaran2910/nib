@@ -126,7 +126,7 @@ nib.blocks.register({
 | `nib.notes.open(path, line?)` | エディタで開く |
 | `nib.notes.onChange(fn)` | ノートが変わった・別のノートを開いた |
 | `nib.storage.get(key)` / `set(key, value)` | プラグインのデータ。`main.js` の隣の `data.json` に入り、同期される |
-| `nib.commands.register({ id, title, keys, when, run })` | コマンド。`<プラグイン>:<id>` になり、キーも割り当てられる |
+| `nib.commands.register({ id, title, keys, scope, when, run })` | コマンド。`<プラグイン>:<id>` になり、キーも割り当てられる |
 | `nib.containers.register({ kind, title, description, icon, settings, actions, view / mount })` | パネルの画面。`settings` と `actions` の書き方は[下と同じ](#コンテナの設定と操作) |
 | `nib.containers.settings(kind)` | 自分のコンテナの設定を、画面の外から `get` / `set` する |
 | `nib.blocks.register({ lang, view / mount })` | [ノートの中に描く](#ノートの中に描く) |
@@ -208,7 +208,7 @@ api.containers.register({
     { type: "toggle", key: "numbers", label: "Number headings", default: false },
   ],
   actions: [
-    { id: "down", title: "Move Down", keys: { default: "Down", hybrid: ["j", "Ctrl-n"], vim: "j", emacs: "Ctrl-n" } },
+    { id: "down", title: "Move Down", keys: { hybrid: ["j", "Ctrl-n"], vim: "j", emacs: "Ctrl-n" } },
   ],
   mount(el, ctx) {
     const render = () => {
@@ -223,9 +223,9 @@ api.containers.register({
 ```
 
 - 設定の種類は `toggle` / `select` / `number` / `text` / `list` と、自分で描く `custom` です。値は `[containers."my-outline:view"]` に保存されます。
-- 操作（`actions`）は `my-outline:view:down` という ID のコマンドになり、そのコンテナにフォーカスがある間だけ働きます。
+- 操作（`actions`）は `my-outline:view:down` という ID のコマンドになり、そのコンテナにフォーカスがある間だけ働きます。キーはそのコンテナの層（`[keymap.containers."my-outline:view"]`）に入り、設定画面の `Keybinds` でコンテナを選ぶと変えられます。
 - 既存の種類（`explorer` など）で登録すると、プラグインを外すまで中身を差し替えられます。
-- コマンドにも `keys`（プリセット別のキー）と `when`（使える場所）を付けられます。書き方は [`configuration.md`](./configuration.md#キーバインド) と同じです。
+- コマンドにも `keys`（プリセット別のキー）を付けられます。`scope` にコンテナの種類（`"editor"` など）を書くと、キーはそのコンテナの層に入り、そこでだけ効きます。書かなければグローバルです。さらに条件を絞るときは `when`（`"vim.normal"`、`"!input"` など）を使います。書き方は [`configuration.md`](./configuration.md#キーバインド) と同じです。
 
 ### 最小プラグイン例（カスタムコンテナ＋コマンド＋ステータスバー）
 

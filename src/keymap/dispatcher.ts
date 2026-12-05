@@ -1,7 +1,7 @@
 import type { NibCommand } from "../plugins/types";
 import { isPlainChord, matchesKeybinding } from "../utils/keybinds";
 import { isComposingKey } from "../utils/listCursor";
-import type { KeyRule } from "./resolve";
+import type { KeyPlace, KeyRule } from "./resolve";
 import { matchesWhen, type KeyContext } from "./when";
 
 /** How long "g" waits for a possible "g g" before it runs on its own */
@@ -9,6 +9,9 @@ const AMBIGUOUS_MS = 500;
 const MODIFIERS = new Set(["Meta", "Control", "Shift", "Alt", "AltGraph", "CapsLock", "Fn"]);
 
 export interface KeyFocus {
+  /** The container and panel whose keys apply */
+  at: KeyPlace;
+  /** Names a command's `when` can test: the container, "input", "list", the Vim mode */
   context: KeyContext;
   /** A plain key would end up as text, so sequences starting with one stay off */
   typing: boolean;
@@ -20,7 +23,7 @@ export interface PendingKeys {
 }
 
 export interface KeyDispatcherOptions {
-  rules: () => KeyRule[];
+  rules: (at: KeyPlace) => KeyRule[];
   /** Where the focus is, or null when the open window handles its own keys */
   focus: () => KeyFocus | null;
   run: (command: NibCommand) => void;
@@ -38,9 +41,7 @@ export function createKeyDispatcher(options: KeyDispatcherOptions) {
   };
 
   const applicable = (focus: KeyFocus): KeyRule[] =>
-    options.rules().filter((rule) => {
-      const { container } = rule.command;
-      if (container && !focus.context.has(container)) return false;
+    options.rules(focus.at).filter((rule) => {
       if (focus.typing && isPlainChord(rule.chords[0])) return false;
       return matchesWhen(rule.when, focus.context);
     });

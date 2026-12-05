@@ -121,12 +121,6 @@ html[data-platform="mobile"] .nib-shell.is-booting {
   background: linear-gradient(var(--nib-bg) 45%, transparent);
 }
 
-.nib-topbar > .nib-round-btn,
-.nib-topbar-right {
-  opacity: calc(1 - 1.6 * var(--p, 0));
-  translate: 0 calc(-16px * var(--p, 0));
-}
-
 .nib-topbar button {
   pointer-events: auto;
 }
@@ -195,7 +189,6 @@ body.nib-keyboard-open .nib-topbar-done {
 }
 
 .nib-bar {
-  --p: 0;
   --nib-bar-l: 56px;
   --nib-bar-r: 56px;
   position: fixed;
@@ -250,19 +243,16 @@ body.nib-keyboard-open .nib-topbar-done {
   display: flex;
   overflow: hidden;
   border-radius: 999px;
-  opacity: calc(1 - 1.7 * var(--p));
 }
 
 .nib-bar-pair.is-left {
   left: 0;
   width: calc(var(--nib-bar-l) - 8px);
-  transform: translate(calc(64px * var(--p)), calc(18px * var(--p))) scale(calc(1 - 0.5 * var(--p)));
 }
 
 .nib-bar-pair.is-right {
   right: 0;
   width: calc(var(--nib-bar-r) - 8px);
-  transform: translate(calc(-64px * var(--p)), calc(18px * var(--p))) scale(calc(1 - 0.5 * var(--p)));
 }
 
 .nib-bar-pair button {
@@ -273,27 +263,59 @@ body.nib-keyboard-open .nib-topbar-done {
   flex-basis: 43px;
 }
 
+/* The full bar and the small one it turns into while reading. Only their transform and opacity
+   change on the way (BottomBar.tsx), which the compositor runs at the screen's own rate. */
 .nib-bar-pill {
   position: absolute;
   top: 0;
-  left: calc(var(--nib-bar-l) * (1 - var(--p)) + (50% - var(--nib-pill-small, 120px) / 2) * var(--p));
-  right: calc(var(--nib-bar-r) * (1 - var(--p)) + (50% - var(--nib-pill-small, 120px) / 2) * var(--p));
-  height: calc(48px - 16px * var(--p));
-  transform: translateY(calc((16px + clamp(0px, var(--nib-safe-bottom) - 18px, 14px)) * var(--p)));
+  left: var(--nib-bar-l);
+  right: var(--nib-bar-r);
+  height: 48px;
   display: flex;
   overflow: hidden;
   border-radius: 999px;
 }
 
+.nib-bar .nib-bar-mini {
+  position: absolute;
+  top: calc(16px + clamp(0px, var(--nib-safe-bottom) - 18px, 14px));
+  left: calc(50% - var(--nib-pill-small, 120px) / 2);
+  width: var(--nib-pill-small, 120px);
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--nib-bg) 66%, transparent);
+  font-family: var(--nib-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+.nib-bar-mini span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nib-bar.is-small .nib-bar-mini {
+  pointer-events: auto;
+}
+
+.nib-bar.is-small .nib-bar-pill {
+  pointer-events: none;
+}
+
 .nib-bar-side {
-  flex: 0 0 calc(44px * (1 - var(--p)));
+  flex: 0 0 44px;
   min-width: 0;
   overflow: hidden;
 }
 
 .nib-bar .nib-bar-side svg {
   flex-shrink: 0;
-  opacity: calc(1 - 2.4 * var(--p));
 }
 
 .nib-bar-title {
@@ -309,11 +331,6 @@ body.nib-keyboard-open .nib-topbar-done {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  scale: calc(1 - 0.24 * var(--p));
-}
-
-.nib-bar.is-small .nib-bar-title span {
-  overflow: visible;
 }
 
 .nib-bar-title .nib-bar-next-title {
@@ -729,6 +746,17 @@ html[data-platform="mobile"] .nib-shell {
   opacity: 1;
 }
 
+/* Until it is shown it only stands around the page, which stays where touches go */
+.nib-overview:not(.is-shown) {
+  pointer-events: none;
+}
+
+/* Pulled up from the bar: the overview comes in with the finger */
+.nib-overview.is-pulling:not(.is-shown)::before {
+  opacity: var(--nib-pull, 0);
+  transition: none;
+}
+
 .nib-overview-top,
 .nib-overview-bottom {
   position: absolute;
@@ -838,6 +866,11 @@ html[data-platform="mobile"] .nib-shell {
 
 .nib-overview:not(.is-shown) .nib-card:not(:has(.is-zooming)) {
   opacity: 0;
+}
+
+.nib-overview.is-pulling:not(.is-shown) .nib-card:not(:has(.is-zooming)) {
+  opacity: var(--nib-pull, 0);
+  transition: none;
 }
 
 .nib-card:has(.is-zooming) {

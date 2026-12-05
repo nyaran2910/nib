@@ -46,7 +46,7 @@
 | `editor.line_number_mode` | `"relative"` / `"absolute"` / `"off"` | `"off"` |
 | `editor.editor_width` | `"centered"` / `"full"` | `"centered"` |
 | `editor.show_frontmatter_in_editor` | `true` / `false`（隠すときは、すぐ下の空行 1 つも一緒に隠れる） | `false` |
-| `editor.vim_mode` | `true` / `false` | プリセットによる |
+| `editor.vim_mode` | `true` / `false`（エディタのプリセットを選ぶと合わせて変わる） | `true` |
 
 ## Panel トグル＆フォーカス仕様
 
@@ -93,16 +93,30 @@ toolbar = ["nib:undo", "nib:redo", "nib:outdent", "nib:indent"]  # 編集ツー�
 
 ## キーバインド
 
+キーは 3 つの層に付きます。
+
+| 層 | 効く場所 | 例 |
+| --- | --- | --- |
+| グローバル | どこでも | `Cmd+Shift+S`（左パネル）、`Cmd+K`（検索） |
+| パネル（Main / Left / Right / Bottom） | そのパネルにフォーカスがある間 | 左パネルでだけ `q` で閉じる |
+| コンテナ（Editor / Explorer / Properties / Git / 検索とリスト / プラグインのコンテナ） | そのコンテナにフォーカスがある間 | Explorer の `j` / `k`、エディタの `Cmd+B` |
+
+キーを押すと、フォーカスのあるコンテナのキー、そのパネルのキー、グローバルのキーの順に探します。パネルとコンテナは「ここでもグローバルのキーを使う」（`follow_global`）を切ると、グローバルのキーが効かなくなります。コンテナで切ると、パネルのキーも効かなくなります。
+
+コマンドのキーは、それぞれ決まった層にあります。コンテナの操作と、エディタでしか意味のないコマンド（太字、見出し、リンクを開くなど）はそのコンテナに、それ以外はグローバルにあります。パネルやコンテナには、グローバルのコマンドにそこだけで効くキーを付けることもできます。
+
 ### プリセット
 
 | `keymap.preset` | 内容 |
 | --- | --- |
-| `default` | マウスと `Cmd` のショートカットだけ。新規インストール時の既定 |
-| `hybrid` | Vim 操作に、`Ctrl+N` / `Ctrl+P` / `Ctrl+F` / `Ctrl+B` などの Emacs 風キーを加えたもの |
 | `vim` | Neovim 風。`Space` がリーダーキーで、`Space f f` / `Space e` / `Space g g` など |
+| `hybrid` | Vim の操作に、`Ctrl+N` / `Ctrl+P` / `Ctrl+F` / `Ctrl+B` などの Emacs 風のキーを加えたもの。既定 |
 | `emacs` | `Ctrl-x Ctrl-s` / `Ctrl-x 3` / `Alt-x` など |
 
-`Cmd` のショートカットはどのプリセットでも使えます。プリセットができる前の設定ファイルは `hybrid` として読み込み、自分で変えたキーだけを引き継ぎます。
+- `Cmd` のショートカットはどのプリセットでも使えます。
+- コンテナごとに別のプリセットにできます。そのコンテナにフォーカスがある間は、グローバルのコマンドのキーもそのプリセットのものになります。
+- エディタのプリセットを選ぶと、Vim モード（`editor.vim_mode`）も合わせて切り替わります。Vim モードは `nib:toggle-vim` や設定のエディタの項目で個別にも切り替えられます。
+- 以前の `default`（マウスと `Cmd` だけ）は `hybrid` として読み込みます。プリセットができる前の設定ファイルも `hybrid` として読み込み、自分で変えたキーだけを引き継ぎます。
 
 ### 書き方
 
@@ -110,26 +124,33 @@ toolbar = ["nib:undo", "nib:redo", "nib:outdent", "nib:indent"]  # 編集ツー�
 [keymap]
 preset = "hybrid"
 
+# グローバル
 [keymap.bindings."nib:rename-note"]
 keys = ["F2", "Ctrl-x Ctrl-r"]   # 複数指定でき、空白で区切ると続けて押すキーになる
 
-[keymap.bindings."nib:search-omni"]
-keys = ["Mod-k"]
-when = "!editor"                 # 使える場所
+# パネル
+[keymap.panels.bottom]
+follow_global = false            # このパネルではグローバルのキーを使わない
 
-[keymap.bindings."explorer:down"]
-keys = ["j", "Down"]             # コンテナの操作も同じ書き方
+[keymap.panels.left.bindings."nib:toggle-left-panel"]
+keys = ["q"]                     # 左パネルでだけ q で閉じる
 
-[containers.explorer]
-keymap = "vim"                   # このコンテナだけ別のプリセットにする
-keys_first = false               # true（既定）なら、アプリ全体のキーより優先する
+# コンテナ
+[keymap.containers.explorer]
+preset = "vim"                   # このコンテナだけ別のプリセットにする
+
+[keymap.containers.explorer.bindings."explorer:down"]
+keys = ["j", "Down"]
+
+[keymap.containers.editor.bindings."nib:toggle-bold"]
+keys = ["Mod-b"]
 ```
 
-`when` は VS Code と同じ考え方で、`&&` `||` `!` を使えます。使える名前は、フォーカス中のコンテナの種類（`editor` / `explorer` / `properties` など）、`input`（その他の入力欄）、`list`（検索などのリスト）、`vim.normal` / `vim.insert` / `vim.visual` です。
+- 書いていない項目はプリセットのままです。`keys = []` でキーを外せます。
+- 以前の `[containers.<種類>]` の `keymap` は `[keymap.containers.<種類>]` の `preset` に移ります。`keys_first` と、キーごとの `when` はなくなりました。
+- 文字キーで始まるキーは、文字を入力している間は働きません。続けて押すキーは、最初のキーのあと少し待つと候補が表示されます。
 
-文字キーで始まるキーは、文字を入力している間は働きません。続けて押すキーは、最初のキーのあと少し待つと候補が表示されます。
-
-すべて設定画面 → `Keybinds`（コンテナの操作は `Containers` の各コンテナ）から変更できます。
+設定画面 → `Keybinds` で、上のプリセットのあとに層を選んで変更します。コンテナの設定（`Containers`）の `Keybindings` からも、そのコンテナのキーに移れます。`Cmd+/` では全部の層のキーを一覧できます。
 
 ### 主なコマンド
 

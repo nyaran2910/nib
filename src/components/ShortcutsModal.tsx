@@ -1,12 +1,11 @@
 import { Search, X } from "lucide-solid";
-import { Show, createEffect, createMemo, createSignal } from "solid-js";
-import { commandCatalog } from "../containers/catalog";
+import { Show, createEffect, createSignal } from "solid-js";
 import { t } from "../i18n";
-import { KeybindList, matchesCommandQuery } from "../keymap/KeybindList";
+import { ScopedKeybinds } from "../keymap/KeymapSettings";
 import type { WindowStore } from "../state/store";
 import { createPresence } from "../utils/presence";
 
-/** All keys at a glance, editable in place. */
+/** All keys at a glance, global ones first and then each panel's and container's, editable in place. */
 export function ShortcutsModal(props: { store: WindowStore }) {
   const presence = createPresence(() => props.store.shortcutsOpen());
   let searchRef: HTMLInputElement | undefined;
@@ -18,9 +17,6 @@ export function ShortcutsModal(props: { store: WindowStore }) {
     if (!props.store.isMobile()) queueMicrotask(() => searchRef?.focus());
   });
 
-  const commands = createMemo(() =>
-    commandCatalog().filter((c) => matchesCommandQuery(props.store.config(), c, query())),
-  );
   const close = () => {
     props.store.setShortcutsOpen(false);
     props.store.focusEditor();
@@ -62,19 +58,12 @@ export function ShortcutsModal(props: { store: WindowStore }) {
             </button>
           </div>
           <div class="nib-palette-list nib-shortcuts-list">
-            <Show
-              when={commands().length > 0}
-              fallback={<div class="nib-palette-empty">{t("Nothing found")}</div>}
-            >
-              <KeybindList
-                showCategory
-                config={props.store.config()}
-                commands={commands()}
-                allCommands={commandCatalog()}
-                onChange={(next) => void props.store.updateConfig(next)}
-                onMessage={props.store.showToast}
-              />
-            </Show>
+            <ScopedKeybinds
+              config={props.store.config()}
+              query={query()}
+              onChange={(next) => void props.store.updateConfig(next)}
+              onMessage={props.store.showToast}
+            />
           </div>
         </div>
       </div>

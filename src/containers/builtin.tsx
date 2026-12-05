@@ -83,7 +83,6 @@ const explorer: ContainerDefinition = {
       id: "half-page-down",
       title: "Half Page Down",
       keys: {
-        default: "PageDown",
         hybrid: ["Ctrl-d", "PageDown"],
         vim: ["Ctrl-d", "PageDown"],
         emacs: ["Ctrl-v", "PageDown"],
@@ -93,7 +92,6 @@ const explorer: ContainerDefinition = {
       id: "half-page-up",
       title: "Half Page Up",
       keys: {
-        default: "PageUp",
         hybrid: ["Ctrl-u", "PageUp"],
         vim: ["Ctrl-u", "PageUp"],
         emacs: ["Alt-v", "PageUp"],
@@ -102,19 +100,18 @@ const explorer: ContainerDefinition = {
     {
       id: "first",
       title: "First Item",
-      keys: { default: "Home", hybrid: ["g g", "Home"], vim: ["g g", "Home"], emacs: ["Alt-Shift-,", "Home"] },
+      keys: { hybrid: ["g g", "Home"], vim: ["g g", "Home"], emacs: ["Alt-Shift-,", "Home"] },
     },
     {
       id: "last",
       title: "Last Item",
-      keys: { default: "End", hybrid: ["G", "End"], vim: ["G", "End"], emacs: ["Alt-Shift-.", "End"] },
+      keys: { hybrid: ["G", "End"], vim: ["G", "End"], emacs: ["Alt-Shift-.", "End"] },
     },
     { id: "open", title: "Open", keys: "Enter", noRepeat: true },
     {
       id: "expand",
       title: "Expand or Open",
       keys: {
-        default: "Right",
         hybrid: ["l", "Ctrl-f", "Right"],
         vim: ["l", "Right"],
         emacs: ["Ctrl-f", "Right"],
@@ -124,7 +121,6 @@ const explorer: ContainerDefinition = {
       id: "collapse",
       title: "Collapse or Go to Parent",
       keys: {
-        default: "Left",
         hybrid: ["h", "Ctrl-b", "Ctrl-h", "Left"],
         vim: ["h", "Left"],
         emacs: ["Ctrl-b", "Ctrl-h", "Left"],
@@ -136,13 +132,13 @@ const explorer: ContainerDefinition = {
     {
       id: "rename",
       title: "Rename, or Move Marked Items Here",
-      keys: { default: "F2", hybrid: ["m", "F2"], vim: ["m", "F2"], emacs: "R" },
+      keys: { hybrid: ["m", "F2"], vim: ["m", "F2"], emacs: "R" },
       noRepeat: true,
     },
     {
       id: "duplicate",
       title: "Duplicate, or Copy Marked Items Here",
-      keys: { default: "Mod-d", hybrid: "c", vim: "c", emacs: "C" },
+      keys: { hybrid: "c", vim: "c", emacs: "C" },
       noRepeat: true,
     },
     {
@@ -154,7 +150,7 @@ const explorer: ContainerDefinition = {
     {
       id: "delete",
       title: "Delete",
-      keys: { default: "Mod-Backspace", hybrid: "d", vim: "d", emacs: "D" },
+      keys: { hybrid: "d", vim: "d", emacs: "D" },
       noRepeat: true,
     },
     { id: "mark", title: "Mark Item", keys: { hybrid: "Tab", vim: "Tab", emacs: "m" } },
@@ -198,19 +194,19 @@ const properties: ContainerDefinition = {
     {
       id: "left",
       title: "Go to Name",
-      keys: { default: "Left", hybrid: ["h", "Ctrl-b", "Left"], vim: ["h", "Left"], emacs: ["Ctrl-b", "Left"] },
+      keys: { hybrid: ["h", "Ctrl-b", "Left"], vim: ["h", "Left"], emacs: ["Ctrl-b", "Left"] },
     },
     {
       id: "right",
       title: "Go to Value",
-      keys: { default: "Right", hybrid: ["l", "Ctrl-f", "Right"], vim: ["l", "Right"], emacs: ["Ctrl-f", "Right"] },
+      keys: { hybrid: ["l", "Ctrl-f", "Right"], vim: ["l", "Right"], emacs: ["Ctrl-f", "Right"] },
     },
-    { id: "edit", title: "Edit", keys: { default: "Enter", hybrid: ["Enter", "i", "a"], vim: ["Enter", "i", "a"], emacs: "Enter" } },
-    { id: "add", title: "Add Property", keys: { default: "Mod-Enter", hybrid: "o", vim: "o", emacs: "+" }, noRepeat: true },
+    { id: "edit", title: "Edit", keys: { hybrid: ["Enter", "i", "a"], vim: ["Enter", "i", "a"], emacs: "Enter" } },
+    { id: "add", title: "Add Property", keys: { hybrid: "o", vim: "o", emacs: "+" }, noRepeat: true },
     {
       id: "delete",
       title: "Delete Property",
-      keys: { default: "Mod-Backspace", hybrid: ["d", "x"], vim: ["d d", "x"], emacs: "D" },
+      keys: { hybrid: ["d", "x"], vim: ["d d", "x"], emacs: "D" },
       noRepeat: true,
     },
     LEAVE_ACTION,
@@ -222,33 +218,32 @@ const PICKER_ACTIONS: NibContainerAction[] = [
   {
     id: "next",
     title: "Next Item",
-    keys: { default: "Down", hybrid: ["Ctrl-n", "Down"], vim: ["Ctrl-n", "Ctrl-j", "Down"], emacs: ["Ctrl-n", "Down"] },
+    keys: { hybrid: ["Ctrl-n", "Down"], vim: ["Ctrl-n", "Ctrl-j", "Down"], emacs: ["Ctrl-n", "Down"] },
   },
   {
     id: "previous",
     title: "Previous Item",
-    keys: { default: "Up", hybrid: ["Ctrl-p", "Up"], vim: ["Ctrl-p", "Ctrl-k", "Up"], emacs: ["Ctrl-p", "Up"] },
+    keys: { hybrid: ["Ctrl-p", "Up"], vim: ["Ctrl-p", "Ctrl-k", "Up"], emacs: ["Ctrl-p", "Up"] },
   },
   {
     id: "page-down",
     title: "Page Down",
-    keys: { default: "PageDown", hybrid: "PageDown", vim: ["Ctrl-d", "PageDown"], emacs: ["Ctrl-v", "PageDown"] },
+    keys: { hybrid: "PageDown", vim: ["Ctrl-d", "PageDown"], emacs: ["Ctrl-v", "PageDown"] },
   },
   {
     id: "page-up",
     title: "Page Up",
-    keys: { default: "PageUp", hybrid: "PageUp", vim: ["Ctrl-u", "PageUp"], emacs: ["Alt-v", "PageUp"] },
+    keys: { hybrid: "PageUp", vim: ["Ctrl-u", "PageUp"], emacs: ["Alt-v", "PageUp"] },
   },
   {
     id: "next-mode",
     title: "Next Search Mode",
-    keys: { default: "Tab", hybrid: ["Tab", "Ctrl-f"], vim: "Tab", emacs: ["Tab", "Ctrl-f"] },
+    keys: { hybrid: ["Tab", "Ctrl-f"], vim: "Tab", emacs: ["Tab", "Ctrl-f"] },
   },
   {
     id: "previous-mode",
     title: "Previous Search Mode",
     keys: {
-      default: "Shift-Tab",
       hybrid: ["Shift-Tab", "Ctrl-b"],
       vim: "Shift-Tab",
       emacs: ["Shift-Tab", "Ctrl-b"],
@@ -257,7 +252,7 @@ const PICKER_ACTIONS: NibContainerAction[] = [
   {
     id: "close",
     title: "Close",
-    keys: { default: "Escape", hybrid: ["Escape", "Ctrl-g"], vim: "Escape", emacs: ["Ctrl-g", "Escape"] },
+    keys: { hybrid: ["Escape", "Ctrl-g"], vim: "Escape", emacs: ["Ctrl-g", "Escape"] },
   },
 ];
 

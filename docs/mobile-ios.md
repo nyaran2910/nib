@@ -42,9 +42,11 @@ CSS を書くときの決まり:
 iOS の WebView では、JavaScript が 1 コマずつ動かすものは 60fps が上限です。システムの描画エンジンに渡した動きは画面の速さ（120Hz の iPhone なら 120Hz）で動き、ノートの読み込みなどで画面の処理が詰まっても止まりません。
 
 - **動かすのは `transform` と `opacity` だけ**にします。幅・高さ・`bottom`・背景色を動かすと、毎コマ配置や塗り直しが起きます。
-- 指に付いてくる動きは `createGlide`（`src/mobile/spring.ts`）を使います。離したあとのばねの動きを先に計算し、まとめて描画エンジンに渡します。配置が変わるもの（下バーの縮み）だけ `createSpring` です。
+- 指に付いてくる動きは `createGlide`（`src/mobile/spring.ts`）を使います。離したあとのばねの動きを先に計算し、まとめて描画エンジンに渡します。配置が変わるものにだけ `createSpring` を使います（いまは使っていません）。
+- 下バーの縮みは大きさを変えません。大きいバーが縮みながら消え、題名だけの小さいバー（`.nib-bar-mini`）が現れます。
 - 一覧の並び替えや開閉は `rearrange`（`src/utils/rearrange.ts`）、ノートの行き来は `PageChange.tsx`、切り替えボタンは `Segments.tsx` に任せます。
 - 大きな面を動かす前に、`will-change` を付けて 2 コマ待ちます。待たないと、塗っている間に動きの出だしが飛びます（タブ一覧の `zoom`）。
+- 下バーを上に引いている間に、タブ一覧を先に描きます（`src/mobile/overviewPull.ts`）。ページの上には同じ見た目のカードが重なり、背景と他のカードは引いた分だけ現れます。離したときは待たずに、その場所からカードの位置へ縮みます。
 - 離れるノートの写し（`captureNote`）は、エディタより先に取ります。`createLeavingNote` を画面より前に作るのはこのためです。
 - 120Hz には `Info.ios.plist` の `CADisableMinimumFrameDurationOnPhone` が要ります。WebKit の非公開設定 `PreferPageRenderingUpdatesNear60FPSEnabled` は使いません。iOS 27.2 のシミュレーターでは、切ると 60fps が 30fps に落ちました。
 

@@ -29,7 +29,7 @@ import {
 import { tags as t } from "@lezer/highlight";
 import { GFM } from "@lezer/markdown";
 import type { AppConfig, LineNumberMode, StorageConfig } from "../state/ipc";
-import { activePreset } from "../keymap/resolve";
+import { containerPreset } from "../keymap/resolve";
 import { pluginRegistry } from "../plugins/registry";
 import { isMobileUI } from "../utils/longPress";
 import { createImagePasteExtension, insertImages } from "./imagePaste";
@@ -188,9 +188,8 @@ function computeMetrics(state: EditorState): CursorMetrics {
   };
 }
 
-/** Emacs-style Ctrl keys while typing. Plain Vim has its own, and the default preset has none. */
-const usesEmacsKeys = (cfg: AppConfig): boolean =>
-  ["hybrid", "emacs"].includes(activePreset(cfg));
+/** Emacs-style Ctrl keys while typing, in the editor's preset. Plain Vim has its own. */
+const usesEmacsKeys = (cfg: AppConfig): boolean => containerPreset(cfg, "editor") !== "vim";
 
 export function createNibEditor(params: CreateEditorParams): NibEditorController {
   const vimCompartment = new Compartment();

@@ -1,31 +1,35 @@
 import { Plus, RotateCcw, X } from "lucide-solid";
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
-import { containerCatalog } from "../containers/catalog";
 import { t } from "../i18n";
 import type { NibCommand } from "../plugins/types";
 import type { AppConfig } from "../state/ipc";
 import { eventToChord, formatKeyCaps, matchesKeybindQuery, splitSequence } from "../utils/keybinds";
 import { isComposingKey } from "../utils/listCursor";
-import { defaultKeys, effectiveKeys, effectiveWhen, keyOverride, withKeyOverride } from "./resolve";
+import {
+  canBindIn,
+  defaultKeysIn,
+  homeScope,
+  keyOverride,
+  keysIn,
+  withKeyOverride,
+  type KeyScope,
+} from "./resolve";
 
 /** A pause this long ends the recording of a sequence like "Ctrl-x Ctrl-s" */
 const RECORD_IDLE_MS = 900;
 
-const WHEN_OPTIONS = [
-  { value: "", label: "Anywhere" },
-  { value: "editor", label: "In the editor" },
-  { value: "!editor", label: "Outside the editor" },
-  { value: "vim.normal", label: "Vim normal mode" },
-  { value: "vim.insert", label: "Vim insert mode" },
-];
-
-export function matchesCommandQuery(config: AppConfig, command: NibCommand, query: string): boolean {
+export function matchesCommandQuery(
+  config: AppConfig,
+  command: NibCommand,
+  query: string,
+  scope: KeyScope = homeScope(command),
+): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   const words = [command.category, command.title, command.id, t(command.category ?? ""), t(command.title)];
   return (
     words.join(" ").toLowerCase().includes(q) ||
-    effectiveKeys(config, command).some((keys) => matchesKeybindQuery(keys, q))
+    keysIn(config, command, scope).some((keys) => matchesKeybindQuery(keys, q))
   );
 }
 
@@ -41,24 +45,34 @@ export function KeyCaps(props: { keys: string }) {
   );
 }
 
-/** Commands with their keys, each of which can be recorded again, added to, limited to a place or
- *  reset. Used for the app's commands and for the actions of a single container. */
+/** The commands of one scope with their keys there, each of which can be recorded again, added
+ *  to or reset. */
 export function KeybindList(props: {
   config: AppConfig;
+  scope: KeyScope;
   commands: NibCommand[];
   allCommands: NibCommand[];
   onChange: (next: AppConfig) => void;
   onMessage: (text: string) => void;
   showCategory?: boolean;
+  /** Starts recording keys for this command, e.g. one just added to the scope */
+  recordFor?: string | null;
 }) {
   const [recording, setRecording] = createSignal<{ id: string; at: number } | null>(null);
   const [chords, setChords] = createSignal<string[]>([]);
   let idle: number | undefined;
 
+  createEffect(() => {
+    const id = props.recordFor;
+    if (!id) return;
+    setChords([]);
+    setRecording({ id, at: 0 });
+  });
+
   const commandById = (id: string) => props.allCommands.find((c) => c.id === id);
 
   const setKeys = (command: NibCommand, keys: string[]) =>
-    props.onChange(withKeyOverride(props.config, command, { keys: [...new Set(keys)] }));
+    props.onChange(withKeyOverride(props.config, command, props.scope, [...new Set(keys)]));
 
   const stopRecording = () => {
     window.clearTimeout(idle);
@@ -76,10 +90,10 @@ export function KeybindList(props: {
     const rival = props.allCommands.find(
       (other) =>
         other.id !== command.id &&
-        (!other.container || !command.container || other.container === command.container) &&
-        effectiveKeys(props.config, other).some((k) => k.toLowerCase() === keys.toLowerCase()),
+        canBindIn(other, props.scope) &&
+        keysIn(props.config, other, props.scope).some((k) => k.toLowerCase() === keys.toLowerCase()),
     );
-    const next = [...effectiveKeys(props.config, command)];
+    const next = [...keysIn(props.config, command, props.scope)];
     next[target.at] = keys;
     setKeys(command, next);
     if (rival) props.onMessage(t("Also used by “{name}”", { name: t(rival.title) }));
@@ -110,18 +124,6 @@ export function KeybindList(props: {
     });
   });
 
-  const whenOptions = (current: string) => {
-    const options = [
-      ...WHEN_OPTIONS,
-      ...containerCatalog()
-        .filter((c) => c.kind !== "editor")
-        .map((c) => ({ value: c.kind, label: c.title })),
-    ];
-    return options.some((o) => o.value === current)
-      ? options
-      : [...options, { value: current, label: current }];
-  };
-
   const Recorder = () => (
     <span class="nib-keybind-recording">
       <Show when={chords().length > 0} fallback={t("Press keys…")}>
@@ -134,16 +136,17 @@ export function KeybindList(props: {
     <div class="nib-keybinds-list">
       <For each={props.commands}>
         {(command) => {
-          const keys = () => effectiveKeys(props.config, command);
-          const when = () => effectiveWhen(props.config, command) ?? "";
+          const keys = () => keysIn(props.config, command, props.scope);
+          const defaults = () => defaultKeysIn(props.config, command, props.scope);
           const isRecording = (at: number) =>
             recording()?.id === command.id && recording()?.at === at;
-          const changed = () => Boolean(keyOverride(props.config, command.id));
+          const changed = () => Boolean(keyOverride(props.config, command, props.scope));
 
           return (
             <div data-setting-row class="nib-setting-row nib-keybind-row">
               <div class="nib-shortcut-info">
-                <Show when={props.showCategory && command.category}>
+                {/* A container's actions are under its own name already */}
+                <Show when={props.showCategory && command.category && !command.container}>
                   <span class="nib-shortcut-cat">{t(command.category!)}</span>
                 </Show>
                 <span class="nib-shortcut-title">{t(command.title)}</span>
@@ -154,34 +157,13 @@ export function KeybindList(props: {
                   <button
                     type="button"
                     class="nib-row-btn"
-                    title={`${t("Reset")}${defaultKeys(props.config, command)[0] ? ` (${defaultKeys(props.config, command).join(", ")})` : ""}`}
-                    onClick={() => props.onChange(withKeyOverride(props.config, command, null))}
+                    title={`${t("Reset")}${defaults()[0] ? ` (${defaults().join(", ")})` : ""}`}
+                    onClick={() =>
+                      props.onChange(withKeyOverride(props.config, command, props.scope, null))
+                    }
                   >
                     <RotateCcw size={12} />
                   </button>
-                </Show>
-                <Show when={!command.container && (keys().length > 0 || when())}>
-                  <select
-                    class="nib-keybind-when"
-                    aria-label={t("Where it applies")}
-                    value={when()}
-                    onChange={(e) =>
-                      props.onChange(
-                        withKeyOverride(props.config, command, {
-                          keys: keys(),
-                          when: e.currentTarget.value,
-                        }),
-                      )
-                    }
-                  >
-                    <For each={whenOptions(when())}>
-                      {(option) => (
-                        <option value={option.value} selected={option.value === when()}>
-                          {t(option.label)}
-                        </option>
-                      )}
-                    </For>
-                  </select>
                 </Show>
                 <For each={keys()}>
                   {(sequence, at) => (

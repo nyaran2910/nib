@@ -9,7 +9,7 @@ import { ja } from "../src/i18n/ja.ts";
 const root = path.resolve(import.meta.dirname, "..");
 /** Files whose declared titles, labels and so on end up on screen */
 const TABLES =
-  /containers\/(builtin|ContainerSettings|listActions|git\/index)|keymap\/(presets|KeybindList)|components\/(StatusBar|StartPage|SettingsModal|SearchModal)|i18n\/|state\/store|editor\/renderModes|sandbox\/api/;
+  /containers\/(builtin|ContainerSettings|listActions|git\/index)|keymap\/(presets|KeybindList|KeymapSettings)|components\/(StatusBar|StartPage|SettingsModal|SearchModal)|i18n\/|state\/store|editor\/renderModes|sandbox\/api/;
 const SHOWN = new Set(["title", "label", "description", "category", "placeholder", "hint"]);
 /** Plain string tables looked up by key */
 const LOOKUPS = /^(RENDER_MODE_LABELS|PERMISSIONS|MATCH_LABELS|PANEL_TITLES|EXPLORER_TOGGLES|ERRORS|labels)$/;

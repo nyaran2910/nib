@@ -13,14 +13,14 @@ const git: ContainerDefinition = {
   component: (props) => <GitPanel store={props.store} paneId={props.paneId} />,
   actions: [
     ...LIST_ACTIONS,
-    { id: "open", title: "Show Changes", keys: { default: "Enter", hybrid: ["Enter", "l"], vim: ["Enter", "l"], emacs: "Enter" } },
+    { id: "open", title: "Show Changes", keys: { hybrid: ["Enter", "l"], vim: ["Enter", "l"], emacs: "Enter" } },
     {
       id: "back",
       title: "Back or Collapse",
-      keys: { default: "Left", hybrid: ["h", "Ctrl-b", "Left"], vim: ["h", "Left"], emacs: ["Ctrl-b", "Left"] },
+      keys: { hybrid: ["h", "Ctrl-b", "Left"], vim: ["h", "Left"], emacs: ["Ctrl-b", "Left"] },
     },
     { id: "open-note", title: "Open Note", keys: { hybrid: "o", vim: "o", emacs: "o" }, noRepeat: true },
-    { id: "message", title: "Write Commit Message", keys: { default: "Mod-Enter", hybrid: "c", vim: "c", emacs: "c" }, noRepeat: true },
+    { id: "message", title: "Write Commit Message", keys: { hybrid: "c", vim: "c", emacs: "c" }, noRepeat: true },
     { id: "sync", title: "Commit and Sync", keys: { hybrid: "s", vim: "s", emacs: "P" }, noRepeat: true },
     { id: "discard", title: "Discard Changes", keys: { hybrid: "x", vim: "x", emacs: "k" }, noRepeat: true },
     { id: "branch", title: "Switch Branch", keys: { hybrid: "b", vim: "b", emacs: "b" }, noRepeat: true },

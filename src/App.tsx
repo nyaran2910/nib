@@ -103,7 +103,7 @@ export function App() {
     await store.bootstrap().finally(() => setBooted(true));
 
     const keys = createKeyDispatcher({
-      rules: store.keymap.rules,
+      rules: store.keymap.rulesAt,
       focus: () => currentKeyFocus(store),
       run: (command) =>
         void pluginRegistry.runCommand(command.id, {

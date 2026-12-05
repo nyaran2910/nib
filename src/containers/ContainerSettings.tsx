@@ -1,18 +1,11 @@
-import { ChevronRight, Plus, Search, X } from "lucide-solid";
-import { For, Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } from "solid-js";
+import { ChevronRight, Plus, X } from "lucide-solid";
+import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import { t } from "../i18n";
-import { KeybindList, matchesCommandQuery } from "../keymap/KeybindList";
-import { KEYMAP_PRESETS } from "../keymap/presets";
-import {
-  CONTAINER_PRESET_KEY,
-  CONTAINER_PRIORITY_KEY,
-  containerKeysFirst,
-} from "../keymap/resolve";
 import type { NibContainerSetting, NibSettingValue } from "../plugins/types";
 import type { AppConfig } from "../state/ipc";
 import { isComposingKey } from "../utils/listCursor";
 import { ContainerIcon } from "./ContainerIcon";
-import { commandCatalog, containerCatalog } from "./catalog";
+import { containerCatalog } from "./catalog";
 import { readContainerSetting, withContainerSetting } from "./settings";
 import type { ContainerDefinition } from "./types";
 
@@ -229,6 +222,8 @@ interface ContainerSettingsProps {
   mobile: boolean;
   /** Container to open and scroll to */
   target?: string;
+  /** Opens Keybinds at a container's keys */
+  onShowKeys?: (kind: string) => void;
 }
 
 const searchText = (parts: Array<string | undefined>): string =>
@@ -236,7 +231,6 @@ const searchText = (parts: Array<string | undefined>): string =>
 
 function ContainerGroup(props: ContainerSettingsProps & { definition: ContainerDefinition }) {
   let groupRef: HTMLDivElement | undefined;
-  const [keysOpen, setKeysOpen] = createSignal(false);
   const kind = () => props.definition.kind;
   const named = () => searchText([props.definition.title, kind()]).includes(props.query);
 
@@ -246,13 +240,6 @@ function ContainerGroup(props: ContainerSettingsProps & { definition: ContainerD
         (!field.platform || field.platform === (props.mobile ? "mobile" : "desktop")) &&
         (named() || searchText([field.label, field.keywords]).includes(props.query)),
     );
-  const commands = () =>
-    props.mobile ? [] : commandCatalog().filter((command) => command.container === kind());
-  const shownCommands = () =>
-    named()
-      ? commands()
-      : commands().filter((command) => matchesCommandQuery(props.config, command, props.query));
-  const own = (key: string) => props.config.containers?.[kind()]?.[key];
   const set = (key: string, value: NibSettingValue | undefined) =>
     props.onChange(withContainerSetting(props.config, kind(), key, value));
 
@@ -261,7 +248,7 @@ function ContainerGroup(props: ContainerSettingsProps & { definition: ContainerD
   });
 
   return (
-    <Show when={fields().length > 0 || shownCommands().length > 0}>
+    <Show when={fields().length > 0 || (!props.mobile && (named() || !props.query))}>
       <div class="nib-container-settings" ref={groupRef}>
         <div class="nib-container-settings-title">
           <ContainerIcon kind={kind()} icon={props.definition.icon} size={14} />
@@ -278,69 +265,27 @@ function ContainerGroup(props: ContainerSettingsProps & { definition: ContainerD
           )}
         </For>
 
-        <Show when={shownCommands().length > 0}>
-          <div data-setting-row class="nib-setting-row">
-            <span>{t("Keys")}</span>
-            <select
-              class="nib-input"
-              value={String(own(CONTAINER_PRESET_KEY) ?? "")}
-              onChange={(e) => set(CONTAINER_PRESET_KEY, e.currentTarget.value || undefined)}
-            >
-              <option value="" selected={!own(CONTAINER_PRESET_KEY)}>
-                {t("Same as the app")}
-              </option>
-              <For each={KEYMAP_PRESETS}>
-                {(preset) => (
-                  <option value={preset.id} selected={own(CONTAINER_PRESET_KEY) === preset.id}>
-                    {t(preset.label)}
-                  </option>
-                )}
-              </For>
-            </select>
-          </div>
-          <Show when={kind() !== "list"}>
-            <div data-setting-row class="nib-setting-row">
-              <span>{t("Its keys win over app-wide keys")}</span>
-              <input
-                type="checkbox"
-                checked={containerKeysFirst(props.config, kind())}
-                onChange={(e) =>
-                  set(CONTAINER_PRIORITY_KEY, e.currentTarget.checked ? undefined : false)
-                }
-              />
-            </div>
-          </Show>
+        <Show when={!props.mobile && props.onShowKeys && (named() || !props.query)}>
           <button
             type="button"
             data-setting-row
-            class={`nib-setting-row nib-disclosure ${keysOpen() || props.query ? "is-open" : ""}`}
-            aria-expanded={keysOpen()}
-            onClick={() => setKeysOpen((open) => !open)}
+            class="nib-setting-row nib-disclosure"
+            onClick={() => props.onShowKeys?.(kind())}
           >
             <span>{t("Keybindings")}</span>
             <ChevronRight size={14} />
           </button>
-          <Show when={keysOpen() || props.query}>
-            <KeybindList
-              config={props.config}
-              commands={shownCommands()}
-              allCommands={commandCatalog()}
-              onChange={props.onChange}
-              onMessage={props.onMessage}
-            />
-          </Show>
         </Show>
       </div>
     </Show>
   );
 }
 
-/** Every container's settings and keys, drawn from what the containers declare. */
+/** Every container's settings, drawn from what the containers declare. Their keys are in Keybinds. */
 export function ContainerSettings(props: ContainerSettingsProps) {
-  const lists = { kind: "list", title: "Search & Pickers", icon: Search } satisfies ContainerDefinition;
   return (
     <section class="nib-settings-section">
-      <For each={[...containerCatalog(), lists]}>
+      <For each={containerCatalog()}>
         {(definition) => <ContainerGroup {...props} definition={definition} />}
       </For>
     </section>
@@ -354,6 +299,5 @@ export const containerSettingsText = (): string =>
     ...containerCatalog().flatMap((c) => [
       c.title,
       ...(c.settings ?? []).flatMap((s) => [s.label, s.keywords]),
-      ...(c.actions ?? []).map((a) => a.title),
     ]),
   ]);
