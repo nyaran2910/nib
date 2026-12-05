@@ -8,6 +8,9 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<!-- Without this iPhones with a 120 Hz screen run every animation at 60 -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<!-- Lets system dialogs and menus inside the app follow the user's language -->
 	<key>CFBundleLocalizations</key>
 	<array>

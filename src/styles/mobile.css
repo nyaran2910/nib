@@ -42,6 +42,8 @@
 }
 
 .nib-segments {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -59,15 +61,23 @@
   font-weight: 600;
   white-space: nowrap;
   border-radius: 999px;
-  transition:
-    background 200ms ease,
-    color 200ms ease;
+  transition: color 200ms ease;
 }
 
-.nib-segments button.is-selected {
-  background: var(--nib-segment-selected);
+.nib-segments button[aria-selected="true"] {
   color: var(--nib-text);
+}
+
+.nib-segments-thumb {
+  position: absolute;
+  z-index: -1;
+  inset-block: 3px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--nib-segment-selected);
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.1);
+  transform-origin: 0 50%;
+  will-change: transform;
 }
 
 :root {
@@ -370,7 +380,7 @@ body.nib-keyboard-open.nib-toolbar-on {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: var(--nib-kb);
+  bottom: 0;
   z-index: 400;
   display: flex;
   justify-content: flex-end;
@@ -379,9 +389,8 @@ body.nib-keyboard-open.nib-toolbar-on {
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transform: translateY(20px);
+  transform: translate3d(0, calc(20px - var(--nib-kb)), 0);
   transition:
-    bottom var(--nib-kb-ms) var(--nib-ease-ios),
     transform var(--nib-kb-ms) var(--nib-ease-ios),
     opacity 180ms ease,
     visibility 180ms;
@@ -390,7 +399,7 @@ body.nib-keyboard-open.nib-toolbar-on {
 body.nib-keyboard-open .nib-toolbar.is-shown {
   opacity: 1;
   visibility: visible;
-  transform: none;
+  transform: translate3d(0, calc(-1 * var(--nib-kb)), 0);
 }
 
 .nib-toolbar-items {
@@ -648,6 +657,26 @@ html[data-platform="mobile"] .nib-palette-heading {
   background: var(--nib-border-strong);
 }
 
+/* The note that is left, while the next one comes in (PageChange.tsx) */
+.nib-page-leaving {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.nib-center-col.is-arriving {
+  position: relative;
+  z-index: 31;
+}
+
+.nib-page-leaving,
+.nib-center-col.is-arriving {
+  box-shadow: 0 0 28px rgb(0 0 0 / 0.16);
+}
+
 .nib-swipe-neighbor {
   position: fixed;
   inset: 0;
@@ -683,11 +712,21 @@ html[data-platform="mobile"] .nib-shell {
   position: fixed;
   inset: 0;
   z-index: 50;
-  transition: background 320ms ease;
 }
 
-.nib-overview.is-shown {
+/* Faded in rather than coloured in: the compositor can do that without painting every frame */
+.nib-overview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: var(--nib-overview-bg);
+  opacity: 0;
+  transition: opacity 320ms ease;
+  will-change: opacity;
+}
+
+.nib-overview.is-shown::before {
+  opacity: 1;
 }
 
 .nib-overview-top,
@@ -766,6 +805,7 @@ html[data-platform="mobile"] .nib-shell {
 }
 
 .nib-overview-grid {
+  position: relative;
   --nib-card-gap: 16px;
   height: 100%;
   overflow-y: auto;
@@ -802,6 +842,7 @@ html[data-platform="mobile"] .nib-shell {
 
 .nib-card:has(.is-zooming) {
   z-index: 4;
+  transition: none;
 }
 
 .nib-card-page {
@@ -819,6 +860,12 @@ html[data-platform="mobile"] .nib-shell {
   background: var(--nib-bg);
   box-shadow: 0 6px 22px rgb(0 0 0 / 0.1);
   transform-origin: 0 0;
+  /* Each card holds a whole page, so those out of sight are not laid out */
+  content-visibility: auto;
+}
+
+.nib-page {
+  contain: strict;
 }
 
 .nib-card-page.is-zooming {
@@ -864,6 +911,11 @@ html[data-platform="mobile"] .nib-shell {
 .nib-card:has(.is-zooming) .nib-card-close,
 .nib-card:has(.is-zooming) .nib-card-title {
   opacity: 0;
+}
+
+.nib-overview:not(.is-shown) :is(.nib-card-close, .nib-card-title) {
+  opacity: 0;
+  transition: none;
 }
 
 .nib-card-title {

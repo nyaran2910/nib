@@ -21,7 +21,7 @@ const snapshots = new Map<string, Snapshot>();
 export function captureNote(tab: ContainerTab | undefined): void {
   const source = document.querySelector<HTMLElement>(`.nib-dock-center ${SCROLLER}`);
   const shownTitle = source?.querySelector("input")?.value;
-  if (!tab || tab.isBlank || !source || shownTitle !== tab.title) return;
+  if (!tab || tab.isBlank || !source?.querySelector(".cm-line") || shownTitle !== tab.title) return;
   const node = source.cloneNode(true) as HTMLElement;
   // Typed text lives in the property, which cloning leaves behind
   const title = node.querySelector("input");

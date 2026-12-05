@@ -1,11 +1,12 @@
 import { ArrowLeftRight, FolderPlus, MoreHorizontal, Plus, Settings, Settings2, SquarePen, Trash2 } from "lucide-solid";
-import { For, Show, createMemo } from "solid-js";
+import { Show, createEffect, createMemo, on } from "solid-js";
 import type { ContextMenuItem } from "../components/ContextMenu";
 import { ContainerView } from "../containers/ContainerView";
 import { containerDefinition } from "../containers/catalog";
 import { t } from "../i18n";
 import type { ContainerTab, WindowStore } from "../state/store";
-import { createLongPress } from "../utils/longPress";
+import { areAnimationsEnabled } from "../utils/longPress";
+import { Segments } from "./Segments";
 import { drawerKinds, otherSide, placeInDrawer, type DrawerSide } from "./layout";
 
 /** A side panel on phones: its containers, one at a time, and what can be done with them. */
@@ -30,6 +31,23 @@ export function Drawer(props: { store: WindowStore; side: DrawerSide }) {
     const paneId = `drawer-${props.side}`;
     return { id: `${paneId}-${kind}`, kind, paneId, title: titleOf(kind) };
   });
+
+  let bodyRef: HTMLDivElement | undefined;
+  // The next container comes from the side its button is on
+  createEffect(
+    on(
+      selected,
+      (kind, before) => {
+        if (!kind || !before || !areAnimationsEnabled()) return;
+        const from = kinds().indexOf(kind) < kinds().indexOf(before) ? -1 : 1;
+        bodyRef?.firstElementChild?.animate(
+          [{ opacity: 0, transform: `translate3d(${from * 28}px, 0, 0)` }, {}],
+          { duration: 280, easing: "cubic-bezier(0.32, 0.72, 0, 1)" },
+        );
+      },
+      { defer: true },
+    ),
+  );
 
   const create = (mode: "note" | "folder") => props.store.setSidebarCreateMode(mode);
 
@@ -96,30 +114,16 @@ export function Drawer(props: { store: WindowStore; side: DrawerSide }) {
       </header>
 
       <Show when={kinds().length > 1}>
-        <div class="nib-segments nib-drawer-segments" role="tablist">
-          <For each={kinds()}>
-            {(kind) => {
-              const press = createLongPress((x, y) => openMenu(x, y, kind));
-              return (
-                <button
-                  role="tab"
-                  aria-selected={kind === selected()}
-                  class={kind === selected() ? "is-selected" : ""}
-                  onTouchStart={press.onTouchStart}
-                  onTouchMove={press.onTouchMove}
-                  onTouchEnd={press.onTouchEnd}
-                  onTouchCancel={press.onTouchCancel}
-                  onClick={() => !press.wasLongPress() && props.store.selectInDrawer(kind)}
-                >
-                  {titleOf(kind)}
-                </button>
-              );
-            }}
-          </For>
-        </div>
+        <Segments
+          class="nib-drawer-segments"
+          segments={kinds().map((kind) => ({ id: kind, label: titleOf(kind) }))}
+          selected={selected()}
+          onSelect={(kind) => props.store.selectInDrawer(kind)}
+          onMenu={openMenu}
+        />
       </Show>
 
-      <div class="nib-drawer-body">
+      <div class="nib-drawer-body" ref={bodyRef}>
         <Show
           when={tab()}
           fallback={

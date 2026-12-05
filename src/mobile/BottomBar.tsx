@@ -1,11 +1,12 @@
 import { ChevronLeft, ChevronRight, Redo2, Search, TextAlignStart, Undo2 } from "lucide-solid";
-import { Show, createComputed, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { redo, undo } from "@codemirror/commands";
 import { t } from "../i18n";
 import type { ContainerTab, WindowStore } from "../state/store";
 import { keyboardOpen } from "../utils/keyboard";
 import { NotePage, captureNote } from "./NotePage";
-import { createSpring } from "./spring";
+import { PageChange, type LeavingNote } from "./PageChange";
+import { createGlide, createSpring } from "./spring";
 
 const PAGE_GAP = 14;
 /** Scrolling this far takes the bar from full size to just the title */
@@ -28,6 +29,7 @@ export function BottomBar(props: {
   store: WindowStore;
   /** The note area that moves with the finger */
   page: () => HTMLElement | undefined;
+  leaving: LeavingNote;
   onMenu: (anchor: DOMRect) => void;
 }) {
   let barRef: HTMLElement | undefined;
@@ -43,14 +45,6 @@ export function BottomBar(props: {
     !tab || tab.isBlank ? t("New tab") : tab.title;
   const syncing = () => props.store.syncStatus() === "syncing";
 
-  // Runs before the editor moves on to the next note, so the one being left is still on screen
-  createComputed<ContainerTab | undefined>((left) => {
-    const [pane] = props.store.panesInPanel("center");
-    const current = pane && props.store.activeContainerInPane(pane.id);
-    if (left && left.id !== current?.id) captureNote(left);
-    return current;
-  });
-
   // --- Shrinking while reading: 0 is the full bar, 1 only the title
   const shrink = createSpring(0, (value) => {
     const at = clamp(value, 0, 1).toFixed(4);
@@ -65,7 +59,7 @@ export function BottomBar(props: {
 
   const settleShrink = () => {
     const at = shrink.get();
-    if (at > 0 && at < 1) shrink.to(lastTop > 60 && (direction > 0 ? at > 0.25 : at > 0.75) ? 1 : 0, 0, 0.002);
+    if (at > 0 && at < 1) shrink.to(lastTop > 60 && (direction > 0 ? at > 0.25 : at > 0.75) ? 1 : 0, 0.002);
   };
   const onScroll = (e: Event) => {
     const el = e.target as HTMLElement;
@@ -93,7 +87,7 @@ export function BottomBar(props: {
   });
   const grow = () => {
     window.clearTimeout(scrollEnd);
-    shrink.to(0, 0, 0.002);
+    shrink.to(0, 0.002);
   };
   createEffect(
     on(
@@ -123,22 +117,26 @@ export function BottomBar(props: {
   });
 
   // --- Sliding between tabs: the page, its neighbour and both titles move as one
-  const slide = createSpring(0, (dx) => {
-    const page = props.page();
-    if (page) page.style.transform = dx ? `translate3d(${dx}px, 0, 0)` : "";
+  const slide = createGlide(0, (dx) => {
     const span = window.innerWidth + PAGE_GAP;
     const side = neighbor()?.side ?? 0;
-    if (neighborRef) neighborRef.style.transform = `translate3d(${dx + side * span}px, 0, 0)`;
     const pill = pillRef?.offsetWidth ?? 0;
     const share = dx / span;
-    if (titleRef) {
-      titleRef.style.translate = dx ? `${share * pill}px 0` : "";
-      titleRef.style.opacity = dx ? String(clamp(1 - Math.abs(share) * 1.6, 0, 1)) : "";
-    }
-    if (nextTitleRef) {
-      nextTitleRef.style.translate = `${(share + side) * pill}px 0`;
-      nextTitleRef.style.opacity = String(clamp(Math.abs(share) * 1.6 - 0.6, 0, 1));
-    }
+    return [
+      [props.page(), { transform: dx ? `translate3d(${dx}px, 0, 0)` : "none" }],
+      [neighborRef, { transform: `translate3d(${dx + side * span}px, 0, 0)` }],
+      [
+        titleRef,
+        { translate: `${share * pill}px 0`, opacity: String(clamp(1 - Math.abs(share) * 1.6, 0, 1)) },
+      ],
+      [
+        nextTitleRef,
+        {
+          translate: `${(share + side) * pill}px 0`,
+          opacity: String(clamp(Math.abs(share) * 1.6 - 0.6, 0, 1)),
+        },
+      ],
+    ];
   });
 
   /** The tab on that side; past the last one waits a new, empty tab. */
@@ -245,6 +243,7 @@ export function BottomBar(props: {
   /** The still page stays in front until the editor behind it shows the same note. */
   const handOver = async (tab: ContainerTab) => {
     handingOver = true;
+    props.leaving.setByHand(true);
     if (tab.id === "new-tab") props.store.openEmptyTab();
     else await props.store.selectContainer(tab.id, false);
     requestAnimationFrame(() =>
@@ -252,6 +251,7 @@ export function BottomBar(props: {
         slide.set(0);
         setNeighbor(null);
         handingOver = false;
+        props.leaving.setByHand(false);
       }),
     );
   };
@@ -271,6 +271,7 @@ export function BottomBar(props: {
 
   return (
     <>
+      <PageChange store={props.store} page={props.page} note={props.leaving} />
       <Show when={neighbor()}>
         {(side) => (
           <div
@@ -323,10 +324,7 @@ export function BottomBar(props: {
           <button
             class="nib-bar-title"
             aria-label={t("Show Tabs")}
-            onClick={tap(() => {
-              captureNote(note());
-              props.store.setMobileTabsOpen(true);
-            })}
+            onClick={tap(() => props.store.setMobileTabsOpen(true))}
           >
             <span ref={titleRef} class={note()?.missing ? "is-missing" : ""}>
               {titleOf(note())}

@@ -45,6 +45,8 @@ export function createNoteHistory(
   };
 
   return {
+    /** How far along the trail the note in front is */
+    place: () => trail().at,
     canGoBack: () => canGo(-1),
     canGoForward: () => canGo(1),
     goBack: () => go(-1),

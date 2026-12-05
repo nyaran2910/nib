@@ -37,6 +37,7 @@ import { KeyHints } from "./keymap/KeyHints";
 import { createKeyDispatcher } from "./keymap/dispatcher";
 import { currentKeyFocus } from "./keymap/focus";
 import { BottomBar } from "./mobile/BottomBar";
+import { createLeavingNote } from "./mobile/PageChange";
 import { EditorToolbar } from "./mobile/EditorToolbar";
 import { SideDrawers } from "./mobile/SideDrawers";
 import { TabOverview } from "./mobile/TabOverview";
@@ -65,6 +66,7 @@ export function App() {
   });
   const [booted, setBooted] = createSignal(false);
   const plugins = createPluginManager(store);
+  const leavingNote = createLeavingNote(store);
 
   // Keep in-process tmux session server warm whenever layout, containers, or root change
   createEffect(() => {
@@ -410,7 +412,7 @@ export function App() {
       </Show>
 
       <Show when={store.isMobile()}>
-        <BottomBar store={store} page={() => centerColRef} onMenu={openNoteMenu} />
+        <BottomBar store={store} page={() => centerColRef} leaving={leavingNote} onMenu={openNoteMenu} />
         <EditorToolbar store={store} />
         <TabOverview store={store} page={() => centerColRef} />
       </Show>

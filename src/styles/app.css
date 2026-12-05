@@ -4419,6 +4419,11 @@ html[data-platform="mobile"] .nib-setup-modal {
   transition: padding-bottom var(--nib-kb-ms) var(--nib-ease-ios);
 }
 
+/* The note is laid out once when the keyboard leaves, and waits behind it */
+html[data-platform="mobile"] body:not(.nib-keyboard-open) #root {
+  transition: none;
+}
+
 html[data-platform="mobile"] input,
 html[data-platform="mobile"] textarea,
 html[data-platform="mobile"] select,

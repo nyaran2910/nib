@@ -3,7 +3,7 @@ import type { WindowStore } from "../state/store";
 import { dismissKeyboard } from "../utils/keyboard";
 import { Drawer } from "./Drawer";
 import type { DrawerSide } from "./layout";
-import { createSpring } from "./spring";
+import { createGlide } from "./spring";
 
 const SLOP = 10;
 /** Where a flick would come to rest, judged from its speed */
@@ -30,11 +30,11 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
   const rightEnabled = () => props.store.config().mobile.right_panel;
   const target = () => (props.store.leftVisible() ? 1 : props.store.rightVisible() ? -1 : 0);
 
-  const position = createSpring(0, (at) => {
-    if (wraps.left) wraps.left.style.transform = `translate3d(${(clamp(at, 0, 1) - 1) * 101}%, 0, 0)`;
-    if (wraps.right) wraps.right.style.transform = `translate3d(${(1 - clamp(-at, 0, 1)) * 101}%, 0, 0)`;
-    if (backdropRef) backdropRef.style.opacity = String(Math.min(1, Math.abs(at)));
-  });
+  const position = createGlide(0, (at) => [
+    [wraps.left, { transform: `translate3d(${(clamp(at, 0, 1) - 1) * 101}%, 0, 0)` }],
+    [wraps.right, { transform: `translate3d(${(1 - clamp(-at, 0, 1)) * 101}%, 0, 0)` }],
+    [backdropRef, { opacity: String(Math.min(1, Math.abs(at))) }],
+  ]);
 
   createEffect(() => {
     const open = target();

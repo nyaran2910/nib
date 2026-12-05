@@ -32,6 +32,7 @@ import { confirmDialog, type FileNode } from "../state/ipc";
 import type { WindowStore } from "../state/store";
 import type { NibSettingValue } from "../plugins/types";
 import { formatShortcutInline } from "../utils/keybinds";
+import { rearrange } from "../utils/rearrange";
 import { isComposingKey } from "../utils/listCursor";
 import { createLongPress, isMobileUI } from "../utils/longPress";
 import type { ContextMenuItem } from "./ContextMenu";
@@ -91,9 +92,11 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     props.store.vaultInfo().state.initialized && props.store.vaultInfo().state.mode === "github";
 
   /** Direct children of explorerDir start at depth 0; all folders start collapsed by default */
-  const flatItems = createMemo<FlatTreeItem[]>(() => {
+  const flatItems = createMemo<FlatTreeItem[]>((before) => {
     if (!props.store.explorerDir()) return [];
     const out: FlatTreeItem[] = [];
+    // A row that looks the same stays the same one, so opening a folder does not draw all others anew
+    const known = new Map(before.map((item) => [item.node.path, item]));
     const expanded = expandedDirs();
     const allowHidden = showHidden();
     const allowIgnored = showIgnored();
@@ -114,7 +117,17 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
         if (node.is_archived && !allowArchived) continue;
 
         const dimmed = isHiddenItem || gitIgnored || Boolean(node.is_archived);
-        out.push({ node, depth, parentPath, dimmed, manuallyHidden });
+        const item = { node, depth, parentPath, dimmed, manuallyHidden };
+        const old = known.get(node.path);
+        const same =
+          old &&
+          old.node.name === node.name &&
+          old.node.is_dir === node.is_dir &&
+          old.depth === depth &&
+          old.parentPath === parentPath &&
+          old.dimmed === dimmed &&
+          old.manuallyHidden === manuallyHidden;
+        out.push(same ? Object.assign(old, { node }) : item);
         if (node.is_dir && expanded.has(node.path)) {
           walk(node.children, depth + 1, node.path);
         }
@@ -122,7 +135,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     };
     walk(props.store.explorerTree(), 0, null);
     return out;
-  });
+  }, []);
 
   const moveCursorToIndex = (nextIdx: number) => {
     const list = flatItems();
@@ -236,14 +249,17 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
   );
 
   const toggleDir = (dirPath: string, forceOpen?: boolean) => {
-    setExpandedDirs((prev) => {
-      const next = new Set(prev);
-      const isOpen = next.has(dirPath);
-      if (forceOpen === true) next.add(dirPath);
-      else if (forceOpen === false) next.delete(dirPath);
-      else if (isOpen) next.delete(dirPath);
-      else next.add(dirPath);
-      return next;
+    const change = () =>
+      setExpandedDirs((prev) => {
+        const next = new Set(prev);
+        if (forceOpen ?? !next.has(dirPath)) next.add(dirPath);
+        else next.delete(dirPath);
+        return next;
+      });
+    if (!isMobileUI()) return void change();
+    void rearrange(explorerRef, ".nib-tree-item", change, {
+      duration: 260,
+      enterFrom: "translate3d(0, -10px, 0)",
     });
   };
 

@@ -5,7 +5,9 @@ import { t } from "../i18n";
 import { rereadNote, type FileNode } from "../state/ipc";
 import type { ContainerTab, WindowStore } from "../state/store";
 import { areAnimationsEnabled, createLongPress } from "../utils/longPress";
-import { NotePage, forgetNote } from "./NotePage";
+import { rearrange } from "../utils/rearrange";
+import { NotePage, captureNote, forgetNote } from "./NotePage";
+import { Segments } from "./Segments";
 
 const ZOOM_MS = 400;
 const EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
@@ -128,16 +130,6 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
   const card = (id: string) =>
     gridRef?.querySelector<HTMLElement>(`[data-tab-card="${id}"] .nib-card-page`) ?? null;
 
-  /** The transform that puts a card's page exactly over the page it stands for. */
-  const overPage = (el: HTMLElement, page: DOMRect) => {
-    const rect = el.getBoundingClientRect();
-    const scale = page.width / rect.width;
-    // The card leaves out the top of the page, so it starts that much lower
-    const still = el.querySelector(".nib-page")?.getBoundingClientRect();
-    const crop = still ? (rect.top - still.top) * scale : 0;
-    return `translate3d(${page.left - rect.left}px, ${page.top + crop - rect.top}px, 0) scale(${scale.toFixed(5)})`;
-  };
-
   const fitPages = () => {
     const width = gridRef?.querySelector<HTMLElement>(".nib-card")?.offsetWidth;
     if (width) gridRef?.style.setProperty("--nib-card-scale", String(width / window.innerWidth));
@@ -152,18 +144,49 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     onCleanup(() => window.removeEventListener("resize", fitPages));
   });
 
-  const zoom = async (el: HTMLElement, page: DOMRect, direction: "in" | "out") => {
-    const away = overPage(el, page);
+  /**
+   * Moves a card between its place in the grid and the page it stands for. The page itself makes the
+   * same movement underneath: the card leaves out its top and bottom, which fade instead of vanishing.
+   */
+  const zoom = async (el: HTMLElement, direction: "in" | "out", onStart: () => void) => {
+    const page = props.page();
+    const still = el.querySelector(".nib-page")?.getBoundingClientRect();
+    if (!page || !still) return onStart();
+    const card = el.getBoundingClientRect();
+    const full = { width: window.innerWidth, left: 0, top: 0 };
+    // Pulled up by the finger, the page is smaller and higher already
+    const from = direction === "in" ? page.getBoundingClientRect() : full;
+    const place = (left: number, top: number, scale: number) => ({
+      transform: `translate3d(${left}px, ${top}px, 0) scale(${scale.toFixed(5)})`,
+    });
+    const larger = from.width / card.width;
+    const crop = (card.top - still.top) * larger;
+    const cardAway = place(from.left - card.left, from.top + crop - card.top, larger);
+    const pageAway = place(card.left, still.top, card.width / full.width);
+    const cardPath = [cardAway, { transform: "none" }];
+    const pagePath = [place(from.left, from.top, from.width / full.width), pageAway];
+    const timing = { duration: ZOOM_MS, easing: EASE, fill: "both" } as const;
+
+    // Painted as layers of their own first, or the movement would be well under way when it is seen.
+    // Until then the card lies over the page it looks like.
     el.classList.add("is-zooming");
-    el.style.transition = "none";
-    el.style.transform = direction === "in" ? away : "none";
+    page.style.willChange = "transform";
+    if (direction === "in") el.style.transform = cardAway.transform;
     await nextFrame();
-    el.style.transition = `transform ${ZOOM_MS}ms ${EASE}, border-radius ${ZOOM_MS}ms ${EASE}`;
-    el.style.transform = direction === "in" ? "none" : away;
-    await wait(ZOOM_MS);
-    el.classList.remove("is-zooming");
-    el.style.transition = "";
+    await nextFrame();
     el.style.transform = "";
+    onStart();
+    page.style.transition = "none";
+    page.style.transformOrigin = "0 0";
+    const animations = [
+      el.animate(direction === "in" ? cardPath : cardPath.reverse(), timing),
+      page.animate(direction === "in" ? pagePath : pagePath.reverse(), timing),
+    ];
+    await Promise.allSettled(animations.map((animation) => animation.finished));
+    page.style.transformOrigin = "";
+    page.style.willChange = "";
+    animations.forEach((animation) => animation.cancel());
+    el.classList.remove("is-zooming");
   };
 
   const resetPage = () => {
@@ -172,39 +195,36 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     page.style.transition = "none";
     page.style.transform = "";
     page.style.borderRadius = "";
-    page.style.visibility = "";
   };
 
   const open = async () => {
     setView("tabs");
     setQuery("");
     setSearching(false);
+    captureNote(props.store.activeEditorContainer());
     setMounted(true);
+    // Called from an effect, where Solid only draws the cards once that has returned
+    await Promise.resolve();
+    if (!props.store.mobileTabsOpen()) return setMounted(false);
     fitPages();
     const active = card(props.store.activeEditorId());
     active?.scrollIntoView({ block: "center" });
-    const page = props.page();
-    const rect = page?.getBoundingClientRect();
-    if (active && rect && areAnimationsEnabled()) {
-      const zooming = zoom(active, rect, "in");
-      await nextFrame();
-      if (page) page.style.visibility = "hidden";
-      setShown(true);
-      await zooming;
-    } else {
-      setShown(true);
-    }
+    if (active && areAnimationsEnabled()) await zoom(active, "in", () => setShown(true));
+    else setShown(true);
     if (props.store.mobileTabsOpen()) resetPage();
   };
 
   const close = async () => {
     resetPage();
     const active = card(props.store.activeEditorId());
-    setShown(false);
-    if (areAnimationsEnabled()) {
-      const full = new DOMRect(0, 0, window.innerWidth, window.innerHeight);
-      if (active && view() === "tabs") await zoom(active, full, "out");
-      else await wait(220);
+    // A new tab is the last one, possibly out of sight
+    active?.scrollIntoView({ block: "nearest" });
+    const leave = () => setShown(false);
+    if (active && view() === "tabs" && areAnimationsEnabled()) {
+      await zoom(active, "out", leave);
+    } else {
+      leave();
+      if (areAnimationsEnabled()) await wait(320);
     }
     if (!props.store.mobileTabsOpen()) setMounted(false);
   };
@@ -226,28 +246,8 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     dismiss();
   };
 
-  /** Lets the remaining cards glide to their new places. */
-  const rearrange = async (change: () => Promise<void>) => {
-    const cards = () => Array.from(gridRef?.querySelectorAll<HTMLElement>("[data-tab-card]") ?? []);
-    const before = new Map(cards().map((el) => [el, el.getBoundingClientRect()]));
-    await change();
-    if (!areAnimationsEnabled()) return;
-    for (const el of cards()) {
-      const from = before.get(el);
-      const to = el.getBoundingClientRect();
-      if (!from || (from.left === to.left && from.top === to.top)) continue;
-      el.animate(
-        [
-          { transform: `translate3d(${from.left - to.left}px, ${from.top - to.top}px, 0)` },
-          { transform: "none" },
-        ],
-        { duration: 300, easing: EASE },
-      );
-    }
-  };
-
   const closeTabs = async (ids: string[]) =>
-    rearrange(async () => {
+    rearrange(gridRef, "[data-tab-card]", async () => {
       for (const id of ids) {
         const tab = props.store.editorContainers().find((c) => c.id === id);
         const lastBlank = props.store.editorContainers().length === 1 && tab?.isBlank;
@@ -302,9 +302,15 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
     ]);
   };
 
-  // Recent notes are read when first looked at
+  // Read once the overview has come to rest, so that they are there when looked at
+  const [settled, setSettled] = createSignal(false);
   createEffect(() => {
-    if (!mounted() || view() !== "recent") return;
+    if (!shown()) return void setSettled(false);
+    const timer = window.setTimeout(() => setSettled(true), ZOOM_MS + 50);
+    onCleanup(() => window.clearTimeout(timer));
+  });
+  createEffect(() => {
+    if (!settled() && view() !== "recent") return;
     let cancelled = false;
     onCleanup(() => (cancelled = true));
     void Promise.all(
@@ -318,6 +324,20 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
       })),
     ).then((notes) => !cancelled && setRecent(notes));
   });
+
+  // The other cards come from the side their button is on, the recent ones once they are read
+  createEffect(
+    on(
+      () => [view(), view() === "recent" && recent().length > 0] as const,
+      ([now, loaded], before) => {
+        if (!before || !shown() || (now === "recent" && !loaded) || !areAnimationsEnabled()) return;
+        gridRef?.animate(
+          [{ opacity: 0, transform: `translate3d(${now === "recent" ? -36 : 36}px, 0, 0)` }, {}],
+          { duration: 300, easing: EASE },
+        );
+      },
+    ),
+  );
 
   const openRecent = async (path: string) => {
     await props.store.openFile(path);
@@ -408,26 +428,21 @@ export function TabOverview(props: { store: WindowStore; page: () => HTMLElement
           <button class="nib-glass nib-round-btn is-large" aria-label={t("New Tab")} onClick={newTab}>
             <Plus size={24} />
           </button>
-          <div class="nib-glass nib-segments" role="tablist">
-            <button
-              role="tab"
-              aria-selected={view() === "recent"}
-              class={view() === "recent" ? "is-selected" : ""}
-              onClick={() => setView("recent")}
-            >
-              {t("Recent")}
-            </button>
-            <button
-              role="tab"
-              aria-selected={view() === "tabs"}
-              class={view() === "tabs" ? "is-selected" : ""}
-              onClick={() => setView("tabs")}
-            >
-              {props.store.editorContainers().length === 1
-                ? t("1 Tab")
-                : t("{count} Tabs", { count: props.store.editorContainers().length })}
-            </button>
-          </div>
+          <Segments
+            class="nib-glass"
+            segments={[
+              { id: "recent", label: t("Recent") },
+              {
+                id: "tabs",
+                label:
+                  props.store.editorContainers().length === 1
+                    ? t("1 Tab")
+                    : t("{count} Tabs", { count: props.store.editorContainers().length }),
+              },
+            ]}
+            selected={view()}
+            onSelect={(next) => setView(next === "recent" ? "recent" : "tabs")}
+          />
           <button class="nib-round-btn is-large is-done" aria-label={t("Done")} onClick={dismiss}>
             <Check size={24} />
           </button>
