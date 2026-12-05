@@ -1,0 +1,14 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "version": "1.0.0",
+  "description": "Daily notes and notes with a date, by day",
+  "api": 1,
+  "permissions": ["notes:read", "notes:write"],
+  "translations": {
+    "ja": {
+      "name": "カレンダー",
+      "description": "デイリーノートと日付のあるノートを、日ごとに"
+    }
+  }
+}

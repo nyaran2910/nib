@@ -33,8 +33,15 @@ import { activePreset } from "../keymap/resolve";
 import { pluginRegistry } from "../plugins/registry";
 import { isMobileUI } from "../utils/longPress";
 import { createImagePasteExtension, insertImages } from "./imagePaste";
-import { createRenderMarkdownExtension, externalEdit } from "./renderMarkdown";
-import { createMacEmacsInsertKeymap, createVimExtension, type VimModeLabel } from "./vimExtension";
+import { externalEdit, hiddenEnd, leaveHidden } from "./frontmatter";
+import { createLinkClicks } from "./links";
+import { createRenderMarkdownExtension } from "./renderMarkdown";
+import {
+  createMacEmacsInsertKeymap,
+  createVimExtension,
+  verticalArrowKeys,
+  type VimModeLabel,
+} from "./vimExtension";
 
 export interface CursorMetrics {
   line: number;
@@ -59,6 +66,8 @@ export interface NibEditorController {
 
 export interface CreateEditorParams {
   parent: HTMLElement;
+  /** What comes above the text and scrolls with it on the desktop */
+  head: HTMLElement;
   initialContent: string;
   config: AppConfig;
   getStorageConfig: () => StorageConfig;
@@ -67,6 +76,7 @@ export interface CreateEditorParams {
   isReadOnly: () => boolean;
   onSave: () => void;
   onQuit?: () => void;
+  onOpenLink: (href: string) => void;
   onStatus?: (message: string) => void;
   onChange: (content: string) => void;
   onCursorChange: (metrics: CursorMetrics) => void;
@@ -220,6 +230,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
           onModeChange: params.onVimModeChange,
           onSave: params.onSave,
           onQuit: params.onQuit,
+          onOpenLink: params.onOpenLink,
         })
       : [];
 
@@ -227,7 +238,18 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     usesEmacsKeys(cfg) ? createMacEmacsInsertKeymap() : [];
 
   const makeMobileBehaviorExt = (): Extension => {
-    if (!isMobileUI()) return [drawSelection(), highlightActiveLine()];
+    if (!isMobileUI()) {
+      return [
+        drawSelection(),
+        highlightActiveLine(),
+        // Going up to the first line brings the title back as well
+        EditorView.scrollMargins.of((view) => {
+          const { head } = view.state.selection.main;
+          const first = view.state.doc.lineAt(hiddenEnd(view.state));
+          return head <= first.to ? { top: params.head.offsetHeight + 10 } : null;
+        }),
+      ];
+    }
     const prose = isCurrentMarkdown();
     return [
       EditorView.contentAttributes.of({
@@ -262,6 +284,12 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         )
       : [];
 
+  /** On phones the title scrolls with the page around the editor, elsewhere inside the editor. */
+  const placeHead = () => {
+    if (isMobileUI()) params.parent.before(params.head);
+    else if (params.head.parentElement !== view.scrollDOM) view.scrollDOM.prepend(params.head);
+  };
+
   let languageLoadSeq = 0;
   const syncLanguageForCurrentFile = (targetView: EditorView) => {
     const filePath = params.getActiveFilePath();
@@ -277,6 +305,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
           editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, false)),
         ],
       });
+      leaveHidden(targetView);
       return;
     }
 
@@ -311,6 +340,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   const buildExtensions = (cfg: AppConfig): Extension[] => [
     emacsCompartment.of(makeEmacsExt(cfg)),
     vimCompartment.of(makeVimExt(cfg)),
+    verticalArrowKeys,
     history(),
     mobileBehaviorCompartment.of(makeMobileBehaviorExt()),
     highlightSelectionMatches(),
@@ -320,6 +350,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     languageCompartment.of(isCurrentMarkdown() ? makeMarkdownLangExt() : []),
     renderMdCompartment.of(makeRenderMdExt(cfg)),
     createImagePasteExtension(imageOptions),
+    createLinkClicks(params.onOpenLink),
     lineNumbersCompartment.of(isMobileUI() ? [] : makeLineNumbersExt(cfg.editor.line_number_mode)),
     indentCompartment.of(indentUnit.of(" ".repeat(Math.max(1, cfg.editor.tab_size)))),
     Prec.low(keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab])),
@@ -345,6 +376,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   };
 
   const view = new EditorView({ state: createFreshState(params.initialContent), parent: params.parent });
+  placeHead();
   syncLanguageForCurrentFile(view);
   params.onCursorChange(computeMetrics(view.state));
 
@@ -445,6 +477,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
 
       const effects: StateEffect<unknown>[] = [];
       if (platformChanged) {
+        placeHead();
         effects.push(mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()));
       }
       if (usesEmacsKeys(config) !== prevEmacsKeys) {
@@ -489,6 +522,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       }
       if (effects.length > 0) {
         view.dispatch({ effects });
+        leaveHidden(view);
       }
     },
     insertImages: (files) => insertImages(files, view, imageOptions),

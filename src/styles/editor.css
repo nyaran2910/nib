@@ -132,6 +132,39 @@ html[data-platform="mobile"] .nib-missing-note-btn {
   align-items: flex-start;
 }
 
+/* The title is part of what scrolls: above the text, with the line numbers beside the text only */
+html:not([data-platform="mobile"]) .nib-cm-host .cm-scroller {
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  align-items: stretch !important;
+}
+
+html[data-platform="mobile"] .nib-editor-head {
+  display: contents;
+}
+
+.nib-cm-host .cm-scroller > .nib-editor-head {
+  grid-area: 1 / 2;
+}
+
+.nib-cm-host .cm-scroller > .cm-gutters {
+  grid-area: 2 / 1;
+}
+
+html:not([data-platform="mobile"]) .nib-cm-host .cm-scroller > .cm-content {
+  grid-area: 2 / 2;
+  min-height: 0;
+}
+
+.nib-cm-host .cm-scroller > .nib-editor-head > .nib-editor-inline-title-wrap {
+  padding: 12px 0 14px;
+}
+
+.nib-cm-host .cm-scroller > .nib-editor-head > .nib-missing-note {
+  padding: 0 0 14px;
+}
+
 /* Centered column (default): gutter sits right beside the centered text column */
 .nib-cm-host .cm-editor.nib-width-centered .cm-scroller {
   padding: 10px max(32px, calc((100% - 760px) / 2)) 96px;
@@ -525,6 +558,18 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   color: var(--nib-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.cm-rm-brackets * {
+  color: inherit !important;
+  text-decoration: none !important;
+}
+
+/* The syntax colours of an address would show through where the words are one */
+.cm-rm-link * {
+  color: inherit !important;
+  text-decoration: inherit;
 }
 
 /* Code blocks: translucent background so Vim Visual selection always shines clearly through */
@@ -651,10 +696,89 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   user-select: none;
 }
 
-/* --- Inline Image Preview Widget --- */
-.cm-rm-image-widget {
+/* --- Code blocks drawn by a plugin --- */
+.cm-rm-embed {
+  display: inline-block;
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+  vertical-align: top;
+  margin: 6px 0;
+  white-space: normal;
+  word-break: normal;
+  cursor: default;
+  outline: none;
+}
+
+/* The words line up with the note, and the tint of a row reaches a little further, like code */
+.cm-rm-embed-body {
+  margin-inline: -10px;
+  line-height: 1.5;
+}
+
+.cm-rm-embed :is(.nib-view-row, .nib-view-toggle, .nib-view-text, .nib-view-table table) {
+  font-size: 0.92em;
+}
+
+.cm-rm-embed :is(.nib-view-heading, .nib-view-group > h3) {
+  font-size: 0.85em;
+}
+
+.cm-rm-embed .nib-view-toggle input {
+  margin-top: 0.22em;
+}
+
+.cm-rm-embed .nib-plugin-frame {
   display: block;
-  margin: 8px 0 12px;
+  width: calc(100% - 20px);
+  height: 24px;
+  margin: 0 10px;
+}
+
+.cm-rm-embed-edit {
+  appearance: none;
+  position: absolute;
+  /* Beside the line above, so that it never covers what the plugin draws */
+  top: -26px;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: var(--nib-bg-elevated);
+  color: var(--nib-text-tertiary);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.cm-rm-embed:hover > .cm-rm-embed-edit,
+.cm-rm-embed-edit:focus-visible {
+  opacity: 1;
+}
+
+/* Nothing hovers on a phone, so there the button has a place of its own */
+html[data-platform="mobile"] .cm-rm-embed {
+  padding-top: 28px;
+}
+
+html[data-platform="mobile"] .cm-rm-embed-edit {
+  top: -4px;
+  right: -6px;
+  width: 44px;
+  height: 36px;
+  background: transparent;
+  opacity: 1;
+}
+
+/* --- Inline Image Preview Widget --- */
+/* Padding, since the editor does not see margins: every picture would shift what it knows about the
+   lines below it, and with that the line numbers and where a click lands */
+.cm-rm-image-widget {
+  display: flow-root;
+  padding: 8px 0 12px;
 }
 
 .cm-rm-image-widget img {

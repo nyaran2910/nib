@@ -1,10 +1,8 @@
 import {
   cursorCharLeft,
   cursorCharRight,
-  cursorLineDown,
   cursorLineEnd,
   cursorLineStart,
-  cursorLineUp,
   deleteCharBackward,
   deleteCharForward,
   deleteGroupBackward,
@@ -13,7 +11,7 @@ import {
   splitLine,
   transposeChars,
 } from "@codemirror/commands";
-import { EditorSelection, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -31,7 +29,18 @@ import {
   type OperatorArgs,
   type Pos,
 } from "@replit/codemirror-vim";
-import { getCollapsedBlockMathAtLine } from "./renderMarkdown";
+import { hiddenEnd } from "./frontmatter";
+import { linkAt } from "./links";
+import {
+  columnAt,
+  cursorRowDown,
+  cursorRowUp,
+  moveByRow,
+  moveByScreen,
+  selectRowDown,
+  selectRowUp,
+  type Spot,
+} from "./verticalMotion";
 
 export type VimModeLabel = "NORMAL" | "INSERT" | "VISUAL" | "V-LINE" | "V-BLOCK" | "REPLACE";
 
@@ -72,6 +81,7 @@ interface ViewYankConfig {
   timer?: number;
   onSave?: () => void;
   onQuit?: () => void;
+  onOpenLink?: (href: string) => void;
 }
 
 const viewConfigs = new WeakMap<EditorView, ViewYankConfig>();
@@ -82,6 +92,36 @@ function posToOffset(view: EditorView, pos: Pos): number {
   const line = view.state.doc.line(lineNum);
   const ch = Math.min(Math.max(0, pos.ch), line.length);
   return line.from + ch;
+}
+
+function offsetToPos(view: EditorView, offset: number): Pos {
+  const line = view.state.doc.lineAt(offset);
+  return { line: line.number - 1, ch: offset - line.from };
+}
+
+const measuredFromText = new WeakSet<object>();
+
+/**
+ * Vim counts what is on screen (`H`, `L`, `C-e` …) from the top of the text, but in Nib the title
+ * comes first in the same scroller.
+ */
+function measureFromText(cm: CodeMirrorV, view: EditorView): void {
+  if (measuredFromText.has(cm)) return;
+  measuredFromText.add(cm);
+  const above = () =>
+    view.contentDOM.getBoundingClientRect().top -
+    view.scrollDOM.getBoundingClientRect().top +
+    view.scrollDOM.scrollTop;
+  const adapter = cm as unknown as {
+    getScrollInfo: () => { top: number };
+    scrollTo: (x: number | null, y: number | null) => void;
+  };
+  const { getScrollInfo, scrollTo } = adapter;
+  adapter.getScrollInfo = () => {
+    const info = getScrollInfo.call(cm);
+    return { ...info, top: info.top - above() };
+  };
+  adapter.scrollTo = (x, y) => scrollTo.call(cm, x, y === null || y === undefined ? null : y + above());
 }
 
 function triggerYankFlash(view: EditorView, ranges: YankFlashRange[]): void {
@@ -173,14 +213,12 @@ function registerGlobalVimEnhancements(): void {
     },
   );
 
-  // Visual-line navigation for j / k (moves by wrapped display lines like gj / gk)
-  // while stepping cleanly into collapsed KaTeX block math instead of skipping or jumping over lines.
+  // j / k move by what is on screen, like gj / gk
   Vim.map("j", "gj", "normal");
   Vim.map("k", "gk", "normal");
   Vim.map("j", "gj", "visual");
   Vim.map("k", "gk", "visual");
 
-  let lastDisplayMotionFn: unknown = null;
   const moveByDisplayLines = (
     cm: CodeMirrorV,
     head: Pos,
@@ -188,123 +226,66 @@ function registerGlobalVimEnhancements(): void {
     vimState: { lastMotion?: unknown; lastHSPos?: number; lastHPos?: number },
   ): Pos => {
     const view = cm.cm6 as EditorView;
-    const state = view.state;
-    const doc = state.doc;
-    const forward = Boolean(motionArgs.forward);
-    const repeat = Math.max(1, Math.round(motionArgs.repeat ?? 1));
-
-    if (vimState.lastMotion !== lastDisplayMotionFn || vimState.lastHSPos === undefined) {
-      vimState.lastHSPos = cm.charCoords(head, "div").left;
+    let spot: Spot = { pos: posToOffset(view, head), assoc: 1 };
+    if (vimState.lastMotion !== moveByDisplayLines || vimState.lastHSPos === undefined) {
+      vimState.lastHSPos = columnAt(view, spot);
     }
-
-    let cur: Pos = head;
-    for (let i = 0; i < repeat; i++) {
-      const curLineNum = cur.line + 1;
-      const curCollapsed = getCollapsedBlockMathAtLine(state, curLineNum);
-      if (curCollapsed) {
-        const targetLine = forward ? curLineNum + 1 : curLineNum - 1;
-        if (targetLine >= curCollapsed.startLine && targetLine <= curCollapsed.endLine) {
-          cur = { line: targetLine - 1, ch: 0 };
-          continue;
-        }
-        if (targetLine < 1 || targetLine > doc.lines) break;
-        const afterBlock = getCollapsedBlockMathAtLine(state, targetLine);
-        if (afterBlock) {
-          cur = { line: (forward ? afterBlock.startLine : afterBlock.endLine) - 1, ch: 0 };
-          continue;
-        }
-        const landed = doc.line(targetLine);
-        cur = { line: targetLine - 1, ch: Math.min(cur.ch, landed.length) };
-        continue;
-      }
-
-      const res = cm.findPosV(cur, forward ? 1 : -1, "line", vimState.lastHSPos);
-      const nextLineNum = res.line + 1;
-
-      if (forward && curLineNum < doc.lines && (nextLineNum > curLineNum || res.hitSide)) {
-        const nextCollapsed = getCollapsedBlockMathAtLine(state, curLineNum + 1);
-        if (nextCollapsed && (res.hitSide || nextLineNum >= nextCollapsed.startLine)) {
-          cur = { line: nextCollapsed.startLine - 1, ch: 0 };
-          continue;
-        }
-      } else if (!forward && curLineNum > 1 && (nextLineNum < curLineNum || res.hitSide)) {
-        const prevCollapsed = getCollapsedBlockMathAtLine(state, curLineNum - 1);
-        if (prevCollapsed && (res.hitSide || nextLineNum <= prevCollapsed.endLine)) {
-          cur = { line: prevCollapsed.endLine - 1, ch: 0 };
-          continue;
-        }
-      }
-
-      if (res.hitSide) break;
-      cur = res;
+    const x = view.contentDOM.getBoundingClientRect().left + vimState.lastHSPos;
+    for (let i = Math.max(1, Math.round(motionArgs.repeat ?? 1)); i > 0; i--) {
+      const next = moveByRow(view, spot, Boolean(motionArgs.forward), x, "block");
+      if (!next) break;
+      spot = next;
     }
-
-    if (cur.line !== head.line || cur.ch !== head.ch) {
-      vimState.lastHPos = cur.ch;
-    }
-    return cur;
+    const pos = offsetToPos(view, spot.pos);
+    if (pos.line !== head.line || pos.ch !== head.ch) vimState.lastHPos = pos.ch;
+    return pos;
   };
-  lastDisplayMotionFn = moveByDisplayLines;
   Vim.defineMotion("moveByDisplayLines", moveByDisplayLines as never);
 
-  // Reliable half-page (<C-d> / <C-u>) and full-page (<C-f> / <C-b>) scroll motions in CM6
-  const scrollByVisualLines = (
-    cm: CodeMirrorV,
-    head: Pos,
-    forward: boolean,
-    fraction: number,
-    explicitCount?: number,
-  ): Pos => {
-    const view = cm.cm6 as EditorView;
-    const doc = view.state.doc;
-    const lineHeight = Math.max(16, view.defaultLineHeight || 24);
-    const viewportHeight = Math.max(lineHeight * 4, view.scrollDOM.clientHeight || 400);
-    const stepLines =
-      explicitCount && explicitCount > 0
-        ? Math.round(explicitCount)
-        : Math.max(1, Math.round((viewportHeight * fraction) / lineHeight));
-
-    const startOffset = posToOffset(view, head);
-    let range = EditorSelection.cursor(startOffset, 1);
-    for (let i = 0; i < stepLines; i++) {
-      const next = view.moveVertically(range, forward);
-      if (next.head === range.head) break;
-      range = next;
-    }
-
-    const targetLine = doc.lineAt(range.head);
-    const targetPos: Pos = {
-      line: targetLine.number - 1,
-      ch: range.head - targetLine.from,
-    };
-
-    // Scroll smoothly so the landing cursor is comfortably centered in the viewport
+  // <C-d> / <C-u> (half a page, or as many lines as the count says) and <C-f> / <C-b>
+  const scrollTo = (view: EditorView, target: number): Pos => {
+    // Keep the landing cursor comfortably in the middle
     queueMicrotask(() => {
-      try {
-        view.dispatch({
-          effects: EditorView.scrollIntoView(range.head, { y: "center" }),
-        });
-      } catch {
-        // View may have been destroyed
+      if (view.dom.isConnected) {
+        view.dispatch({ effects: EditorView.scrollIntoView(target, { y: "center" }) });
       }
     });
-
-    return targetPos;
+    return offsetToPos(view, target);
   };
 
   Vim.defineMotion("moveByScroll", (cm: CodeMirrorV, head: Pos, motionArgs) => {
-    const explicit = motionArgs.repeatIsExplicit ? motionArgs.repeat : undefined;
-    return scrollByVisualLines(cm, head, Boolean(motionArgs.forward), 0.5, explicit);
+    const view = cm.cm6 as EditorView;
+    const forward = Boolean(motionArgs.forward);
+    const from = posToOffset(view, head);
+    if (!motionArgs.repeatIsExplicit) return scrollTo(view, moveByScreen(view, from, forward, 0.5));
+    const { doc } = view.state;
+    const lines = Math.round(motionArgs.repeat ?? 1) * (forward ? 1 : -1);
+    const line = doc.line(Math.min(doc.lines, Math.max(1, doc.lineAt(from).number + lines)));
+    return scrollTo(view, Math.max(hiddenEnd(view.state), line.from + Math.min(line.length, head.ch)));
   });
 
   Vim.defineMotion("moveByPage", (cm: CodeMirrorV, head: Pos, motionArgs) => {
-    const repeat = Math.max(1, motionArgs.repeat ?? 1);
     const view = cm.cm6 as EditorView;
-    const lineHeight = Math.max(16, view.defaultLineHeight || 24);
-    const viewportHeight = Math.max(lineHeight * 4, view.scrollDOM.clientHeight || 400);
-    const pageLines = Math.max(2, Math.round((viewportHeight * 0.9) / lineHeight)) * repeat;
-    return scrollByVisualLines(cm, head, Boolean(motionArgs.forward), 0.9, pageLines);
+    const pages = 0.9 * Math.max(1, motionArgs.repeat ?? 1);
+    const from = posToOffset(view, head);
+    return scrollTo(view, moveByScreen(view, from, Boolean(motionArgs.forward), pages));
   });
+
+  // zt / zz / zb: CodeMirror knows better where a line ends up once the ones around it are drawn
+  Vim.defineAction("scrollToCursor", (cm: CodeMirrorV, args: { position?: string }) => {
+    const view = cm.cm6 as EditorView;
+    const y = args.position === "top" ? "start" : args.position === "bottom" ? "end" : "center";
+    view.dispatch({
+      effects: EditorView.scrollIntoView(view.state.selection.main.head, { y, yMargin: 0 }),
+    });
+  });
+
+  Vim.defineAction("openLink", (cm: CodeMirrorV) => {
+    const view = cm.cm6 as EditorView;
+    const href = linkAt(view.state, view.state.selection.main.head);
+    if (href) viewConfigs.get(view)?.onOpenLink?.(href);
+  });
+  Vim.mapCommand("gx", "action", "openLink", {}, { context: "normal" });
 
   Vim.defineEx("write", "w", (cm: CodeMirrorV) => {
     const view = cm.cm6 as EditorView;
@@ -337,6 +318,14 @@ function insertOnly(cmd: (view: EditorView) => boolean): (view: EditorView) => b
   };
 }
 
+/** Arrow keys that go over pictures, formulas and concealed text one row at a time. */
+export const verticalArrowKeys: Extension = Prec.high(
+  keymap.of([
+    { key: "ArrowUp", run: insertOnly(cursorRowUp), shift: insertOnly(selectRowUp) },
+    { key: "ArrowDown", run: insertOnly(cursorRowDown), shift: insertOnly(selectRowDown) },
+  ]),
+);
+
 /**
  * Native macOS Emacs editing keys (Ctrl+H/D/A/E/F/B/N/P/K/U/W/O/T) active in Insert & Standard modes,
  * while passing straight through to Vim in NORMAL/VISUAL modes.
@@ -350,8 +339,8 @@ export function createMacEmacsInsertKeymap(): Extension {
       { key: "Ctrl-e", run: insertOnly(cursorLineEnd) },
       { key: "Ctrl-f", run: insertOnly(cursorCharRight) },
       { key: "Ctrl-b", run: insertOnly(cursorCharLeft) },
-      { key: "Ctrl-n", run: insertOnly(cursorLineDown) },
-      { key: "Ctrl-p", run: insertOnly(cursorLineUp) },
+      { key: "Ctrl-n", run: insertOnly(cursorRowDown) },
+      { key: "Ctrl-p", run: insertOnly(cursorRowUp) },
       { key: "Ctrl-k", run: insertOnly(deleteToLineEnd) },
       { key: "Ctrl-u", run: insertOnly(deleteToLineStart) },
       { key: "Ctrl-w", run: insertOnly(deleteGroupBackward) },
@@ -366,6 +355,7 @@ export interface VimExtensionOptions {
   onModeChange: (mode: VimModeLabel) => void;
   onSave: () => void;
   onQuit?: () => void;
+  onOpenLink: (href: string) => void;
 }
 
 export function createVimExtension(options: VimExtensionOptions): Extension {
@@ -382,6 +372,7 @@ export function createVimExtension(options: VimExtensionOptions): Extension {
           durationMs: options.yankHighlightMs,
           onSave: options.onSave,
           onQuit: options.onQuit,
+          onOpenLink: options.onOpenLink,
         });
 
         this.modeHandler = (ev) => {
@@ -401,6 +392,7 @@ export function createVimExtension(options: VimExtensionOptions): Extension {
         queueMicrotask(() => {
           const cm = getCM(this.view);
           cm?.on("vim-mode-change", this.modeHandler);
+          if (cm) measureFromText(cm as CodeMirrorV, this.view);
           options.onModeChange("NORMAL");
         });
       }

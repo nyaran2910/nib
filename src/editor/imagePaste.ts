@@ -1,7 +1,8 @@
 import { t } from "../i18n";
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { uploadPastedImage, type StorageConfig } from "../state/ipc";
+import { encodeWebp, uploadPastedImage, type StorageConfig } from "../state/ipc";
+import { isMobileUI } from "../utils/longPress";
 
 async function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -16,38 +17,40 @@ async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-async function convertToWebP(file: File, quality: number): Promise<{ blob: Blob; mime: string }> {
+interface Payload {
+  base64: string;
+  mime: string;
+}
+
+/** iOS draws nothing on a larger canvas, and says nothing about it */
+const MAX_PHONE_PIXELS = 4096 * 4096;
+
+/**
+ * Converts through a canvas, which reads every format the system knows and turns photos upright.
+ * Keeps the original where WebP would only make it larger, as lossless does with most photos.
+ */
+async function convertToWebP(file: File, cfg: StorageConfig): Promise<Payload | null> {
+  const picture = new Image();
+  picture.src = URL.createObjectURL(file);
   try {
-    const objectUrl = URL.createObjectURL(file);
-    try {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const el = new Image();
-        el.onload = () => resolve(el);
-        el.onerror = () => reject(new Error("Failed to decode image"));
-        el.src = objectUrl;
-      });
-
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth || img.width;
-      canvas.height = img.naturalHeight || img.height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        return { blob: file, mime: file.type || "image/png" };
-      }
-      ctx.drawImage(img, 0, 0);
-
-      const webpBlob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob((b) => resolve(b), "image/webp", Math.min(1, Math.max(0.1, quality / 100))),
-      );
-      if (webpBlob && webpBlob.type === "image/webp") {
-        return { blob: webpBlob, mime: "image/webp" };
-      }
-      return { blob: file, mime: file.type || "image/png" };
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
-  } catch {
-    return { blob: file, mime: file.type || "image/png" };
+    await picture.decode();
+    const { naturalWidth: width, naturalHeight: height } = picture;
+    if (isMobileUI() && width * height > MAX_PHONE_PIXELS) return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d")?.drawImage(picture, 0, 0);
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) return null;
+    const base64 = await encodeWebp(
+      await blobToBase64(png),
+      cfg.webp_mode === "lossless",
+      cfg.webp_quality,
+    );
+    const readable = file.type === "image/png" || file.type === "image/jpeg";
+    return readable && (base64.length * 3) / 4 >= file.size ? null : { base64, mime: "image/webp" };
+  } finally {
+    URL.revokeObjectURL(picture.src);
   }
 }
 
@@ -74,17 +77,23 @@ export async function insertImages(
         file.type !== "image/svg+xml" &&
         file.type !== "image/gif";
 
-      const payload = shouldConvert
-        ? await convertToWebP(file, cfg.webp_quality)
-        : { blob: file, mime: file.type || "image/png" };
+      const converted = shouldConvert
+        ? await convertToWebP(file, cfg).catch((error) => {
+            console.error("Failed to convert to WebP:", error);
+            return null;
+          })
+        : null;
+      const payload = converted ?? {
+        base64: await blobToBase64(file),
+        mime: file.type || "image/png",
+      };
 
-      const base64 = await blobToBase64(payload.blob);
       const rawName = (file.name || "pasted-image").replace(/\.[^.]+$/, "");
       const stem = rawName || "pasted-image";
       const asset = await uploadPastedImage(
         stem,
         payload.mime,
-        base64,
+        payload.base64,
         options.getActiveFilePath(),
         options.getRootDir(),
       );
@@ -112,7 +121,7 @@ export async function insertImages(
 
 /**
  * Handles both clipboard paste AND drag-and-drop of images directly into CodeMirror 6.
- * Respects `storage.auto_convert_webp` and `storage.webp_quality`, then delegates to Rust `StorageProvider`.
+ * Converts to WebP as `[storage]` says, then delegates to Rust `StorageProvider`.
  */
 export function createImagePasteExtension(options: ImagePasteOptions): Extension {
   return EditorView.domEventHandlers({

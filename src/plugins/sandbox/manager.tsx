@@ -1,22 +1,43 @@
+import { LanguageDescription } from "@codemirror/language";
+import { languages } from "@codemirror/language-data";
 import { createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { connectContainerActions } from "../../containers/actions";
 import type { ContainerViewProps } from "../../containers/types";
-import { t } from "../../i18n";
-import { allowPlugin, confirmDialog, listPlugins, readPlugin, type PluginStatus } from "../../state/ipc";
+import { language, t } from "../../i18n";
+import {
+  addIncludedPlugin,
+  allowPlugin,
+  confirmDialog,
+  listIncludedPlugins,
+  listPlugins,
+  readPlugin,
+  removePlugin,
+  type PluginManifest,
+  type PluginStatus,
+} from "../../state/ipc";
 import type { WindowStore } from "../../state/store";
 import { pluginRegistry } from "../registry";
-import type { NibCommand, NibContainerAction, NibContainerSetting } from "../types";
-import { PERMISSIONS, createPluginApi } from "./api";
-import { PluginFrame, themeValues, type FromPlugin } from "./frame";
-import { ViewTree, type ViewNode } from "./ViewTree";
+import type { NibBlock, NibCommand, NibContainerAction, NibContainerSetting } from "../types";
+import { PERMISSIONS, createPluginApi, manifestText, readPropertyValues } from "./api";
+import { PluginFrame, themeValues, type FromPlugin, type SurfaceTarget } from "./frame";
+import { mountView } from "./ViewTree";
 
 const CHANGE_DELAY_MS = 150;
+const BLOCK_HEIGHT = { min: 24, max: 4000 };
 const SETTING_TYPES = new Set(["toggle", "select", "number", "text", "list"]);
 
 interface Running {
   frame: PluginFrame;
   webFrames: Set<PluginFrame>;
   stop: () => void;
+}
+
+/** One place on screen where a plugin draws */
+interface Surface {
+  draw?: (tree: unknown) => void;
+  resize?: (height: number) => void;
+  /** Replaces the text of the code block it stands for */
+  write?: (text: string) => void;
 }
 
 const object = (value: unknown): Record<string, unknown> =>
@@ -49,6 +70,7 @@ const maskIcon = (svg: string) => (props: { size?: number }) => {
 /** Finds the open vault's plugins and runs the ones allowed on this device. */
 export function createPluginManager(store: WindowStore) {
   const [plugins, setPlugins] = createSignal<PluginStatus[]>([]);
+  const [included, setIncluded] = createSignal<PluginManifest[]>([]);
   const [failures, setFailures] = createSignal<Record<string, string>>({});
   const running = new Map<string, Running>();
   let viewCount = 0;
@@ -75,8 +97,72 @@ export function createPluginManager(store: WindowStore) {
 
     const api = createPluginApi(store, manifest, vault);
     const disposers: Array<() => void> = [];
-    const views = new Map<string, (tree: ViewNode) => void>();
+    const surfaces = new Map<string, Surface>();
     const webFrames = new Set<PluginFrame>();
+
+    /** Lets the plugin draw in an element: by describing it, or with a frame of its own. */
+    const openSurface = (
+      parent: HTMLElement,
+      how: unknown,
+      target: Omit<SurfaceTarget, "viewId">,
+      surface: Surface & { ready?: () => void } = {},
+    ) => {
+      const viewId = `${id}:${++viewCount}`;
+      if (how === "web") {
+        const web = new PluginFrame({
+          manifest,
+          code,
+          language: language(),
+          target: { viewId, ...target },
+          parent,
+          onMessage: (message, reply) => receive(message, reply, true),
+        });
+        webFrames.add(web);
+        surfaces.set(viewId, {
+          ...surface,
+          resize: (height) => {
+            if (!target.lang) return;
+            web.setHeight(Math.min(BLOCK_HEIGHT.max, Math.max(BLOCK_HEIGHT.min, Math.ceil(height))));
+            surface.ready?.();
+          },
+        });
+        return {
+          redraw: () => {},
+          close: () => {
+            webFrames.delete(web);
+            surfaces.delete(viewId);
+            web.destroy();
+          },
+        };
+      }
+      const view = mountView(parent, (callback, ...args) =>
+        frame.send({ type: "callback", id: callback, args }),
+      );
+      surfaces.set(viewId, {
+        ...surface,
+        draw: (tree) => {
+          view.draw(tree);
+          surface.ready?.();
+        },
+      });
+      frame.send({ type: "openView", viewId, ...target });
+      return {
+        redraw: (block?: object) => frame.send({ type: "redrawView", viewId, block }),
+        close: () => {
+          surfaces.delete(viewId);
+          frame.send({ type: "closeView", viewId });
+          view.dispose();
+        },
+      };
+    };
+
+    /** What a plugin learns about its block. Where the note is counts as reading notes. */
+    const describeBlock = ({ text, path }: NibBlock) => ({
+      text,
+      properties: readPropertyValues(text),
+      path:
+        path && manifest.permissions.includes("notes:read") ? store.toRelativePath(path) : null,
+    });
 
     const register: Record<string, (definition: Record<string, unknown>) => void> = {
       "commands.register": (raw) => {
@@ -84,7 +170,7 @@ export function createPluginManager(store: WindowStore) {
         const command: NibCommand = {
           id: `${id}:${own}`,
           title: label(raw.title, own),
-          category: manifest.name,
+          category: manifestText(manifest, "name"),
           keys: raw.keys as NibCommand["keys"],
           when: typeof raw.when === "string" ? raw.when : undefined,
           run: () => frame.send({ type: "run", id: own }),
@@ -112,7 +198,6 @@ export function createPluginManager(store: WindowStore) {
 
         const Surface = (props: ContainerViewProps) => {
           let host: HTMLDivElement | undefined;
-          const [tree, setTree] = createSignal<ViewNode | null>(null);
           onCleanup(
             connectContainerActions(
               kind,
@@ -126,51 +211,18 @@ export function createPluginManager(store: WindowStore) {
             ),
           );
           onMount(() => {
-            if (raw.surface === "web") {
-              const web = new PluginFrame({
-                manifest,
-                code,
-                role: "web",
-                kind: own,
-                parent: host!,
-                onMessage: (message, reply) => receive(message, reply, true),
-              });
-              webFrames.add(web);
-              onCleanup(() => {
-                webFrames.delete(web);
-                web.destroy();
-              });
-              return;
-            }
-            const viewId = `${kind}:${++viewCount}`;
-            views.set(viewId, setTree);
-            frame.send({ type: "openView", viewId, kind: own });
-            const redraw = pluginRegistry.on("config:change", () =>
-              frame.send({ type: "redrawView", viewId }),
-            );
-            onCleanup(() => {
-              redraw();
-              views.delete(viewId);
-              frame.send({ type: "closeView", viewId });
-            });
+            const surface = openSurface(host!, raw.surface, { kind: own });
+            onCleanup(pluginRegistry.on("config:change", () => surface.redraw()));
+            onCleanup(surface.close);
           });
-          return (
-            <div class={`nib-plugin-container is-${raw.surface}`} ref={host} tabIndex={-1}>
-              {tree() && (
-                <ViewTree
-                  node={tree()!}
-                  call={(callback, ...args) => frame.send({ type: "callback", id: callback, args })}
-                />
-              )}
-            </div>
-          );
+          return <div class={`nib-plugin-container is-${raw.surface}`} ref={host} tabIndex={-1} />;
         };
 
         disposers.push(
           pluginRegistry.registerContainer({
             kind,
             title: label(raw.title, own),
-            description: label(raw.description, manifest.name),
+            description: label(raw.description, manifestText(manifest, "name")),
             icon: typeof raw.icon === "string" ? maskIcon(raw.icon) : undefined,
             settings,
             actions,
@@ -178,16 +230,66 @@ export function createPluginManager(store: WindowStore) {
           }),
         );
       },
+      "blocks.register": (raw) => {
+        const lang = name(raw.lang).toLowerCase();
+        if (LanguageDescription.matchLanguageName(languages, lang, false)) {
+          throw new Error(`"${lang}" is a language of its own and stays code`);
+        }
+        disposers.push(
+          pluginRegistry.registerBlock({
+            lang,
+            mount: (el, { write, ready, ...first }) => {
+              const block = describeBlock(first);
+              const open = () => openSurface(el, raw.surface, { lang, block }, surface);
+              const surface: Surface & { ready: () => void } = {
+                ready,
+                write: (next) => {
+                  const before = block.text;
+                  const text = next.replace(/\r\n?/g, "\n");
+                  // Known before the note changes, so that a frame does not start over for its own words
+                  Object.assign(block, describeBlock({ text, path: first.path }));
+                  try {
+                    write(text);
+                  } catch (error) {
+                    Object.assign(block, describeBlock({ text: before, path: first.path }));
+                    throw error;
+                  }
+                },
+              };
+              let current = open();
+              return {
+                update: (next) => {
+                  const same = next.text === block.text;
+                  first.path = next.path;
+                  Object.assign(block, describeBlock(next));
+                  if (raw.surface !== "web") return current.redraw(block);
+                  if (same) return;
+                  current.close();
+                  current = open();
+                },
+                destroy: () => current.close(),
+              };
+            },
+          }),
+        );
+      },
     };
 
     const receive = (message: FromPlugin, reply: (message: object) => void, web = false) => {
-      if (message.type === "view") return views.get(message.viewId)?.(object(message.tree));
+      if (message.type === "view") return surfaces.get(message.viewId)?.draw?.(message.tree);
+      if (message.type === "size") return surfaces.get(message.viewId)?.resize?.(Number(message.height) || 0);
       if (message.type === "failed" || message.type === "error") return fail(id, message.error);
       if (message.type !== "call") return;
       const registration = Object.hasOwn(register, message.method) ? register[message.method] : null;
       void (async () => {
         // A container's own frame runs the same code; what it registers is known already
         if (registration) return web ? undefined : registration(object(message.args[0]));
+        if (message.method === "blocks.write") {
+          const [viewId, text] = message.args;
+          const write = surfaces.get(String(viewId))?.write;
+          if (!write) throw new Error("The block is no longer on screen");
+          return write(String(text));
+        }
         return api(message.method, message.args);
       })().then(
         (value) => reply({ type: "result", id: message.id, value }),
@@ -200,7 +302,13 @@ export function createPluginManager(store: WindowStore) {
       );
     };
 
-    const frame = new PluginFrame({ manifest, code, role: "main", parent: document.body, onMessage: receive });
+    const frame = new PluginFrame({
+      manifest,
+      code,
+      language: language(),
+      parent: document.body,
+      onMessage: receive,
+    });
     running.set(id, {
       frame,
       webFrames,
@@ -225,28 +333,64 @@ export function createPluginManager(store: WindowStore) {
     }
   };
 
-  const setAllowed = async (plugin: PluginStatus, on: boolean) => {
-    const vault = store.rootDir();
-    if (!vault || !plugin.manifest) return;
-    if (on) {
-      const { name: title, permissions } = plugin.manifest;
-      const rights = permissions.map((p) => `• ${t(PERMISSIONS[p] ?? p)}`).join("\n");
-      const question = t("Allow “{name}” on this device?", { name: title });
-      const ok = await confirmDialog(
-        rights ? `${question}\n\n${t("It can:")}\n${rights}` : question,
-        t("Allow"),
-      );
-      if (!ok) return;
-    }
-    stop(plugin.id);
-    fail(plugin.id, null);
-    await allowPlugin(vault, plugin.id, on ? plugin.hash : null);
+  const confirmAllow = (manifest: PluginManifest): Promise<boolean> => {
+    const rights = manifest.permissions.map((p) => `• ${t(PERMISSIONS[p] ?? p)}`).join("\n");
+    const question = t("Allow “{name}” on this device?", { name: manifestText(manifest, "name") });
+    return confirmDialog(rights ? `${question}\n\n${t("It can:")}\n${rights}` : question, t("Allow"));
+  };
+
+  /** Starts the plugin as it is now in the vault, or stops it with `hash` null. */
+  const allow = async (vault: string, id: string, hash: string | null) => {
+    stop(id);
+    fail(id, null);
+    await allowPlugin(vault, id, hash);
     await refresh();
   };
 
+  const setAllowed = async (plugin: PluginStatus, on: boolean) => {
+    const vault = store.rootDir();
+    if (!vault || !plugin.manifest) return;
+    if (on && !(await confirmAllow(plugin.manifest))) return;
+    await allow(vault, plugin.id, on ? plugin.hash : null);
+  };
+
+  /** Adds a plugin that comes with Nib, or brings the one in the vault up to date. */
+  const addIncluded = async (id: string) => {
+    const vault = store.rootDir();
+    const manifest = included().find((p) => p.id === id);
+    if (!vault || !manifest) return;
+    const before = plugins().find((p) => p.id === id);
+    const knownRights = before?.status === "on" ? (before.manifest?.permissions ?? []) : null;
+    const asksMore = !knownRights || manifest.permissions.some((p) => !knownRights.includes(p));
+    if (asksMore && !(await confirmAllow(manifest))) return;
+    try {
+      await addIncludedPlugin(vault, id);
+      const added = (await listPlugins(vault)).find((p) => p.id === id);
+      if (added?.manifest) await allow(vault, id, added.hash);
+    } catch (error) {
+      store.showToast(String(error));
+    }
+  };
+
+  const remove = async (plugin: PluginStatus) => {
+    const vault = store.rootDir();
+    const name = plugin.manifest ? manifestText(plugin.manifest, "name") : plugin.id;
+    const question = t("Delete “{name}” and what it has stored?", { name });
+    if (!vault || !(await confirmDialog(question, t("Delete")))) return;
+    try {
+      await removePlugin(vault, plugin.id);
+    } catch (error) {
+      store.showToast(String(error));
+    }
+    await allow(vault, plugin.id, null);
+  };
+
+  void listIncludedPlugins().then(setIncluded, () => {});
+
   createEffect(
     on(
-      () => store.rootDir(),
+      // Plugins learn the language when they start
+      () => [store.rootDir(), language()],
       () => {
         for (const id of [...running.keys()]) stop(id);
         setFailures({});
@@ -284,7 +428,7 @@ export function createPluginManager(store: WindowStore) {
     for (const id of [...running.keys()]) stop(id);
   });
 
-  return { plugins, failures, refresh, setAllowed };
+  return { plugins, included, failures, refresh, setAllowed, addIncluded, remove };
 }
 
 export type PluginManager = ReturnType<typeof createPluginManager>;

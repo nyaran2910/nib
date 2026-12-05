@@ -1,0 +1,14 @@
+{
+  "id": "query",
+  "name": "Query",
+  "version": "1.0.0",
+  "description": "Lists of notes and tasks, as panels and inside notes",
+  "api": 1,
+  "permissions": ["notes:read", "notes:write"],
+  "translations": {
+    "ja": {
+      "name": "クエリ",
+      "description": "ノートとタスクの一覧。パネルでも、ノートの中でも"
+    }
+  }
+}

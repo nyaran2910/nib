@@ -4,6 +4,7 @@ import { readContainerSetting, withContainerSetting } from "../containers/settin
 import type { ContainerDefinition } from "../containers/types";
 import type {
   Disposable,
+  NibBlockRenderer,
   NibCommand,
   NibCommandContext,
   NibContainerSettings,
@@ -25,6 +26,7 @@ export class PluginRegistry {
   private commands = new Map<string, NibCommand>();
   private editorExtensions = new Map<string, Extension>();
   private containers = new Map<string, ContainerDefinition>();
+  private blocks = new Map<string, NibBlockRenderer>();
   private statusBarItems = new Map<string, NibStatusBarItem>();
   private eventHandlers = new Map<NibWorkspaceEventName, Set<(payload: never) => void>>();
   private listeners = new Set<() => void>();
@@ -128,6 +130,25 @@ export class PluginRegistry {
       if (replaced) this.registerContainer(replaced);
       else this.notify();
     };
+  }
+
+  registerBlock(renderer: NibBlockRenderer): Disposable {
+    const { lang } = renderer;
+    if (this.blocks.has(lang)) throw new Error(`Something else draws "${lang}" blocks already`);
+    this.blocks.set(lang, renderer);
+    this.notify();
+    return () => {
+      this.blocks.delete(lang);
+      this.notify();
+    };
+  }
+
+  hasBlocks(): boolean {
+    return this.blocks.size > 0;
+  }
+
+  getBlock(lang: string): NibBlockRenderer | undefined {
+    return this.blocks.get(lang);
   }
 
   containerSettings(kind: string, track: (d: Disposable) => Disposable = (d) => d): NibContainerSettings {

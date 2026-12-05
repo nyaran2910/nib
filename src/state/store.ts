@@ -14,6 +14,7 @@ import { setLanguageSetting, t } from "../i18n";
 import { describeSync, translateError } from "../i18n/messages";
 import { createKeymap } from "../keymap";
 import { drawerOf, placeInDrawer, type DrawerSide } from "../mobile/layout";
+import { linkAt } from "../editor/links";
 import { pluginRegistry } from "../plugins/registry";
 import type { NibCommand, NibSettingValue } from "../plugins/types";
 import { isMobileUI } from "../utils/longPress";
@@ -76,6 +77,7 @@ import {
 } from "./ipc";
 import { createNoteCommands, type QuickPickRequest } from "./noteCommands";
 import { createNoteHistory } from "./noteHistory";
+import { openNoteLink } from "./openLink";
 
 /**
  * Official Nib UI Hierarchy:
@@ -2371,6 +2373,16 @@ export function createWindowStore() {
     }
   };
 
+  const openLink = (href: string, notePath: string | null) =>
+    openNoteLink(href, {
+      root: rootDir(),
+      notePath,
+      openFile,
+      openExternal,
+      isBinary: isBinaryFileName,
+      showToast,
+    });
+
   const toRelativePath = (fullPath: string): string => {
     const root = rootDir();
     if (!root) return fullPath;
@@ -2568,6 +2580,12 @@ export function createWindowStore() {
     if (!handle || activeEditorContainer()?.missing) return;
     command(handle.view);
     handle.focus();
+  };
+
+  const openLinkAtCursor = (view: EditorView) => {
+    const href = linkAt(view.state, view.state.selection.main.head);
+    if (href) void openLink(href, activeEditorContainer()?.path ?? null);
+    else showToast(t("There is no link here"));
   };
 
   const revealInExplorer = (path: string) => {
@@ -2880,6 +2898,7 @@ export function createWindowStore() {
       { id: "nib:reveal-in-explorer", title: "Reveal Note in Explorer", category: "File", run: withNote((path) => revealInExplorer(path)) },
       { id: "nib:go-back", title: "Go Back", category: "Navigate", defaultKeybinding: "Ctrl--", run: () => void history.goBack() },
       { id: "nib:go-forward", title: "Go Forward", category: "Navigate", defaultKeybinding: "Ctrl-Shift--", run: () => void history.goForward() },
+      { id: "nib:open-link", title: "Open Link", category: "Navigate", defaultKeybinding: "Alt-Enter", when: "editor", run: edit(openLinkAtCursor) },
       { id: "nib:next-heading", title: "Go to Next Heading", category: "Navigate", when: "editor", run: edit(md.goToHeading(1)) },
       { id: "nib:prev-heading", title: "Go to Previous Heading", category: "Navigate", when: "editor", run: edit(md.goToHeading(-1)) },
       { id: "nib:toggle-bold", title: "Bold", category: "Format", defaultKeybinding: "Mod-b", when: "editor", run: edit(md.toggleMark("**")) },
@@ -3380,6 +3399,7 @@ export function createWindowStore() {
     moveItems,
     copyItems,
     openExternal,
+    openLink,
     revealItem,
     copyToClipboard,
     toRelativePath,

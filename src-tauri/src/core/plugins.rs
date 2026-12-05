@@ -5,12 +5,30 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_CODE_BYTES: u64 = 20 * 1024 * 1024;
 /// Version of the API described in docs/plugins.md
 const API_VERSION: u32 = 1;
+
+macro_rules! included {
+    ($id:literal) => {
+        (
+            $id,
+            include_str!(concat!("../../../plugins/", $id, "/manifest.json")),
+            include_str!(concat!("../../../plugins/", $id, "/main.js")),
+        )
+    };
+}
+
+/// Plugins that come with Nib. They only run once they are added to a vault, like any other.
+const INCLUDED: [(&str, &str, &str); 3] = [
+    included!("query"),
+    included!("calendar"),
+    included!("sketch"),
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -25,6 +43,9 @@ pub struct PluginManifest {
     pub api: u32,
     #[serde(default)]
     pub permissions: Vec<String>,
+    /// Name and description in other languages, by language code
+    #[serde(default)]
+    pub translations: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +55,8 @@ pub struct PluginInfo {
     /// Why it cannot run, when it cannot
     pub error: Option<String>,
     pub hash: String,
+    /// Nib comes with a newer version of it
+    pub outdated: bool,
 }
 
 pub fn plugins_dir(vault: &Path) -> PathBuf {
@@ -73,6 +96,40 @@ pub fn write_data(vault: &Path, id: &str, data: &str) -> Result<(), String> {
         .map_err(|e| format!("data.json cannot be written: {e}"))
 }
 
+fn parse_manifest(raw: &str) -> Result<PluginManifest, String> {
+    serde_json::from_str(raw).map_err(|e| format!("manifest.json is not valid: {e}"))
+}
+
+pub fn included() -> Vec<PluginManifest> {
+    INCLUDED.iter().filter_map(|(_, manifest, _)| parse_manifest(manifest).ok()).collect()
+}
+
+/// Puts a plugin that comes with Nib into the vault, or replaces it by the newer one.
+pub fn add_included(vault: &Path, id: &str) -> Result<(), String> {
+    let (_, manifest, code) = INCLUDED
+        .iter()
+        .find(|(own, _, _)| *own == id)
+        .ok_or_else(|| format!("Nib does not come with \"{id}\""))?;
+    let failed = |e: std::io::Error| format!("The plugin cannot be saved: {e}");
+    fs::create_dir_all(plugins_dir(vault).join(id)).map_err(failed)?;
+    let dir = plugin_dir(vault, id)?;
+    fs::write(dir.join("main.js"), code).map_err(failed)?;
+    fs::write(dir.join("manifest.json"), manifest).map_err(failed)
+}
+
+/// Deletes a plugin from the vault together with what it has stored.
+pub fn remove(vault: &Path, id: &str) -> Result<(), String> {
+    fs::remove_dir_all(plugin_dir(vault, id)?)
+        .map_err(|e| format!("The plugin cannot be deleted: {e}"))
+}
+
+fn is_newer(version: &str, than: &str) -> bool {
+    let parts = |text: &str| -> Vec<u64> {
+        text.split('.').map(|part| part.parse().unwrap_or(0)).collect()
+    };
+    parts(version) > parts(than)
+}
+
 fn read_parts(vault: &Path, id: &str) -> Result<(PluginManifest, String, String), String> {
     let dir = plugin_dir(vault, id)?;
     let read = |name: &str| -> Result<String, String> {
@@ -85,8 +142,7 @@ fn read_parts(vault: &Path, id: &str) -> Result<(PluginManifest, String, String)
     };
     let raw = read("manifest.json")?;
     let code = read("main.js")?;
-    let manifest: PluginManifest =
-        serde_json::from_str(&raw).map_err(|e| format!("manifest.json is not valid: {e}"))?;
+    let manifest = parse_manifest(&raw)?;
     if manifest.id != id {
         return Err(format!("The manifest says \"{}\"", manifest.id));
     }
@@ -101,6 +157,10 @@ fn read_parts(vault: &Path, id: &str) -> Result<(PluginManifest, String, String)
 }
 
 pub fn list(vault: &Path) -> Vec<PluginInfo> {
+    let included = included();
+    let outdated = |found: &PluginManifest| {
+        included.iter().any(|own| own.id == found.id && is_newer(&own.version, &found.version))
+    };
     let mut found: Vec<PluginInfo> = fs::read_dir(plugins_dir(vault))
         .into_iter()
         .flatten()
@@ -109,8 +169,17 @@ pub fn list(vault: &Path) -> Vec<PluginInfo> {
         .map(|entry| {
             let id = entry.file_name().to_string_lossy().to_string();
             match read_parts(vault, &id) {
-                Ok((manifest, _, hash)) => PluginInfo { id, manifest: Some(manifest), error: None, hash },
-                Err(error) => PluginInfo { id, manifest: None, error: Some(error), hash: String::new() },
+                Ok((manifest, _, hash)) => {
+                    let outdated = outdated(&manifest);
+                    PluginInfo { id, manifest: Some(manifest), error: None, hash, outdated }
+                }
+                Err(error) => PluginInfo {
+                    id,
+                    manifest: None,
+                    error: Some(error),
+                    hash: String::new(),
+                    outdated: false,
+                },
             }
         })
         .collect();
@@ -130,6 +199,33 @@ pub fn load(vault: &Path, id: &str, allowed_hash: &str) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn included_plugins_can_be_added_updated_and_removed() {
+        let vault = std::env::temp_dir().join(format!("nib-plugins-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&vault).unwrap();
+        assert_eq!(included().len(), INCLUDED.len());
+        for (id, _, _) in INCLUDED {
+            add_included(&vault, id).unwrap();
+        }
+        assert!(list(&vault).iter().all(|p| p.error.is_none() && !p.outdated));
+        assert!(add_included(&vault, "../query").is_err());
+
+        let manifest = plugins_dir(&vault).join("query/manifest.json");
+        let old = fs::read_to_string(&manifest).unwrap().replace("\"1.0.0\"", "\"0.9.0\"");
+        fs::write(&manifest, old).unwrap();
+        write_data(&vault, "query", "{}").unwrap();
+        let find = || list(&vault).into_iter().find(|p| p.id == "query");
+        assert!(find().unwrap().outdated);
+        add_included(&vault, "query").unwrap();
+        assert!(!find().unwrap().outdated);
+        assert!(read_data(&vault, "query").unwrap().is_some());
+
+        remove(&vault, "query").unwrap();
+        assert!(find().is_none());
+        assert!(remove(&vault, "..").is_err());
+        fs::remove_dir_all(&vault).unwrap();
+    }
 
     #[test]
     fn only_the_allowed_code_is_loaded() {

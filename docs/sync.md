@@ -44,6 +44,10 @@ PC は本物の `git`（`src-tauri/src/core/repo/local.rs`）、iPhone は GitHu
 
 iPhone でのブランチ切り替えは、今のブランチを同期しきってから、切り替え先との 3-way 差分を取ります。途中で通信が切れても元のブランチには戻しません。戻すと、届いた分が「元のブランチへの編集」に見えてしまうためです。次の同期で続きから終わります。
 
+## GitHub 以外の同期先
+
+Obsidian Sync のように自前のサーバーで同期し、Web や AI（MCP）からも使えるようにする計画は [`server.md`](./server.md) にあります。
+
 ## 一般リリース時の規約・設計方針
 
 GitHub 同期を一般公開（OSS / macOS 直配布 / App Store）する際の利用規約・AUP・商標・API 負荷対策・Keychain 移行などの整理とチェックリストは [`release-policy.md`](./release-policy.md) を参照してください。

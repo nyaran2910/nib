@@ -3178,6 +3178,11 @@ html[data-platform="mobile"] .nib-diff-body {
   align-items: flex-start;
 }
 
+.nib-plugin-row button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .nib-plugin-info {
   display: flex;
   flex-direction: column;
@@ -3191,11 +3196,52 @@ html[data-platform="mobile"] .nib-diff-body {
   overflow-wrap: anywhere;
 }
 
-.nib-plugin-refresh {
-  align-self: flex-start;
-  margin: 8px;
+.nib-plugin-controls {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.nib-plugin-remove {
+  appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--nib-text-tertiary);
+}
+
+@media (hover: hover) {
+  .nib-plugin-remove:hover {
+    background: var(--nib-sidebar-hover);
+    color: var(--nib-text);
+  }
+}
+
+.nib-plugin-heading {
+  padding: 14px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nib-text-secondary);
+}
+
+.nib-plugin-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 10px;
+}
+
+.nib-plugin-footer > button {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
   gap: 6px;
 }
 
@@ -3318,6 +3364,136 @@ html[data-platform="mobile"] .nib-diff-body {
   cursor: pointer;
 }
 
+.nib-calendar {
+  --nib-day: 34px;
+  max-width: 420px;
+  padding: 2px 2px 8px;
+  font-family: var(--nib-font-sans);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.nib-calendar button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  outline: none;
+}
+
+.nib-calendar-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 0 4px 8px;
+  font-size: 13px;
+}
+
+.nib-calendar-head > span {
+  flex: 1;
+  font-weight: 600;
+}
+
+.nib-calendar-head > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: var(--nib-text-secondary);
+  font-size: 12px;
+}
+
+.nib-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.nib-calendar-weekday {
+  padding: 4px 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-calendar .nib-calendar-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: calc(var(--nib-day) + 4px);
+  border-radius: 8px;
+}
+
+.nib-calendar-day > span:first-child {
+  min-width: 1.8em;
+  line-height: 1.8;
+  border-radius: 999px;
+  text-align: center;
+}
+
+.nib-calendar .nib-calendar-day.is-outside {
+  color: var(--nib-text-tertiary);
+}
+
+.nib-calendar-day.is-today > span:first-child {
+  background: var(--nib-text);
+  color: var(--nib-bg);
+  font-weight: 600;
+}
+
+.nib-calendar :is(.nib-calendar-day[aria-pressed="true"], button:focus-visible) {
+  background: var(--nib-border);
+}
+
+.nib-calendar-dots {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+}
+
+.nib-calendar-dots > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--nib-text-secondary);
+}
+
+@media (hover: hover) {
+  .nib-calendar button:hover {
+    background: var(--nib-sidebar-hover);
+  }
+}
+
+html[data-platform="mobile"] .nib-calendar {
+  --nib-day: 42px;
+}
+
+html[data-platform="mobile"] .nib-calendar-head {
+  font-size: 17px;
+}
+
+html[data-platform="mobile"] .nib-calendar-head > button {
+  min-width: 44px;
+  height: 44px;
+  font-size: 15px;
+}
+
+html[data-platform="mobile"] .nib-calendar-grid {
+  font-size: 16px;
+}
+
+html[data-platform="mobile"] .nib-calendar-weekday {
+  font-size: 13px;
+}
+
 html[data-platform="mobile"] :is(.nib-view-row, .nib-view-toggle) {
   min-height: 42px;
   font-size: 16px;
@@ -3337,6 +3513,19 @@ html[data-platform="mobile"] .nib-view-table table {
 
 html[data-platform="mobile"] .nib-plugin-note {
   font-size: 13px;
+}
+
+html[data-platform="mobile"] .nib-setting-row.nib-plugin-row {
+  flex-wrap: nowrap;
+  gap: 16px;
+}
+
+html[data-platform="mobile"] .nib-plugin-row button {
+  min-height: 36px;
+}
+
+html[data-platform="mobile"] .nib-plugin-remove {
+  width: 40px;
 }
 
 .nib-container-svg {

@@ -24,3 +24,5 @@ Nib は、**macOS / iOS 向けの超軽量・高速なローカルファース�
    - GitHub 同期の規約（ToS / AUP / 商標）、API 負荷対策、Keychain・App Store 審査・配布方針
 10. [iOS の SwiftUI 化と拡張機能の両立 (`ios-native.md`)](./ios-native.md)
     - 検討結果、試作で確かめたこと、進める順番
+11. [自前の同期サーバー（Nib Server）の方針 (`server.md`)](./server.md)
+    - GitHub 以外の同期、Web 版、MCP。置き場所・料金・展開のしかた（まだ作っていない）

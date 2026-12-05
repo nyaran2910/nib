@@ -1609,6 +1609,30 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                   <Show when={draft().storage.auto_convert_webp}>
                     <div
                       data-setting-row
+                      class={`nib-setting-row ${rowMatches("webp compression lossy lossless") ? "is-search-match" : ""}`}
+                    >
+                      <span>{t("WebP compression")}</span>
+                      <select
+                        class="nib-input"
+                        value={draft().storage.webp_mode}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            storage: { ...p.storage, webp_mode: e.currentTarget.value },
+                          }))
+                        }
+                      >
+                        <option value="lossy">{t("Lossy")}</option>
+                        <option value="lossless">{t("Lossless")}</option>
+                      </select>
+                    </div>
+                  </Show>
+
+                  <Show
+                    when={draft().storage.auto_convert_webp && draft().storage.webp_mode !== "lossless"}
+                  >
+                    <div
+                      data-setting-row
                       class={`nib-setting-row ${rowMatches("webp quality") ? "is-search-match" : ""}`}
                     >
                       <span>{t("WebP quality")}</span>
@@ -1626,7 +1650,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                               ...p.storage,
                               webp_quality: Math.min(
                                 100,
-                                Math.max(10, Number(e.currentTarget.value) || 82),
+                                Math.max(10, Number(e.currentTarget.value) || 85),
                               ),
                             },
                           }))

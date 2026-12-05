@@ -118,6 +118,32 @@ export interface NibContainerDefinition {
   mount: (el: HTMLElement, ctx: NibContainerMountContext) => void | Disposable;
 }
 
+export interface NibBlock {
+  /** What is between the fences */
+  text: string;
+  path: string | null;
+}
+
+export interface NibBlockHandle {
+  /** The text or the note's path has changed */
+  update: (block: NibBlock) => void;
+  destroy: () => void;
+}
+
+/** Draws the code blocks of one language in place of their text. */
+export interface NibBlockRenderer {
+  lang: string;
+  mount: (
+    el: HTMLElement,
+    block: NibBlock & {
+      /** Replaces what is between the fences */
+      write: (text: string) => void;
+      /** Something is drawn, so the block no longer has to keep the height it had last time */
+      ready: () => void;
+    },
+  ) => NibBlockHandle;
+}
+
 export interface NibStatusBarItem {
   id: string;
   text: string;

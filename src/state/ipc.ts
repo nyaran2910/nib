@@ -122,6 +122,8 @@ export interface StorageConfig {
   provider: "local_folder" | "r2" | string;
   local_images_dir: string;
   auto_convert_webp: boolean;
+  webp_mode: "lossy" | "lossless" | (string & {});
+  /** For lossy, 1-100 */
   webp_quality: number;
   trash_retention_days: number;
   r2_account_id?: string | null;
@@ -376,7 +378,8 @@ export const DEFAULT_CONFIG: AppConfig = {
     provider: "local_folder",
     local_images_dir: "images",
     auto_convert_webp: true,
-    webp_quality: 82,
+    webp_mode: "lossy",
+    webp_quality: 85,
     trash_retention_days: 30,
     r2_account_id: null,
     r2_bucket: null,
@@ -490,6 +493,8 @@ export interface PluginManifest {
   author: string;
   api: number;
   permissions: string[];
+  /** Name and description in other languages, by language code */
+  translations: Record<string, { name?: string; description?: string }>;
 }
 
 export interface PluginStatus {
@@ -500,6 +505,8 @@ export interface PluginStatus {
   hash: string;
   /** "changed": was allowed, but its code is no longer the same */
   status: "off" | "on" | "changed";
+  /** Nib comes with a newer version of it */
+  outdated: boolean;
 }
 
 export interface NoteInfo {
@@ -515,6 +522,20 @@ export interface NoteInfo {
 export async function listPlugins(rootPath: string): Promise<PluginStatus[]> {
   if (!isTauriRuntime()) return [];
   return invoke<PluginStatus[]>("list_plugins", { rootPath });
+}
+
+export async function listIncludedPlugins(): Promise<PluginManifest[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PluginManifest[]>("list_included_plugins");
+}
+
+/** Puts a plugin that comes with Nib into the vault, or updates it there. */
+export async function addIncludedPlugin(rootPath: string, id: string): Promise<void> {
+  return invoke("add_included_plugin", { rootPath, id });
+}
+
+export async function removePlugin(rootPath: string, id: string): Promise<void> {
+  return invoke("remove_plugin", { rootPath, id });
 }
 
 /** Allows a plugin on this device by the hash the user was shown; null withdraws it. */
@@ -580,6 +601,16 @@ export async function copyPaths(sources: string[], targetDir: string): Promise<s
 export async function openInDefaultApp(path: string): Promise<void> {
   if (!isTauriRuntime()) return;
   return invoke("open_in_default_app", { path });
+}
+
+/** PNG to WebP, both as base64. */
+export async function encodeWebp(dataBase64: string, lossless: boolean, quality: number): Promise<string> {
+  return invoke<string>("encode_webp", { dataBase64, lossless, quality });
+}
+
+export async function openUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("open_url", { url });
 }
 
 export async function revealInFileManager(path: string): Promise<void> {

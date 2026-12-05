@@ -1,0 +1,14 @@
+{
+  "id": "sketch",
+  "name": "Sketch",
+  "version": "1.0.0",
+  "description": "Draw with finger, pen or mouse, in a panel or inside a note",
+  "api": 1,
+  "permissions": [],
+  "translations": {
+    "ja": {
+      "name": "スケッチ",
+      "description": "指やペン、マウスで描く。パネルでも、ノートの中でも"
+    }
+  }
+}

@@ -6,3 +6,4 @@ pub mod repo;
 pub mod search;
 pub mod sessions;
 pub mod watcher;
+pub mod webp;

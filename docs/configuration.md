@@ -25,7 +25,7 @@
 | `editor.render_mode` | `"rich"` / `"minimal"` / `"raw"` | `"rich"` |
 | `editor.line_number_mode` | `"relative"` / `"absolute"` / `"off"` | `"off"` |
 | `editor.editor_width` | `"centered"` / `"full"` | `"centered"` |
-| `editor.show_frontmatter_in_editor` | `true` / `false` | `false` |
+| `editor.show_frontmatter_in_editor` | `true` / `false`（隠すときは、すぐ下の空行 1 つも一緒に隠れる） | `false` |
 | `editor.vim_mode` | `true` / `false` | プリセットによる |
 
 ## Panel トグル＆フォーカス仕様
@@ -129,6 +129,7 @@ keys_first = false               # true（既定）なら、アプリ全体の�
 | `nib:cycle-heading` | 見出しの大きさを順に切り替え | — |
 | `nib:insert-image` / `nib:insert-tag` | 画像・タグを挿入 | — |
 | `nib:focus-git` | [Git コンテナ](./sync.md#git-コンテナ)を表示 | — |
+| `nib:open-link` | カーソルのあるリンクを開く（Vim では `gx` も） | `Alt-Enter` |
 | `nib:insert-link` / `nib:insert-date` | リンク／日付を挿入 | `Mod-Shift-k` / — |
 | `nib:search-omni` / `nib:search-files` / `nib:search-content` | 検索 | `Mod-k` / `Mod-Shift-o` / `Mod-Shift-f` |
 | `nib:command-palette` | コマンドパレット（すべてのコマンドを実行できる） | `Mod-Shift-p` |

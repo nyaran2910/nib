@@ -28,6 +28,7 @@ function EditorCanvas(props: {
 }) {
   let hostRef: HTMLDivElement | undefined;
   let shellRef: HTMLDivElement | undefined;
+  let headRef: HTMLDivElement | undefined;
   let titleRef: HTMLInputElement | undefined;
   let controller: NibEditorController | undefined;
   let handle: EditorHandle | undefined;
@@ -52,11 +53,12 @@ function EditorCanvas(props: {
   };
 
   onMount(() => {
-    if (!hostRef) return;
+    if (!hostRef || !headRef) return;
     const initialTab = props.tab();
 
     controller = createNibEditor({
       parent: hostRef,
+      head: headRef,
       initialContent: initialTab.content ?? "",
       config: props.store.config(),
       getStorageConfig: () => props.store.config().storage,
@@ -65,6 +67,7 @@ function EditorCanvas(props: {
       isReadOnly: () => Boolean(props.tab().missing),
       onSave: () => void props.store.saveActiveFile(),
       onQuit: () => void props.store.closeTab(props.tab().id),
+      onOpenLink: (href) => void props.store.openLink(href, props.tab().path ?? null),
       onStatus: (msg) => props.store.showToast(msg),
       onChange: (next) => props.store.onEditorContentChange(next, props.tab().id),
       onCursorChange: (metrics) => {
@@ -167,59 +170,61 @@ function EditorCanvas(props: {
 
   return (
     <div class="nib-editor-scroll-shell" ref={shellRef}>
-      <div class={`nib-editor-inline-title-wrap ${widthClass()}`}>
-        <input
-          ref={titleRef}
-          class="nib-editor-inline-title"
-          type="text"
-          autocorrect="off"
-          spellcheck={false}
-          enterkeyhint="done"
-          value={titleDraft()}
-          readOnly={!props.tab().path || props.tab().missing}
-          aria-label={t("Note title")}
-          onInput={(e) => setTitleDraft(e.currentTarget.value)}
-          onBlur={commitTitleRename}
-          onKeyDown={(e) => {
-            if (isComposingKey(e)) return;
-            if (e.key === "Enter") {
-              e.preventDefault();
-              commitTitleRename();
-              controller?.view.focus();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              setTitleDraft(props.tab().title);
-              controller?.view.focus();
-            }
-          }}
-        />
-      </div>
-      <Show when={props.tab().missing}>
-        <div class={`nib-missing-note ${widthClass()}`} role="status">
-          <div class="nib-missing-note-bar">
-            <FileX2 size={15} />
-            <span class="nib-missing-note-label">{t("This note was deleted")}</span>
-            <button
-              class="nib-missing-note-btn"
-              onClick={() => void props.store.restoreMissingNote(props.tab().id)}
-            >
-              {t("Restore")}
-            </button>
-            <button
-              class="nib-missing-note-btn"
-              onClick={() => void props.store.closeTab(props.tab().id, { skipConfirm: true })}
-            >
-              {t("Close")}
-            </button>
-          </div>
+      <div class="nib-editor-head" ref={headRef}>
+        <div class={`nib-editor-inline-title-wrap ${widthClass()}`}>
+          <input
+            ref={titleRef}
+            class="nib-editor-inline-title"
+            type="text"
+            autocorrect="off"
+            spellcheck={false}
+            enterkeyhint="done"
+            value={titleDraft()}
+            readOnly={!props.tab().path || props.tab().missing}
+            aria-label={t("Note title")}
+            onInput={(e) => setTitleDraft(e.currentTarget.value)}
+            onBlur={commitTitleRename}
+            onKeyDown={(e) => {
+              if (isComposingKey(e)) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitTitleRename();
+                controller?.view.focus();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setTitleDraft(props.tab().title);
+                controller?.view.focus();
+              }
+            }}
+          />
         </div>
-      </Show>
+        <Show when={props.tab().missing}>
+          <div class={`nib-missing-note ${widthClass()}`} role="status">
+            <div class="nib-missing-note-bar">
+              <FileX2 size={15} />
+              <span class="nib-missing-note-label">{t("This note was deleted")}</span>
+              <button
+                class="nib-missing-note-btn"
+                onClick={() => void props.store.restoreMissingNote(props.tab().id)}
+              >
+                {t("Restore")}
+              </button>
+              <button
+                class="nib-missing-note-btn"
+                onClick={() => void props.store.closeTab(props.tab().id, { skipConfirm: true })}
+              >
+                {t("Close")}
+              </button>
+            </div>
+          </div>
+        </Show>
+      </div>
       <div
         class="nib-cm-host"
         ref={hostRef}
         onClick={(e) => {
           // Mobile: a tap below the last line starts writing there
-          if (!controller || !props.store.isMobile()) return;
+          if (!controller || !props.store.isMobile() || e.defaultPrevented) return;
           if ((e.target as HTMLElement).closest(".cm-content")) return;
           const { view } = controller;
           view.dispatch({ selection: { anchor: view.state.doc.length }, scrollIntoView: true });

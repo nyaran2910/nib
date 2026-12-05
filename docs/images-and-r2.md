@@ -19,11 +19,14 @@
 provider = "local_folder" # "local_folder" または "r2"
 local_images_dir = "images"
 auto_convert_webp = true  # ペースト・ドロップ時の WebP 自動変換 ON/OFF
-webp_quality = 82         # 1〜100
+webp_mode = "lossy"       # "lossy"（小さい）または "lossless"（劣化なし）
+webp_quality = 85         # lossy の画質。1〜100
 trash_retention_days = 30
 ```
 
 - **ON (`true`)**: スクショや写真などを WebP に圧縮して容量を大幅に削減します（GIF / SVG はそのまま保持）。
+- 変換は Rust 側の libwebp で行います。WKWebView の `canvas` は WebP を読めても書けず、頼むと黙って PNG を返すためです。
+- PNG / JPEG は、WebP のほうが大きくなるときは元のまま残します。写真を `lossless` にすると、たいてい大きくなります。
 - **OFF (`false`)**: 元の画像フォーマット（PNG / JPEG 等）のまま保存・アップロードします。
 
 ## Cloudflare R2 のセットアップ手順

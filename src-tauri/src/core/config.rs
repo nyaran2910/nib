@@ -247,7 +247,10 @@ pub struct StorageConfig {
     pub local_images_dir: String,
     /// Toggle automatic WebP compression on image paste/drop
     pub auto_convert_webp: bool,
-    /// WebP quality (1-100) when auto_convert_webp is enabled
+    /// "lossy" | "lossless"
+    #[serde(default)]
+    pub webp_mode: String,
+    /// Quality (1-100) of lossy WebP
     pub webp_quality: u8,
     pub trash_retention_days: u32,
     /// Cloudflare R2 Account ID
@@ -437,7 +440,8 @@ impl Default for StorageConfig {
             provider: "local_folder".to_string(),
             local_images_dir: "images".to_string(),
             auto_convert_webp: true,
-            webp_quality: 82,
+            webp_mode: "lossy".to_string(),
+            webp_quality: 85,
             trash_retention_days: 30,
             r2_account_id: None,
             r2_bucket: None,
@@ -531,6 +535,17 @@ impl AppConfig {
                 _ => continue,
             };
             settings.insert("keymap".to_string(), preset.into());
+        }
+    }
+
+    /// Until there was a choice, 82 was written to every config as the default.
+    fn migrate_webp(&mut self) {
+        if self.storage.webp_mode.is_empty() {
+            let defaults = StorageConfig::default();
+            self.storage.webp_mode = defaults.webp_mode;
+            if self.storage.webp_quality == 82 {
+                self.storage.webp_quality = defaults.webp_quality;
+            }
         }
     }
 
@@ -644,6 +659,7 @@ pub fn load_effective_config(folder: Option<&Path>) -> Result<AppConfig, String>
 
     config.migrate_container_settings();
     config.migrate_keymap();
+    config.migrate_webp();
 
     // Migrate old "local" provider string to "local_folder"
     if config.storage.provider == "local" {
@@ -898,6 +914,20 @@ fn apply_override(base: &mut AppConfig, ov: FolderConfigOverride) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_webp_default_is_raised_but_a_chosen_quality_stays() {
+        let load = |raw: &str| {
+            let mut cfg: AppConfig = toml::from_str(raw).unwrap();
+            cfg.migrate_webp();
+            (cfg.storage.webp_mode, cfg.storage.webp_quality)
+        };
+        assert_eq!(load("[storage]\nwebp_quality = 82"), ("lossy".to_string(), 85));
+        assert_eq!(load("[storage]\nwebp_quality = 60"), ("lossy".to_string(), 60));
+        let chosen = "[storage]\nwebp_mode = \"lossless\"\nwebp_quality = 82";
+        assert_eq!(load(chosen), ("lossless".to_string(), 82));
+        assert_eq!(load(""), ("lossy".to_string(), 85));
+    }
 
     #[test]
     fn default_config_toml_roundtrip_and_override() {

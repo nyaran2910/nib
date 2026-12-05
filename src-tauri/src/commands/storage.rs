@@ -44,6 +44,20 @@ pub fn clear_r2_credentials() -> Result<StorageCredentialsStatus, String> {
     Ok(credentials_status(&current))
 }
 
+/// Converts a PNG to WebP; both as base64.
+#[tauri::command]
+pub async fn encode_webp(data_base64: String, lossless: bool, quality: u8) -> Result<String, String> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    tokio::task::spawn_blocking(move || {
+        let png = engine
+            .decode(data_base64.trim())
+            .map_err(|e| format!("Invalid base64 image payload: {e}"))?;
+        crate::core::webp::from_png(&png, lossless, quality).map(|webp| engine.encode(webp))
+    })
+    .await
+    .map_err(|e| format!("The image cannot be converted to WebP: {e}"))?
+}
+
 /// Uploads a pasted/dropped image.
 /// - When provider == "r2": uploads to Cloudflare R2 (SigV4).
 /// - When provider == "local_folder" (default): saves directly into `<note_dir>/<local_images_dir>/`

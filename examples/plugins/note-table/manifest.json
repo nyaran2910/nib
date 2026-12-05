@@ -1,8 +1,0 @@
-{
-  "id": "note-table",
-  "name": "Note Table",
-  "version": "1.0.0",
-  "description": "Notes with a tag as a table, and all open tasks",
-  "api": 1,
-  "permissions": ["notes:read", "notes:write"]
-}

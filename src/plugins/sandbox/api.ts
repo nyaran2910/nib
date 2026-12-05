@@ -1,3 +1,4 @@
+import { language } from "../../i18n";
 import { readProperties, type PropertyValue } from "../../utils/frontmatter";
 import {
   listNotes,
@@ -18,6 +19,10 @@ export const PERMISSIONS: Record<string, string> = {
   network: "Use the internet",
 };
 
+/** The plugin's name or description in the language of the interface, if it has one. */
+export const manifestText = (manifest: PluginManifest, field: "name" | "description"): string =>
+  manifest.translations[language()]?.[field] ?? manifest[field];
+
 export interface NoteSummary extends Omit<NoteInfo, "frontmatter"> {
   folder: string;
   properties: Record<string, PropertyValue>;
@@ -25,18 +30,21 @@ export interface NoteSummary extends Omit<NoteInfo, "frontmatter"> {
 
 interface NoteFilter {
   folder?: string;
-  tag?: string;
+  /** With several, a note needs all of them */
+  tag?: string | string[];
   archived?: boolean;
   sort?: string;
   descending?: boolean;
   limit?: number;
 }
 
+/** Reads lines such as `status: open`, which notes have at the top and code blocks inside. */
+export const readPropertyValues = (yaml: string): Record<string, PropertyValue> =>
+  Object.fromEntries(readProperties(`---\n${yaml}\n---\n`).map((p) => [p.key, p.value]));
+
 function summarize(note: NoteInfo): NoteSummary {
   const { frontmatter, ...rest } = note;
-  const properties = Object.fromEntries(
-    readProperties(`---\n${frontmatter}\n---\n`).map((p) => [p.key, p.value]),
-  );
+  const properties = readPropertyValues(frontmatter);
   return { ...rest, folder: note.path.split("/").slice(0, -1).join("/"), properties };
 }
 
@@ -48,11 +56,16 @@ function compare(a: unknown, b: unknown): number {
 }
 
 export function filterNotes(notes: NoteInfo[], filter: NoteFilter): NoteSummary[] {
-  const tag = filter.tag?.replace(/^#/, "").toLowerCase();
-  const folder = filter.folder?.replace(/\/+$/, "");
+  const tags = [filter.tag ?? []]
+    .flat()
+    .map((tag) => String(tag).replace(/^#/, "").toLowerCase())
+    .filter(Boolean);
+  const folder = filter.folder && String(filter.folder).replace(/\/+$/, "");
   const found = notes
     .filter((note) => filter.archived || !note.tags.includes("archive"))
-    .filter((note) => !tag || note.tags.some((own) => own === tag || own.startsWith(`${tag}/`)))
+    .filter((note) =>
+      tags.every((tag) => note.tags.some((own) => own === tag || own.startsWith(`${tag}/`))),
+    )
     .map(summarize)
     .filter((note) => !folder || note.folder === folder || note.folder.startsWith(`${folder}/`));
   if (filter.sort) {
@@ -131,6 +144,8 @@ export function createPluginApi(store: WindowStore, manifest: PluginManifest, va
       if (!(await store.replaceNoteText(path(file), String(text)))) {
         throw new Error(`There is no note ${String(file)}`);
       }
+      // A note that is not open is not saved by the editor, which would say so
+      pluginRegistry.emit("notes:change", {});
     },
     "notes.create": async (file, text) => {
       need("notes:write");

@@ -101,7 +101,12 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::link::open_url,
+            commands::storage::encode_webp,
             commands::plugins::list_plugins,
+            commands::plugins::list_included_plugins,
+            commands::plugins::add_included_plugin,
+            commands::plugins::remove_plugin,
             commands::plugins::allow_plugin,
             commands::plugins::read_plugin,
             commands::plugins::read_plugin_data,

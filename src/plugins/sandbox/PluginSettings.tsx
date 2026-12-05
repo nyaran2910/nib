@@ -1,61 +1,112 @@
-import { RefreshCw } from "lucide-solid";
+import { RefreshCw, Trash2 } from "lucide-solid";
 import { For, Show, onMount } from "solid-js";
 import { t } from "../../i18n";
-import { PERMISSIONS } from "./api";
+import type { PluginManifest, PluginStatus } from "../../state/ipc";
+import { PERMISSIONS, manifestText } from "./api";
 import type { PluginManager } from "./manager";
+
+const summary = (manifest: PluginManifest): string =>
+  [
+    manifestText(manifest, "description"),
+    manifest.permissions.map((p) => t(PERMISSIONS[p] ?? p)).join(" · "),
+  ]
+    .filter(Boolean)
+    .join(" — ");
+
+function PluginRow(props: { manager: PluginManager; plugin: PluginStatus }) {
+  const title = () =>
+    props.plugin.manifest ? manifestText(props.plugin.manifest, "name") : props.plugin.id;
+  const note = () => {
+    const { plugin, manager } = props;
+    const problem = plugin.error ?? manager.failures()[plugin.id];
+    if (problem) return problem;
+    if (plugin.status === "changed") return t("Changed since you allowed it. Turn on to allow it again");
+    return plugin.manifest ? summary(plugin.manifest) : "";
+  };
+  return (
+    <div data-setting-row class="nib-setting-row nib-plugin-row">
+      <div class="nib-plugin-info">
+        <span>{title()}</span>
+        <span class="nib-plugin-note">{note()}</span>
+      </div>
+      <div class="nib-plugin-controls">
+        <Show when={props.plugin.outdated}>
+          <button
+            type="button"
+            class="nib-secondary-btn"
+            onClick={() => void props.manager.addIncluded(props.plugin.id)}
+          >
+            {t("Update")}
+          </button>
+        </Show>
+        <Show when={props.plugin.status !== "on"}>
+          <button
+            type="button"
+            class="nib-plugin-remove"
+            aria-label={t("Delete “{name}”", { name: title() })}
+            onClick={() => void props.manager.remove(props.plugin)}
+          >
+            <Trash2 size={15} />
+          </button>
+        </Show>
+        <input
+          type="checkbox"
+          aria-label={title()}
+          disabled={!props.plugin.manifest}
+          checked={props.plugin.status === "on"}
+          onChange={(e) => {
+            const box = e.currentTarget;
+            const { id } = props.plugin;
+            void props.manager.setAllowed(props.plugin, box.checked).finally(() => {
+              // Cancelled: show what is really the case
+              box.checked = props.manager.plugins().find((p) => p.id === id)?.status === "on";
+            });
+          }}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function PluginSettings(props: { manager: PluginManager }) {
   onMount(() => void props.manager.refresh());
+  const notAdded = () =>
+    props.manager
+      .included()
+      .filter((manifest) => !props.manager.plugins().some((p) => p.id === manifest.id));
   return (
     <section class="nib-settings-section">
-      <Show
-        when={props.manager.plugins().length > 0}
-        fallback={<div class="nib-setting-hint">{t("Put plugins in .nib/plugins in your vault")}</div>}
-      >
-        <For each={props.manager.plugins()}>
-          {(plugin) => (
+      <For each={props.manager.plugins()}>
+        {(plugin) => <PluginRow manager={props.manager} plugin={plugin} />}
+      </For>
+      <Show when={notAdded().length > 0}>
+        <div class="nib-plugin-heading">{t("Comes with Nib")}</div>
+        <For each={notAdded()}>
+          {(manifest) => (
             <div data-setting-row class="nib-setting-row nib-plugin-row">
               <div class="nib-plugin-info">
-                <span>{plugin.manifest?.name ?? plugin.id}</span>
-                <span class="nib-plugin-note">
-                  {plugin.error ??
-                    props.manager.failures()[plugin.id] ??
-                    (plugin.status === "changed"
-                      ? t("Changed since you allowed it. Turn on to allow it again")
-                      : [
-                          plugin.manifest?.description,
-                          plugin.manifest?.permissions.map((p) => t(PERMISSIONS[p] ?? p)).join(" · "),
-                        ]
-                          .filter(Boolean)
-                          .join(" — "))}
-                </span>
+                <span>{manifestText(manifest, "name")}</span>
+                <span class="nib-plugin-note">{summary(manifest)}</span>
               </div>
-              <input
-                type="checkbox"
-                aria-label={plugin.manifest?.name ?? plugin.id}
-                disabled={!plugin.manifest}
-                checked={plugin.status === "on"}
-                onChange={(e) => {
-                  const box = e.currentTarget;
-                  void props.manager.setAllowed(plugin, box.checked).finally(() => {
-                    // Cancelled: show what is really the case
-                    box.checked =
-                      props.manager.plugins().find((p) => p.id === plugin.id)?.status === "on";
-                  });
-                }}
-              />
+              <button
+                type="button"
+                class="nib-secondary-btn"
+                aria-label={t("Add “{name}”", { name: manifestText(manifest, "name") })}
+                onClick={() => void props.manager.addIncluded(manifest.id)}
+              >
+                {t("Add")}
+              </button>
             </div>
           )}
         </For>
       </Show>
-      <button
-        type="button"
-        class="nib-secondary-btn nib-plugin-refresh"
-        onClick={() => void props.manager.refresh()}
-      >
-        <RefreshCw size={13} />
-        <span>{t("Look again")}</span>
-      </button>
+      <div class="nib-plugin-footer">
+        <span class="nib-setting-hint">{t("Your own go into .nib/plugins in your vault")}</span>
+        <button type="button" class="nib-secondary-btn" onClick={() => void props.manager.refresh()}>
+          <RefreshCw size={13} />
+          <span>{t("Look again")}</span>
+        </button>
+      </div>
     </section>
   );
 }

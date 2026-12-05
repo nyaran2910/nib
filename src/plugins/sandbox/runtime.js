@@ -14,6 +14,7 @@
   const listeners = new Set();
   const commands = new Map();
   const containers = new Map();
+  const blocks = new Map();
   const openViews = new Map();
 
   const call = (method, ...args) =>
@@ -53,19 +54,28 @@
     toggle: (text, value, onChange) => ({ kind: "toggle", text, value, onChange }),
     input: (options) => ({ kind: "input", ...options }),
     table: (columns, rows) => ({ kind: "table", columns, rows }),
+    calendar: (options) => ({ kind: "calendar", ...options }),
     toast: (message) => void call("ui.toast", String(message)),
   };
 
-  const contextFor = (kind, refresh) => ({
-    settings: {
-      get: (key) => call("settings.get", kind, key),
-      set: (key, value) => call("settings.set", kind, key, value),
-    },
+  const settingsOf = (kind) => ({
+    get: (key) => call("settings.get", kind, key),
+    set: (key, value) => call("settings.set", kind, key, value),
+  });
+  const drawerOf = ({ kind, lang }) => (lang ? blocks.get(lang) : containers.get(kind));
+
+  /** What `view` and `mount` are given. `state` is the plugin's own, for as long as the view is open. */
+  const contextFor = ({ viewId, kind, lang, block }, refresh) => ({
     refresh,
+    state: {},
+    ...(lang
+      ? { ...block, write: (text) => call("blocks.write", viewId, text) }
+      : { settings: settingsOf(kind) }),
   });
 
-  const nib = Object.freeze({
+  const createNib = (language) => Object.freeze({
     version: 1,
+    language,
     ui,
     commands: {
       register: ({ run, ...command }) => {
@@ -81,6 +91,13 @@
           actions: actions.map(({ run: _run, ...action }) => action),
           surface: view ? "view" : "web",
         });
+      },
+      settings: settingsOf,
+    },
+    blocks: {
+      register: ({ lang, view, mount }) => {
+        blocks.set(String(lang).toLowerCase(), { view, mount });
+        return call("blocks.register", { lang, surface: view ? "view" : "web" });
       },
     },
     notes: {
@@ -108,7 +125,7 @@
     const owned = [];
     let tree;
     try {
-      tree = encode(await containers.get(open.kind)?.view(open.context), owned);
+      tree = encode(await drawerOf(open.target)?.view(open.context), owned);
     } catch (error) {
       tree = { kind: "text", text: String(error) };
     }
@@ -137,16 +154,15 @@
       clearTimeout(redraw);
       redraw = setTimeout(() => [...openViews.keys()].forEach(renderView), 120);
     },
-    openView: ({ viewId, kind }) => {
-      openViews.set(viewId, {
-        kind,
-        context: contextFor(kind, () => renderView(viewId)),
-        owned: [],
-        turn: 0,
-      });
+    openView: ({ viewId, ...target }) => {
+      const context = contextFor({ viewId, ...target }, () => renderView(viewId));
+      openViews.set(viewId, { target, context, owned: [], turn: 0 });
       void renderView(viewId);
     },
-    redrawView: ({ viewId }) => void renderView(viewId),
+    redrawView: ({ viewId, block }) => {
+      Object.assign(openViews.get(viewId)?.context ?? {}, block);
+      void renderView(viewId);
+    },
     closeView: ({ viewId }) => {
       release(openViews.get(viewId)?.owned ?? []);
       openViews.delete(viewId);
@@ -158,17 +174,24 @@
     },
   };
 
-  const start = async ({ code, role, kind, theme }) => {
+  const start = async ({ code, language, target, fontSize, theme }) => {
     handlers.theme({ values: theme });
+    if (fontSize) document.body.style.fontSize = fontSize;
     try {
       const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
       const plugin = await import(url);
       URL.revokeObjectURL(url);
       const activate = plugin.default?.activate ?? plugin.activate;
       if (typeof activate !== "function") throw new Error("main.js does not export activate()");
-      await activate(nib);
-      if (role === "web") {
-        await containers.get(kind)?.mount?.(document.body, contextFor(kind, () => {}));
+      await activate(createNib(language));
+      if (target) {
+        if (target.lang) {
+          new ResizeObserver(() => {
+            const { height } = document.body.getBoundingClientRect();
+            port.postMessage({ type: "size", viewId: target.viewId, height });
+          }).observe(document.body);
+        }
+        await drawerOf(target)?.mount?.(document.body, contextFor(target, () => {}));
       }
       port.postMessage({ type: "ready" });
     } catch (error) {

@@ -1,14 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import {
-  Annotation,
-  EditorSelection,
-  EditorState,
-  RangeSetBuilder,
-  StateEffect,
-  StateField,
-  type Extension,
-  type Transaction,
-} from "@codemirror/state";
+import { RangeSetBuilder, StateField, type EditorState, type Extension } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -21,40 +12,16 @@ import katex from "katex";
 import { t } from "../i18n";
 import { readImageDataUrl, resolveImageSrc, type RenderMode } from "../state/ipc";
 import { isMobileUI } from "../utils/longPress";
-
-const setEditorFocused = StateEffect.define<boolean>();
-
-/** Mobile only: an unfocused note has no cursor, so none of its lines should show raw Markdown */
-const editorFocusedField = StateField.define<boolean>({
-  create: () => false,
-  update(focused, tr) {
-    for (const effect of tr.effects) if (effect.is(setEditorFocused)) return effect.value;
-    return focused || tr.isUserEvent("input") || tr.isUserEvent("select");
-  },
-});
-
-const mobileFocusTracking: Extension = [
-  editorFocusedField,
-  EditorView.focusChangeEffect.of((_state, focusing) => setEditorFocused.of(focusing)),
-];
-
-const activeLinesMayChange = (tr: Transaction): boolean =>
-  tr.docChanged ||
-  tr.selection !== undefined ||
-  tr.effects.some((effect) => effect.is(setEditorFocused));
-
-function getActiveLines(state: EditorState): Set<number> {
-  if (state.field(editorFocusedField, false) === false) return new Set();
-  const active = new Set<number>();
-  for (const range of state.selection.ranges) {
-    const startLine = state.doc.lineAt(range.from).number;
-    const endLine = state.doc.lineAt(range.to).number;
-    for (let l = startLine; l <= endLine; l++) {
-      active.add(l);
-    }
-  }
-  return active;
-}
+import { embedField, notePath } from "./embeds";
+import { createHiddenFrontmatter } from "./frontmatter";
+import { bareHref, readLink } from "./links";
+import {
+  activeLinesMayChange,
+  getActiveLines,
+  getFencedBlocks,
+  getFrontmatterEndLine,
+  mobileFocusTracking,
+} from "./lines";
 
 const KATEX_MACROS: Record<string, string> = {
   "\\R": "\\mathbb{R}",
@@ -220,6 +187,9 @@ class BlockMathWidget extends WidgetType {
   }
 }
 
+/** A picture gets its height when it has loaded, which the editor does not notice by itself. */
+const imageSizes = new WeakMap<HTMLElement, ResizeObserver>();
+
 class ImagePreviewWidget extends WidgetType {
   constructor(
     readonly src: string,
@@ -235,7 +205,7 @@ class ImagePreviewWidget extends WidgetType {
     return this.src === other.src && this.alt === other.alt;
   }
 
-  toDOM(): HTMLElement {
+  toDOM(view: EditorView): HTMLElement {
     const wrapper = document.createElement("div");
     wrapper.className = "cm-rm-image-widget";
 
@@ -285,7 +255,14 @@ class ImagePreviewWidget extends WidgetType {
       wrapper.appendChild(caption);
     }
 
+    const observer = new ResizeObserver(() => view.requestMeasure());
+    observer.observe(wrapper);
+    imageSizes.set(wrapper, observer);
     return wrapper;
+  }
+
+  destroy(dom: HTMLElement): void {
+    imageSizes.get(dom)?.disconnect();
   }
 
   ignoreEvent(): boolean {
@@ -298,6 +275,7 @@ const INLINE_TAG_REGEX = /(^|\s)(#[A-Za-z0-9_\-/]+)/g;
 const STANDALONE_BLOCK_MATH_REGEX = /^\$\$(.+?)\$\$$/;
 const DISPLAY_INLINE_MATH_REGEX = /\$\$([^$\n]+?)\$\$/g;
 const INLINE_MATH_REGEX = /(?<![A-Za-z0-9\\$])\$(?!\$|\s)([^$\n]+?)(?<!\s|\\)\$(?![A-Za-z0-9$])/g;
+const ESCAPE_REGEX = /\\[!-/:-@[-`{-~]/g;
 const HR_LINE_REGEX = /^\s*([-*_])(?:\s*\1){2,}\s*$/;
 
 function getBlockMathLines(state: EditorState, maxLine: number, fmEndLine: number): Set<number> {
@@ -331,29 +309,10 @@ function getBlockMathLines(state: EditorState, maxLine: number, fmEndLine: numbe
   return out;
 }
 
-function getFencedCodeLines(state: EditorState, maxLine: number, fmEndLine: number): Set<number> {
+function getFencedCodeLines(state: EditorState, maxLine: number): Set<number> {
   const out = new Set<number>();
-  let fenceChar: string | null = null;
-  let fenceLen = 0;
-  const limit = Math.min(state.doc.lines, maxLine);
-  for (let ln = Math.max(1, fmEndLine + 1); ln <= limit; ln++) {
-    const trimmed = state.doc.line(ln).text.trimStart();
-    if (!fenceChar) {
-      const m = trimmed.match(/^(`{3,}|~{3,})/);
-      if (m) {
-        fenceChar = m[1][0];
-        fenceLen = m[1].length;
-        out.add(ln);
-      }
-    } else {
-      out.add(ln);
-      const closeRe = fenceChar === "`" ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
-      const cm = trimmed.match(closeRe);
-      if (cm && cm[1].length >= fenceLen) {
-        fenceChar = null;
-        fenceLen = 0;
-      }
-    }
+  for (const block of getFencedBlocks(state, maxLine)) {
+    for (let ln = block.startLine; ln <= block.endLine; ln++) out.add(ln);
   }
   return out;
 }
@@ -367,7 +326,7 @@ function createImagePreviewField(
     const activeFile = getActiveFilePath();
     const rootDir = getRootDir();
     const fmEnd = getFrontmatterEndLine(state);
-    const fencedLines = getFencedCodeLines(state, state.doc.lines, fmEnd);
+    const fencedLines = getFencedCodeLines(state, state.doc.lines);
 
     for (let lineNo = Math.max(1, fmEnd + 1); lineNo <= state.doc.lines; lineNo++) {
       if (fencedLines.has(lineNo)) continue;
@@ -403,63 +362,6 @@ function createImagePreviewField(
     },
     provide: (f) => EditorView.decorations.from(f),
   });
-}
-
-function getFrontmatterEndLine(state: EditorState): number {
-  if (state.doc.lines < 3) return 0;
-  if (state.doc.line(1).text.trim() !== "---") return 0;
-  for (let ln = 2; ln <= Math.min(state.doc.lines, 80); ln++) {
-    if (state.doc.line(ln).text.trim() === "---") return ln;
-  }
-  return 0;
-}
-
-/** Marks a change that comes from outside the editor's text, such as the Properties container */
-export const externalEdit = Annotation.define<boolean>();
-
-/** End of the hidden frontmatter including its line break, or 0 without one. */
-function getFrontmatterEnd(state: EditorState): number {
-  const endLine = getFrontmatterEndLine(state);
-  return endLine > 0 ? Math.min(state.doc.length, state.doc.line(endLine).to + 1) : 0;
-}
-
-/** Hides the frontmatter and keeps it out of reach: selecting all and typing must not wipe
- *  properties nobody can see. */
-function createHiddenFrontmatter(): Extension {
-  const build = (state: EditorState): DecorationSet => {
-    const end = getFrontmatterEnd(state);
-    return end > 0 ? Decoration.set(Decoration.replace({ block: true }).range(0, end)) : Decoration.none;
-  };
-  const field = StateField.define<DecorationSet>({
-    create: build,
-    update: (decos, tr) => (tr.docChanged ? build(tr.state) : decos),
-    provide: (f) => EditorView.decorations.from(f),
-  });
-  const mayChangeAll = (tr: Transaction) =>
-    Boolean(tr.annotation(externalEdit)) || tr.isUserEvent("undo") || tr.isUserEvent("redo");
-
-  return [
-    field,
-    EditorState.changeFilter.of((tr) => {
-      const end = mayChangeAll(tr) ? 0 : getFrontmatterEnd(tr.startState);
-      return end > 0 ? [0, end] : true;
-    }),
-    EditorState.transactionFilter.of((tr) => {
-      const { startState } = tr;
-      if (tr.docChanged) {
-        const end = mayChangeAll(tr) ? 0 : getFrontmatterEnd(startState);
-        // Without a line break after the closing "---", text typed there would join it
-        const open = end > 0 && end === startState.doc.length && startState.sliceDoc(end - 1) !== "\n";
-        return open ? [{ changes: { from: end, insert: startState.lineBreak } }, tr] : tr;
-      }
-      const end = tr.selection ? getFrontmatterEnd(startState) : 0;
-      if (!tr.selection || tr.selection.ranges.every((r) => r.from >= end)) return tr;
-      const ranges = tr.selection.ranges.map((r) =>
-        EditorSelection.range(Math.max(end, r.anchor), Math.max(end, r.head)),
-      );
-      return [tr, { selection: EditorSelection.create(ranges, tr.selection.mainIndex) }];
-    }),
-  ];
 }
 
 /**
@@ -555,24 +457,22 @@ const blockMathField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-export function getCollapsedBlockMathAtLine(
+/** The lines that a formula or a plugin's block stands in for, if this is one of them. */
+export function getCollapsedBlockAtLine(
   state: EditorState,
   lineNumber: number,
 ): { startLine: number; endLine: number } | null {
   if (lineNumber < 1 || lineNumber > state.doc.lines) return null;
-  const decos = state.field(blockMathField, false);
-  if (!decos) return null;
   const line = state.doc.line(lineNumber);
   let found: { startLine: number; endLine: number } | null = null;
-  decos.between(line.from, line.to, (from, to) => {
-    if (found) return false;
-    const startLine = state.doc.lineAt(from).number;
-    const endLine = state.doc.lineAt(to).number;
-    if (lineNumber >= startLine && lineNumber <= endLine) {
-      found = { startLine, endLine };
-      return false;
-    }
-  });
+  for (const field of [blockMathField, embedField]) {
+    state.field(field, false)?.between(line.from, line.to, (from, to) => {
+      if (found) return false;
+      const startLine = state.doc.lineAt(from).number;
+      const endLine = state.doc.lineAt(to).number;
+      if (lineNumber >= startLine && lineNumber <= endLine) found = { startLine, endLine };
+    });
+  }
   return found;
 }
 
@@ -588,9 +488,10 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
     1,
   );
   // Deterministically compute all fenced code & block math lines from line 1 so partial viewports never leak math/links
-  const codeBlockLines = getFencedCodeLines(state, maxVisibleLine, fmEndLine);
+  const codeBlockLines = getFencedCodeLines(state, maxVisibleLine);
   const blockMathLines = getBlockMathLines(state, maxVisibleLine, fmEndLine);
   const inlineCodeSpans: Array<[number, number]> = [];
+  const addressSpans: Array<[number, number]> = [];
   const minimal = mode === "minimal";
 
   const addLineClass = (lineFrom: number, cls: string) => {
@@ -655,6 +556,7 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
         // Multi-line FencedCode block: track code lines in both modes; style card in rich mode.
         // Keep background on active lines too so visual selection never shifts or leaves holes.
         if (node.name === "FencedCode") {
+          if (getCollapsedBlockAtLine(state, startLine.number)) return false;
           for (let ln = startLine.number; ln <= endLine.number; ln++) {
             codeBlockLines.add(ln);
             if (minimal) continue;
@@ -788,6 +690,64 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
         // Remaining decorations are Rich-mode only
         if (minimal) return;
 
+        // `[words](address)` shows the words
+        if (node.name === "Link") {
+          const link = readLink(state, node.node);
+          if (endLine.number !== startLine.number) return;
+          if (!link) {
+            // Words in brackets are not a link without an address
+            const deco = Decoration.mark({ class: "cm-rm-brackets" });
+            items.push({ from: node.from, to: node.to, deco });
+            return;
+          }
+          addressSpans.push([link.to, node.to]);
+          items.push(
+            { from: node.from, to: link.from, deco: Decoration.replace({}) },
+            {
+              from: link.from,
+              to: link.to,
+              deco: Decoration.mark({
+                class: "cm-rm-link",
+                attributes: { "data-href": link.href, title: link.href },
+              }),
+            },
+            { from: link.to, to: node.to, deco: Decoration.replace({}) },
+          );
+          return;
+        }
+
+        // An address by itself, also as `<address>`
+        if (node.name === "Autolink") {
+          items.push(
+            { from: node.from, to: node.from + 1, deco: Decoration.replace({}) },
+            { from: node.to - 1, to: node.to, deco: Decoration.replace({}) },
+          );
+          return;
+        }
+        if (node.name === "URL") {
+          addressSpans.push([node.from, node.to]);
+          const text = state.sliceDoc(node.from, node.to);
+          const { parent } = node.node;
+          if (parent?.name !== "Link") {
+            const attributes = { "data-href": bareHref(text) };
+            const deco = Decoration.mark({ class: "cm-rm-link", attributes });
+            items.push({ from: node.from, to: node.to, deco });
+          } else if (node.from < (readLink(state, parent)?.to ?? 0)) {
+            // The words of a link can be an address too. Its escapes are not parsed as such.
+            for (const { index } of text.matchAll(ESCAPE_REGEX)) {
+              const at = node.from + index;
+              items.push({ from: at, to: at + 1, deco: Decoration.replace({}) });
+            }
+          }
+          return;
+        }
+
+        // `\\_` is an underscore
+        if (node.name === "Escape") {
+          items.push({ from: node.from, to: node.from + 1, deco: Decoration.replace({}) });
+          return;
+        }
+
         // Quote marker `> `
         if (node.name === "QuoteMark") {
           const after = state.doc.sliceString(node.to, node.to + 1);
@@ -878,7 +838,7 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
 
       const mathSpans: Array<[number, number]> = [];
       const overlapsInlineCode = (a: number, b: number) =>
-        inlineCodeSpans.some(([cFrom, cTo]) => a < cTo && b > cFrom);
+        [...inlineCodeSpans, ...addressSpans].some(([cFrom, cTo]) => a < cTo && b > cFrom);
 
       DISPLAY_INLINE_MATH_REGEX.lastIndex = 0;
       let dm: RegExpExecArray | null;
@@ -986,7 +946,8 @@ export function createRenderMarkdownExtension(
         if (
           update.viewportChanged ||
           parsedFurther ||
-          update.transactions.some(activeLinesMayChange)
+          // With a plugin that has started or stopped, code blocks may look different
+          update.transactions.some((tr) => tr.reconfigured || activeLinesMayChange(tr))
         ) {
           this.decorations = buildInlineDecorations(update.view, activeMode);
         }
@@ -998,6 +959,8 @@ export function createRenderMarkdownExtension(
   const exts: Extension[] = [
     inlinePlugin,
     blockMathField,
+    embedField,
+    notePath.of(getActiveFilePath),
     createImagePreviewField(getActiveFilePath, getRootDir),
     isMobileUI() ? mobileFocusTracking : [],
   ];

@@ -18,12 +18,13 @@
 
 ```json
 {
-  "id": "note-table",
-  "name": "Note Table",
+  "id": "book-table",
+  "name": "Book Table",
   "version": "1.0.0",
   "description": "Notes with a tag as a table",
   "api": 1,
-  "permissions": ["notes:read"]
+  "permissions": ["notes:read"],
+  "translations": { "ja": { "name": "ノートの表", "description": "タグの付いたノートを表にする" } }
 }
 ```
 
@@ -37,7 +38,28 @@
 | `notes:write` | ノートを書き換える・作る |
 | `network` | `https` で通信する |
 
-動く見本は [`examples/plugins/`](../examples/plugins) にあります。`note-table`（Dataview 風の表とタスク一覧）と `sketch`（お絵かき）です。
+### 付属のプラグイン
+
+設定 → `Plugins` の `Add` で保管庫に追加できます。どれも公開 API だけで書いてあり、書き方の見本にもなります（[`plugins/`](../plugins)）。
+
+| ID | 内容 | ノートの中で使う |
+| --- | --- | --- |
+| `query` | Dataview 風のノート一覧とタスク一覧 | ` ```notes ` と ` ```tasks ` |
+| `calendar` | デイリーノートと、日付のあるノートのカレンダー | ` ```calendar ` |
+| `sketch` | お絵かき | ` ```sketch ` |
+
+````md
+```notes
+tag: book
+where: status = reading, year >= 2020
+columns: status, year
+sort: year desc
+```
+````
+
+- `notes`：`tag` `folder`（`this` は今のフォルダ） `where` `columns` `sort` `limit` `view: list`。`tasks`：`tag` `folder` `where` `sort` `limit` `done: true / all`。
+- `where` は `=` `!=` `>` `>=` `<` `<=` `~`（含む）と、`due`（値がある）・`!due`（ない）。日付は `today` `today+7` と書けます。カンマで並べると、すべてに合うものだけになります。
+- `calendar`：`tag` `folder`（デイリーノートの場所） `property`（日付のプロパティ）。
 
 ## 書き方
 
@@ -64,13 +86,41 @@ export default {
 };
 ```
 
-`view()` は、ノートや設定が変わるたびに呼び直されます。それ以外で描き直したいときは `refresh()`（`view` の引数）を呼びます。
+`view()` は、ノートや設定が変わるたびに呼び直されます。それ以外で描き直したいときは `refresh()`（`view` の引数）を呼びます。選んだ日付など、その画面だけの値は `state`（同じく引数。画面を閉じるまで残る）に入れます。
+
+### ノートの中に描く
+
+コードブロックの言語名を 1 つ受け持つと、そのブロックが `view()` か `mount()` の表示に変わります。カーソルを入れるか `</>` ボタンを押すと、元の文字に戻ります。
+
+```js
+nib.blocks.register({
+  lang: "books",
+  async view({ text, properties, path }) {
+    const notes = await nib.notes.list({ tag: properties.tag, sort: "year" });
+    return ui.list(notes.map((note) => ui.row(note.title, { onTap: () => nib.notes.open(note.path) })));
+  },
+});
+```
+
+| 引数 | 内容 |
+| --- | --- |
+| `text` | ブロックの中身 |
+| `properties` | 中身を `tag: book` のような行として読んだもの。プロパティと同じ書き方 |
+| `path` | ブロックのあるノート。`notes:read` がなければ `null` |
+| `write(text)` | 中身を書き換える。`notes:write` はいらないが、ブロックの外には書けない |
+| `refresh()` `state` | コンテナと同じ |
+
+- `mount(el, block)` のときは、`el` の中身の高さがそのままブロックの高さになります。`100vh` や `height: 100%` は使えません。
+- 画面の外に出たブロックは閉じ、戻ると開き直します。残したいものは、その場で `write()` します。
+- `js` や `python` など、Nib が色を付ける言語は受け持てません。同じ言語名は、先に登録したプラグインのものになります。
+- `Raw` 表示では、いつも元の文字です。
 
 ### API（すべて `await` できます）
 
 | 呼び出し | 内容 |
 | --- | --- |
-| `nib.notes.list({ tag, folder, sort, descending, limit, archived })` | ノートの一覧。`path` `title` `folder` `tags` `modified` `properties` `tasks`（`line` `text` `done`）を持つ。`sort` は `title` `path` `modified` かプロパティ名 |
+| `nib.language` | 画面の言語（`en` `ja` …）。変わるとプラグインを起動し直す |
+| `nib.notes.list({ tag, folder, sort, descending, limit, archived })` | ノートの一覧。`path` `title` `folder` `tags` `modified` `properties` `tasks`（`line` `text` `done`）を持つ。`sort` は `title` `path` `modified` かプロパティ名。`tag` に複数渡すと、すべて持つものだけ |
 | `nib.notes.read(path)` / `active()` | 本文。`active()` は開いているノートの `path` `title` `text` |
 | `nib.notes.write(path, text)` / `create(path, text)` | 書き換え・作成 |
 | `nib.notes.open(path, line?)` | エディタで開く |
@@ -78,13 +128,19 @@ export default {
 | `nib.storage.get(key)` / `set(key, value)` | プラグインのデータ。`main.js` の隣の `data.json` に入り、同期される |
 | `nib.commands.register({ id, title, keys, when, run })` | コマンド。`<プラグイン>:<id>` になり、キーも割り当てられる |
 | `nib.containers.register({ kind, title, description, icon, settings, actions, view / mount })` | パネルの画面。`settings` と `actions` の書き方は[下と同じ](#コンテナの設定と操作) |
+| `nib.containers.settings(kind)` | 自分のコンテナの設定を、画面の外から `get` / `set` する |
+| `nib.blocks.register({ lang, view / mount })` | [ノートの中に描く](#ノートの中に描く) |
 | `nib.ui.toast(text)` | 短いお知らせ |
 
 パスは保管庫からの相対で、`.` で始まるフォルダは読み書きできません。
 
 ### `view()` で使える部品
 
-`ui.list(children)` `ui.group(title, children)` `ui.row(text, { detail, indent, onTap })` `ui.text(text)` `ui.heading(text)` `ui.button(text, onTap)` `ui.toggle(text, value, onChange)` `ui.input({ value, placeholder, onChange })` `ui.table(columns, rows)`
+`ui.list(children)` `ui.group(title, children)` `ui.row(text, { detail, indent, onTap })` `ui.text(text)` `ui.heading(text)` `ui.button(text, onTap)` `ui.toggle(text, value, onChange)` `ui.input({ value, placeholder, onChange })` `ui.table(columns, rows)` `ui.calendar({ marks, selected, onSelect })`
+
+- 表のセルには、文字のほかに `ui.toggle()` や `ui.button()` も置けます。
+- カレンダーの `marks` は `{ "2026-12-05": 2 }` のように、印の数を日付ごとに渡します。月送りは Nib がします。
+- `false` `null` `undefined` は飛ばすので、`条件 && ui.row(…)` と書けます。
 
 ### `mount(el, { settings })`
 
@@ -101,9 +157,8 @@ export default {
 
 ## 次に作るもの
 
-1. 本文のコードブロックに `view()` を埋め込む（Dataview のように使う）。
-2. カレンダーなど、別の種類のプラグインを公開 API だけで作り、足りないものを足す。
-3. API を固定し、配り方を決める。
+1. しばらく使い、付属のプラグインで足りなかったものを API に足す。
+2. API を固定し、配り方を決める。
 
 ## アプリの中で動かす (`window.nib`)
 

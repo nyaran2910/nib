@@ -1,5 +1,5 @@
 use crate::core::config::{expand_tilde, save_local_state};
-use crate::core::plugins::{self, PluginInfo};
+use crate::core::plugins::{self, PluginInfo, PluginManifest};
 use crate::core::search::NoteInfo;
 use crate::state::AppState;
 use serde::Serialize;
@@ -38,6 +38,21 @@ pub fn list_plugins(state: State<'_, AppState>, root_path: String) -> Vec<Plugin
             PluginStatus { info, status }
         })
         .collect()
+}
+
+#[tauri::command]
+pub fn list_included_plugins() -> Vec<PluginManifest> {
+    plugins::included()
+}
+
+#[tauri::command]
+pub fn add_included_plugin(root_path: String, id: String) -> Result<(), String> {
+    plugins::add_included(&expand_tilde(&root_path), &id)
+}
+
+#[tauri::command]
+pub fn remove_plugin(root_path: String, id: String) -> Result<(), String> {
+    plugins::remove(&expand_tilde(&root_path), &id)
 }
 
 /// Allows a plugin on this device by the hash the user was shown, or with `None` stops allowing it.
