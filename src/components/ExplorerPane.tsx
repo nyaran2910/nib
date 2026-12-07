@@ -33,9 +33,9 @@ import type { WindowStore } from "../state/store";
 import type { NibSettingValue } from "../plugins/types";
 import { formatShortcutInline } from "../utils/keybinds";
 import { rearrange } from "../utils/rearrange";
-import { isComposingKey } from "../utils/listCursor";
 import { createLongPress, isMobileUI } from "../utils/longPress";
 import type { ContextMenuItem } from "./ContextMenu";
+import { FloatingPrompt } from "./FloatingPrompt";
 
 interface FlatTreeItem {
   node: FileNode;
@@ -60,8 +60,6 @@ function sortNodes(nodes: FileNode[], sort: string, foldersFirst: boolean): File
 
 export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
   let explorerRef: HTMLDivElement | undefined;
-  let createInputRef: HTMLInputElement | undefined;
-  let renameInputRef: HTMLInputElement | undefined;
 
   const [expandedDirs, setExpandedDirs] = createSignal<Set<string>>(new Set());
   const [cursorIndex, setCursorIndex] = createSignal<number>(0);
@@ -215,7 +213,6 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     if (props.store.sidebarCreateMode()) {
       createDone = false;
       setCreateDraft("");
-      queueMicrotask(() => createInputRef?.focus());
     }
   });
 
@@ -301,10 +298,6 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     renameDone = false;
     setRenameDraft(display);
     setRenamingPath(node.path);
-    queueMicrotask(() => {
-      renameInputRef?.focus();
-      renameInputRef?.select();
-    });
   };
 
   const cancelRename = () => {
@@ -747,31 +740,27 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       </div>
 
       <Show when={props.store.sidebarCreateMode()}>
-        <div class="nib-inline-create-row">
-          <input
-            ref={createInputRef}
-            class="nib-inline-input"
-            autocorrect="off"
-            spellcheck={false}
-            enterkeyhint="done"
-            placeholder={
-              props.store.sidebarCreateMode() === "folder" ? t("Folder name") : t("Note name")
-            }
+        {(mode) => (
+          <FloatingPrompt
+            title={mode() === "folder" ? t("New Folder") : t("New Note")}
+            placeholder={mode() === "folder" ? t("Folder name") : t("Note name")}
             value={createDraft()}
-            onInput={(e) => setCreateDraft(e.currentTarget.value)}
-            onBlur={commitCreate}
-            onKeyDown={(e) => {
-              if (isComposingKey(e)) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                commitCreate();
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                cancelCreate();
-              }
-            }}
+            onInput={setCreateDraft}
+            onSubmit={commitCreate}
+            onCancel={cancelCreate}
           />
-        </div>
+        )}
+      </Show>
+
+      <Show when={renamingPath()}>
+        <FloatingPrompt
+          title={t("Rename")}
+          value={renameDraft()}
+          select
+          onInput={setRenameDraft}
+          onSubmit={commitRename}
+          onCancel={cancelRename}
+        />
       </Show>
 
       <Show
@@ -863,45 +852,18 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
                     </span>
                   </Show>
 
-                  <Show
-                    when={renamingPath() !== item.node.path}
-                    fallback={
-                      <input
-                        ref={renameInputRef}
-                        class="nib-inline-input"
-                        autocorrect="off"
-                        spellcheck={false}
-                        enterkeyhint="done"
-                        value={renameDraft()}
-                        onClick={(e) => e.stopPropagation()}
-                        onInput={(e) => setRenameDraft(e.currentTarget.value)}
-                        onBlur={commitRename}
-                        onKeyDown={(e) => {
-                          if (isComposingKey(e)) return;
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitRename();
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            cancelRename();
-                          }
-                        }}
-                      />
-                    }
-                  >
-                    <span class="nib-tree-name">{displayName()}</span>
+                  <span class="nib-tree-name">{displayName()}</span>
 
-                    <Show when={item.manuallyHidden}>
-                      <span class="nib-hidden-indicator" title={t("Hidden from Explorer")}>
-                        <EyeOff size={11} />
-                      </span>
-                    </Show>
+                  <Show when={item.manuallyHidden}>
+                    <span class="nib-hidden-indicator" title={t("Hidden from Explorer")}>
+                      <EyeOff size={11} />
+                    </span>
+                  </Show>
 
-                    <Show when={isMarked()}>
-                      <span class="nib-mark-badge">
-                        <Check size={11} />
-                      </span>
-                    </Show>
+                  <Show when={isMarked()}>
+                    <span class="nib-mark-badge">
+                      <Check size={11} />
+                    </span>
                   </Show>
                 </div>
               );

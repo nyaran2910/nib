@@ -1126,16 +1126,6 @@ html[data-platform="mobile"] .nib-shell {
   border-radius: 12px;
 }
 
-.nib-drawer .nib-inline-create-row {
-  padding: 2px 14px 8px;
-}
-
-.nib-drawer .nib-inline-input {
-  height: 40px;
-  padding: 0 13px;
-  border-radius: 12px;
-}
-
 .nib-drawer .nib-prop-name,
 .nib-drawer .nib-prop-value {
   min-height: 42px;

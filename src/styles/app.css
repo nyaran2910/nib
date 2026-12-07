@@ -1095,19 +1095,58 @@ body.nib-resizing-row * {
   gap: 6px;
 }
 
-.nib-inline-create-row {
-  padding: 4px 10px 6px;
+/* A one-line question in the middle of the screen, like a Neovim floating window */
+.nib-float-prompt-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 30vh 16px 0;
 }
 
-.nib-inline-input {
-  width: 100%;
+.nib-float-prompt {
+  position: relative;
+  width: min(480px, 100%);
+  background: var(--nib-bg-elevated);
   border: 1px solid var(--nib-border-strong);
-  background: var(--nib-bg);
-  color: var(--nib-text);
-  border-radius: 5px;
-  padding: 3px 7px;
-  font-size: 12.5px;
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
+  animation: nib-float-prompt-in 120ms ease-out;
+}
+
+.nib-float-prompt-title {
+  position: absolute;
+  top: 0;
+  left: 12px;
+  transform: translateY(-50%);
+  padding: 0 6px;
+  background: var(--nib-bg-elevated);
+  color: var(--nib-text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.nib-float-prompt-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px 10px;
+  border: none;
   outline: none;
+  background: transparent;
+  color: var(--nib-text);
+  font-family: var(--nib-font-sans);
+  font-size: 14.5px;
+}
+
+@keyframes nib-float-prompt-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .nib-tree {
@@ -4491,10 +4530,19 @@ html[data-platform="mobile"] .nib-sidebar-search-btn {
   border-radius: 10px;
 }
 
-html[data-platform="mobile"] .nib-inline-input {
-  min-height: 40px;
-  padding: 0 10px;
-  border-radius: 8px;
+/* Above the keyboard, and 16px so iOS does not zoom in */
+html[data-platform="mobile"] .nib-float-prompt-layer {
+  padding-top: calc(var(--nib-safe-top) + 96px);
+  background: rgb(0 0 0 / 0.22);
+}
+
+html[data-platform="mobile"] .nib-float-prompt {
+  border-radius: 14px;
+}
+
+html[data-platform="mobile"] .nib-float-prompt-input {
+  padding: 15px 16px 13px;
+  font-size: 16px;
 }
 
 html[data-platform="mobile"] .nib-toast {

@@ -331,17 +331,26 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   background: var(--nib-selection);
 }
 
-/* Vim command-line panel (`:w`, `/search`) */
-.nib-cm-host .cm-panels {
+/* Vim command line (`:w`, `/search`), floating in the middle of the screen like Neovim's */
+.nib-cm-host .cm-panels-bottom:has(.cm-vim-panel) {
+  position: fixed;
+  left: 50%;
+  top: 30vh;
+  bottom: auto !important;
+  z-index: 400;
+  width: min(560px, calc(100vw - 32px));
+  transform: translateX(-50%);
   background: var(--nib-bg-elevated);
   color: var(--nib-text);
-  border-top: 1px solid var(--nib-border);
+  border: 1px solid var(--nib-border-strong);
+  border-radius: 10px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.24);
 }
 
 .nib-cm-host .cm-vim-panel {
-  padding: 4px 14px;
+  padding: 11px 14px 10px;
   font-family: var(--nib-font-mono);
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
 
 .nib-cm-host .cm-vim-panel input {
@@ -350,6 +359,7 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   caret-color: var(--nib-cursor);
   outline: none;
   font-family: var(--nib-font-mono);
+  font-size: inherit;
 }
 
 /* --- Vim TextYankPost highlight flash --- */
