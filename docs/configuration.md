@@ -7,7 +7,7 @@
 | 層 | 保存先 | 同期 | 用途 |
 | --- | --- | --- | --- |
 | 1. グローバル設定 | `~/.config/nib/config.toml` | dotfiles 等 | テーマ、UI 表示切替、レンダリング・行番号・表示幅、Vim、Explorer 操作モード、キーバインド、画像保存先 |
-| 2. フォルダ固有設定（任意） | `<folder>/.nib/config.toml` | iCloud 同期可 | 存在する場合のみグローバル設定を上書き |
+| 2. フォルダ固有設定（任意） | `<folder>/.nib/config.toml` | Vault と一緒に同期 | 存在する場合のみグローバル設定を上書き。フォルダのアーカイブ（`archived = true`）もここ |
 | 3. 端末ローカル状態 | `~/.local/state/nib/state.json` | **同期しない** | サイドパネル開閉、最近開いたパス、最終ファイル |
 | 認証情報（端末ローカル） | `~/.local/state/nib/credentials.json` | **同期しない** | Cloudflare R2 API キー（Unix `0600` 権限） |
 | ウィンドウ（端末ローカル、Mac） | `~/.local/state/nib/windows.json` | **同期しない** | 最後に閉じたウィンドウと、`Close Window` で閉じたウィンドウ（フォルダ・パネル・Pane・タブ・未保存の本文） |
@@ -28,6 +28,14 @@
 - 閉じるボタンでウィンドウを閉じるとき、名前のないノートに書きかけがあって、次のウィンドウで戻らない設定なら、破棄してよいか確認します。
 - `Cmd+Q` で終了したときは、いちばん手前にあったウィンドウを「最後に閉じたウィンドウ」として残します。
 - スマホは 1 画面なので、この設定はありません。前回開いていたノートを開きます。
+- `Close Tab`（`Cmd+W`）でウィンドウの最後のタブを閉じたときの動きは `last_tab_close`（設定画面 → `General` → `Closing the last tab`）で選びます。最後のウィンドウを閉じるとアプリも終了します。
+
+  | 値 | 最後のタブで `Cmd+W` |
+  | --- | --- |
+  | `"keep"` | タブを空にするだけ。ウィンドウは `Close Window`（`Cmd+Shift+W`）でだけ閉じる |
+  | `"empty"` | ノートのタブは空になり、空のタブならウィンドウを閉じる |
+  | `"always"`（デフォルト） | 中身があってもウィンドウを閉じる。ノートは保存し、名前のないノートの書きかけは確認してから閉じる |
+
 - AppleScript でも開けます: `tell application "Nib" to make new window`（macOS。用語は `src-tauri/Nib.sdef`。ほかに `count windows`、`close window 1`、`quit`）。
 - 以前のセッション機能（`[session]`、`sessions.json`、`Cmd+Shift+L`）はなくなりました。古い設定は読み込み時に移ります。`restore_on_startup = true` だった場合は `"close_window"`、`startup_behavior = "last_note"` だった場合は `"restore"` になります。更新後の最初の起動では、最後のセッションのウィンドウを `Close Window` で閉じたものとして 1 回だけ戻します。
 
@@ -77,6 +85,8 @@ layout = "columns"         # columns / stacked
 以前の `[explorer]` / `[properties]` は、読み込み時に自動でこの形に移ります。
 
 `tags` に `archive` を持つノートは Explorer に表示されません。右クリック → `Archive` で付け外しし、`nib:toggle-archived` で表示を切り替えます。
+
+フォルダも右クリック → `Archive` でアーカイブできます。フォルダの中ごと隠れ、スマホのタブ一覧の最近のノートにも出ません。印はそのフォルダの `.nib/config.toml` に `archived = true` として書くので、Vault を同期するすべての端末で同じになり、フォルダの名前を変えたり動かしたりしても付いたままです。解除すると `archived` の行だけを消し、ほかの設定やコメントは残します（ほかに何もなければ `.nib/` ごと消します）。
 
 ## スマホの画面
 
@@ -146,6 +156,7 @@ keys = ["j", "Down"]
 keys = ["Mod-b"]
 ```
 
+- キーは Mac の書き方で書きます。Windows と Linux では `Mod`（⌘）が `Ctrl`、`Ctrl`（⌃）が `Alt` になります。`Alt`（⌥）は `⌃` とぶつからないよう `Alt+Shift`（`Mod` と一緒なら `Ctrl+Alt`）になります。`Ctrl-Tab` だけは `Alt+Tab` が OS のものなので `Ctrl+Tab` のままです。エディタの Emacs 風キーと Vim の Ctrl キーも同じく `Alt` で効きます。設定画面のキー表示と、キーを押して登録するときも、この読み替えに従います。
 - 書いていない項目はプリセットのままです。`keys = []` でキーを外せます。
 - 以前の `[containers.<種類>]` の `keymap` は `[keymap.containers.<種類>]` の `preset` に移ります。`keys_first` と、キーごとの `when` はなくなりました。
 - 文字キーで始まるキーは、文字を入力している間は働きません。続けて押すキーは、最初のキーのあと少し待つと候補が表示されます。

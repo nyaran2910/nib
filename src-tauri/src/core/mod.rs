@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod config;
 pub mod git_sync;
 pub mod images;

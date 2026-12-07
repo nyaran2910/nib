@@ -400,7 +400,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       });
     }
     items.push({
-      label: t("Show Archived Notes"),
+      label: t("Show Archived"),
       shortcut: shortcut("toggle-archived"),
       checked: setting<boolean>("show_archived"),
       onSelect: () => void props.store.toggleExplorerSetting("show_archived"),
@@ -528,7 +528,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
     }
 
     items.push({ type: "separator" });
-    if (!node.is_dir && !isBinary) {
+    if (!isBinary) {
       items.push({
         label: node.is_archived ? t("Unarchive") : t("Archive"),
         shortcut: shortcut("archive"),

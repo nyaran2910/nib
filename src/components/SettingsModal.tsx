@@ -802,6 +802,24 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
 
                   <div
                     data-setting-row
+                    class={`nib-setting-row nib-desktop-only ${rowMatches("close tab last tab window cmd w quit") ? "is-search-match" : ""}`}
+                  >
+                    <span>{t("Closing the last tab")}</span>
+                    <select
+                      class="nib-input"
+                      value={draft().last_tab_close}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, last_tab_close: e.currentTarget.value }))
+                      }
+                    >
+                      <option value="keep">{t("Keeps the window")}</option>
+                      <option value="empty">{t("Closes the window if the tab is empty")}</option>
+                      <option value="always">{t("Closes the window")}</option>
+                    </select>
+                  </div>
+
+                  <div
+                    data-setting-row
                     class={`nib-setting-row nib-desktop-only ${rowMatches("default directory startup folder path") ? "is-search-match" : ""}`}
                   >
                     <span>{t("Default directory")}</span>

@@ -203,6 +203,9 @@ export interface AppConfig {
   /** What a window opened without a note shows: a blank tab, the window closed last, or only a
    * window closed with Close Window */
   startup_behavior: "empty" | "restore" | "close_window" | string;
+  /** What Close Tab does to a window's last tab: empties it and keeps the window, closes the
+   * window when the tab is empty, or always closes the window */
+  last_tab_close: "keep" | "empty" | "always" | string;
   language: LanguageSetting;
   editor: EditorConfig;
   appearance: AppearanceConfig;
@@ -286,6 +289,7 @@ export interface TrashEntry {
 export const DEFAULT_CONFIG: AppConfig = {
   default_directory: null,
   startup_behavior: "close_window",
+  last_tab_close: "always",
   language: "system",
   editor: {
     vim_mode: true,
@@ -576,6 +580,12 @@ export async function createNote(dirPath: string, fileName: string): Promise<str
 export async function createFolder(parentDir: string, folderName: string): Promise<string> {
   if (!isTauriRuntime()) return `${parentDir}/${folderName}`;
   return invoke<string>("create_folder", { parentDir, folderName });
+}
+
+/** Folders are archived with a mark in their own `.nib/config.toml`, which syncs with the vault */
+export async function setFoldersArchived(paths: string[], archived: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_folders_archived", { paths, archived });
 }
 
 export async function renamePath(oldPath: string, newName: string): Promise<string> {

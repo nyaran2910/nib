@@ -2,7 +2,7 @@ import type { JSX } from "solid-js";
 import { t } from "../i18n";
 import { translateError } from "../i18n/messages";
 import { hasTag, withTag } from "../utils/frontmatter";
-import { confirmDialog, copyPaths, rereadNote, writeNote, type FileNode } from "./ipc";
+import { confirmDialog, copyPaths, rereadNote, setFoldersArchived, writeNote, type FileNode } from "./ipc";
 import type { ContainerTab } from "./store";
 
 export const ARCHIVE_TAG = "archive";
@@ -42,6 +42,14 @@ interface Workspace {
 
 const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/")) || "/";
 
+function findNode(nodes: FileNode[], path: string): FileNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) return node;
+    if (node.is_dir && path.startsWith(`${node.path}/`)) return findNode(node.children, path);
+  }
+  return undefined;
+}
+
 function listFolders(nodes: FileNode[]): string[] {
   return nodes
     .filter((node) => node.is_dir && !node.is_hidden && !node.is_ignored)
@@ -67,16 +75,19 @@ export function createNoteCommands(ws: Workspace) {
     return true;
   };
 
+  /** Notes get the archive tag; folders a mark that hides everything in them */
   const setArchived = async (paths: string[], archived: boolean): Promise<void> => {
-    const notes = paths.filter((path) => /\.(md|markdown|mdx)$/i.test(path));
+    const folders = paths.filter((path) => findNode(ws.fileTree(), path)?.is_dir);
+    const notes = paths.filter((path) => !folders.includes(path) && /\.(md|markdown|mdx)$/i.test(path));
     try {
+      if (folders.length > 0) await setFoldersArchived(folders, archived);
       for (const path of notes) {
         const open = ws.editors().find((tab) => tab.path === path && !tab.missing);
         const text = open ? (open.content ?? "") : await rereadNote(path);
         if (text === null || hasTag(text, ARCHIVE_TAG) === archived) continue;
         await replaceText(path, withTag(text, ARCHIVE_TAG, archived));
       }
-      if (notes.length > 0) ws.showToast(archived ? t("Archived") : t("Unarchived"));
+      if (notes.length + folders.length > 0) ws.showToast(archived ? t("Archived") : t("Unarchived"));
     } catch (err) {
       ws.showToast(translateError(err));
     }

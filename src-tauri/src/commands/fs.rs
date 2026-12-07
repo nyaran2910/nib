@@ -1,3 +1,4 @@
+use crate::core::archive;
 use crate::core::config::expand_tilde;
 use crate::core::search::{SearchHit, SearchIndex, SearchMode, TagCount};
 use crate::state::AppState;
@@ -17,7 +18,7 @@ pub struct FileNode {
     pub is_ignored: bool,
     /// Last modification in Unix milliseconds
     pub modified: u64,
-    /// Carries the archive tag
+    /// A note with the archive tag, or a folder marked archived in its `.nib/config.toml`
     pub is_archived: bool,
     pub children: Vec<FileNode>,
 }
@@ -202,7 +203,7 @@ fn build_tree(
                 is_hidden,
                 is_ignored,
                 modified,
-                is_archived: false,
+                is_archived: !is_hidden && archive::is_folder_archived(&path),
                 children,
             });
         } else {
@@ -474,6 +475,15 @@ pub fn create_note(
         index.upsert(&target, "");
     }
     Ok(target.to_string_lossy().to_string())
+}
+
+/// Archives or brings back folders; notes are archived with a tag instead.
+#[tauri::command]
+pub fn set_folders_archived(paths: Vec<String>, archived: bool) -> Result<(), String> {
+    for path in paths {
+        archive::set_folder_archived(&expand_tilde(&path), archived)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

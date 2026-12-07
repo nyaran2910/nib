@@ -127,6 +127,9 @@ pub struct AppConfig {
     /// What a window opened without a note shows: "empty" (a blank tab), "restore" (the window
     /// closed last) or "close_window" (only a window closed with Close Window, `nib:close-window`)
     pub startup_behavior: String,
+    /// What Close Tab does to a window's last tab: "keep" (it empties, and the window stays until
+    /// Close Window), "empty" (an empty tab closes the window) or "always" (it closes the window)
+    pub last_tab_close: String,
     /// UI language: "system" | "en" | "ja"
     pub language: String,
     pub editor: EditorConfig,
@@ -306,6 +309,8 @@ pub struct StorageCredentialsStatus {
 /// Optional folder-level override stored at `<folder>/.nib/config.toml`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FolderConfigOverride {
+    /// The folder is archived: hidden like archived notes, on every device that syncs it
+    pub archived: Option<bool>,
     pub editor: Option<EditorConfigOverride>,
     pub appearance: Option<AppearanceConfigOverride>,
     pub keybindings: Option<HashMap<String, String>>,
@@ -509,6 +514,7 @@ impl Default for AppConfig {
         Self {
             default_directory: None,
             startup_behavior: "close_window".to_string(),
+            last_tab_close: "always".to_string(),
             language: "system".to_string(),
             editor: EditorConfig::default(),
             appearance: AppearanceConfig::default(),
@@ -581,6 +587,9 @@ impl AppConfig {
         }
         if !matches!(self.startup_behavior.as_str(), "empty" | "restore" | "close_window") {
             self.startup_behavior = AppConfig::default().startup_behavior;
+        }
+        if !matches!(self.last_tab_close.as_str(), "keep" | "empty" | "always") {
+            self.last_tab_close = AppConfig::default().last_tab_close;
         }
     }
 

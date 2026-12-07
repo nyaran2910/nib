@@ -29,6 +29,7 @@ import {
   type OperatorArgs,
   type Pos,
 } from "@replit/codemirror-vim";
+import { isMacPlatform } from "../utils/keybinds";
 import { hiddenEnd } from "./frontmatter";
 import { linkAt } from "./links";
 import {
@@ -219,6 +220,13 @@ function registerGlobalVimEnhancements(): void {
   Vim.map("j", "gj", "visual");
   Vim.map("k", "gk", "visual");
 
+  // Off the Mac, Vim's Ctrl keys are on Alt as well, like the rest of the Mac's Ctrl keys
+  if (!isMacPlatform()) {
+    for (const letter of "abcdefghijklmnopqrstuvwxyz") {
+      for (const mode of ["normal", "visual", "insert"]) Vim.map(`<A-${letter}>`, `<C-${letter}>`, mode);
+    }
+  }
+
   const moveByDisplayLines = (
     cm: CodeMirrorV,
     head: Pos,
@@ -326,26 +334,34 @@ export const verticalArrowKeys: Extension = Prec.high(
   ]),
 );
 
+/** A Mac Ctrl key that is Alt on Windows and Linux, where Ctrl belongs to copy, paste and the like */
+const controlKey = (letter: string, run: (view: EditorView) => boolean) => ({
+  key: `Ctrl-${letter}`,
+  win: `Alt-${letter}`,
+  linux: `Alt-${letter}`,
+  run,
+});
+
 /**
  * Native macOS Emacs editing keys (Ctrl+H/D/A/E/F/B/N/P/K/U/W/O/T) active in Insert & Standard modes,
- * while passing straight through to Vim in NORMAL/VISUAL modes.
+ * while passing straight through to Vim in NORMAL/VISUAL modes. On Windows and Linux they are Alt keys.
  */
 export function createMacEmacsInsertKeymap(): Extension {
   return Prec.highest(
     keymap.of([
-      { key: "Ctrl-h", run: insertOnly(deleteCharBackward) },
-      { key: "Ctrl-d", run: insertOnly(deleteCharForward) },
-      { key: "Ctrl-a", run: insertOnly(cursorLineStart) },
-      { key: "Ctrl-e", run: insertOnly(cursorLineEnd) },
-      { key: "Ctrl-f", run: insertOnly(cursorCharRight) },
-      { key: "Ctrl-b", run: insertOnly(cursorCharLeft) },
-      { key: "Ctrl-n", run: insertOnly(cursorRowDown) },
-      { key: "Ctrl-p", run: insertOnly(cursorRowUp) },
-      { key: "Ctrl-k", run: insertOnly(deleteToLineEnd) },
-      { key: "Ctrl-u", run: insertOnly(deleteToLineStart) },
-      { key: "Ctrl-w", run: insertOnly(deleteGroupBackward) },
-      { key: "Ctrl-o", run: insertOnly(splitLine) },
-      { key: "Ctrl-t", run: insertOnly(transposeChars) },
+      controlKey("h", insertOnly(deleteCharBackward)),
+      controlKey("d", insertOnly(deleteCharForward)),
+      controlKey("a", insertOnly(cursorLineStart)),
+      controlKey("e", insertOnly(cursorLineEnd)),
+      controlKey("f", insertOnly(cursorCharRight)),
+      controlKey("b", insertOnly(cursorCharLeft)),
+      controlKey("n", insertOnly(cursorRowDown)),
+      controlKey("p", insertOnly(cursorRowUp)),
+      controlKey("k", insertOnly(deleteToLineEnd)),
+      controlKey("u", insertOnly(deleteToLineStart)),
+      controlKey("w", insertOnly(deleteGroupBackward)),
+      controlKey("o", insertOnly(splitLine)),
+      controlKey("t", insertOnly(transposeChars)),
     ]),
   );
 }

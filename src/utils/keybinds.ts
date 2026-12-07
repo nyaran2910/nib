@@ -75,6 +75,31 @@ export function isMacPlatform(): boolean {
   return platform.includes("MAC") || platform.includes("IPHONE") || platform.includes("IPAD");
 }
 
+/** The modifiers a binding asks for on this computer. */
+export interface PhysicalChord {
+  meta: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+}
+
+/**
+ * Bindings are written the Mac way. On Windows and Linux ⌘ (Mod) becomes Ctrl and ⌃ (Ctrl) becomes
+ * Alt, so the Emacs-style keys stay off Ctrl-C, Ctrl-V and the like. ⌥ (Alt) then becomes Alt+Shift,
+ * or Ctrl+Alt next to ⌘, so it does not land on the same keys as ⌃. Ctrl-Tab stays Ctrl-Tab: Alt-Tab
+ * belongs to the system.
+ */
+export function physicalChord(parsed: ParsedKeybinding, isMac = isMacPlatform()): PhysicalChord {
+  if (isMac) return { meta: parsed.mod, ctrl: parsed.ctrl, alt: parsed.alt, shift: parsed.shift };
+  const tabCtrl = parsed.ctrl && parsed.key === "tab";
+  return {
+    meta: false,
+    ctrl: parsed.mod || tabCtrl,
+    alt: (parsed.ctrl && !tabCtrl) || parsed.alt,
+    shift: parsed.shift || (parsed.alt && !parsed.mod),
+  };
+}
+
 /**
  * Safely parses bindings including literal minus (`Mod--`, `Mod-Shift--`).
  */
@@ -131,32 +156,13 @@ export function matchesKeybinding(e: KeyboardEvent, binding: string): boolean {
   const parsed = parseKeybinding(binding);
   if (!parsed) return false;
 
-  const isMac = isMacPlatform();
-  const hasMod = isMac ? e.metaKey : e.ctrlKey;
-  const hasCtrl = isMac ? e.ctrlKey : e.ctrlKey && !parsed.mod;
+  const want = physicalChord(parsed);
+  const held = e.metaKey === want.meta && e.ctrlKey === want.ctrl && e.altKey === want.alt;
   // "?" or ":" already say which key was typed, whatever Shift it took on this keyboard layout
   if (/^[^a-z0-9\s]$/.test(parsed.key) && !PUNCT_CODE_MAP[parsed.key]) {
-    return (
-      e.key === parsed.key && hasMod === parsed.mod && hasCtrl === parsed.ctrl && e.altKey === parsed.alt
-    );
+    return held && e.key === parsed.key;
   }
-
-  if (parsed.mod && parsed.ctrl) {
-    return (
-      e.metaKey &&
-      e.ctrlKey &&
-      e.shiftKey === parsed.shift &&
-      e.altKey === parsed.alt &&
-      matchesKeyToken(e, parsed.key)
-    );
-  }
-  return (
-    hasMod === parsed.mod &&
-    hasCtrl === parsed.ctrl &&
-    e.shiftKey === parsed.shift &&
-    e.altKey === parsed.alt &&
-    matchesKeyToken(e, parsed.key)
-  );
+  return held && e.shiftKey === want.shift && matchesKeyToken(e, parsed.key);
 }
 
 /** Writes the pressed keys the way bindings are stored, e.g. "Mod-Shift-f", "j" or "Space". */
@@ -164,16 +170,24 @@ export function eventToChord(e: KeyboardEvent): string | null {
   if (MODIFIER_KEYS.has(e.key)) return null;
   const isMac = isMacPlatform();
   const parts: string[] = [];
+  let shift = e.shiftKey;
 
   if (isMac) {
     if (e.metaKey) parts.push("Mod");
     if (e.ctrlKey) parts.push("Ctrl");
-  } else if (e.ctrlKey) {
-    parts.push("Mod");
+    if (e.altKey) parts.push("Alt");
+  } else if (e.ctrlKey && !e.altKey && e.code === "Tab") {
+    parts.push("Ctrl");
+  } else {
+    // Written back the Mac way, as physicalChord reads it
+    if (e.ctrlKey) parts.push("Mod");
+    if (e.altKey && e.ctrlKey) parts.push("Alt");
+    else if (e.altKey && e.shiftKey) {
+      parts.push("Alt");
+      shift = false;
+    } else if (e.altKey) parts.push("Ctrl");
   }
-
-  if (e.altKey) parts.push("Alt");
-  if (e.shiftKey) parts.push("Shift");
+  if (shift) parts.push("Shift");
 
   let keyToken = "";
   if (CODE_TO_TOKEN[e.code]) {
@@ -221,10 +235,17 @@ export function formatKeyCaps(binding: string, macOverride?: boolean): string[] 
   if (!parsed) return [];
   const isMac = macOverride ?? isMacPlatform();
   const caps: string[] = [];
-  if (parsed.mod) caps.push(isMac ? "⌘" : "Ctrl");
-  if (parsed.ctrl) caps.push(isMac ? "⌃" : "Ctrl");
-  if (parsed.alt) caps.push(isMac ? "⌥" : "Alt");
-  if (parsed.shift) caps.push(isMac ? "⇧" : "Shift");
+  if (isMac) {
+    if (parsed.mod) caps.push("⌘");
+    if (parsed.ctrl) caps.push("⌃");
+    if (parsed.alt) caps.push("⌥");
+    if (parsed.shift) caps.push("⇧");
+  } else {
+    const keys = physicalChord(parsed, false);
+    if (keys.ctrl) caps.push("Ctrl");
+    if (keys.alt) caps.push("Alt");
+    if (keys.shift) caps.push("Shift");
+  }
 
   const k = parsed.key;
   if (k === "left" || k === "arrowleft") caps.push("←");
@@ -310,13 +331,11 @@ export function matchesKeybindQuery(binding: string, rawQuery: string): boolean 
   if (!parsed) return false;
 
   const bindingTokens = new Set<string>();
-  if (parsed.mod) {
-    bindingTokens.add("mod");
-    if (!isMacPlatform()) bindingTokens.add("ctrl");
-  }
-  if (parsed.ctrl) bindingTokens.add("ctrl");
-  if (parsed.alt) bindingTokens.add("alt");
-  if (parsed.shift) bindingTokens.add("shift");
+  if (parsed.mod) bindingTokens.add("mod");
+  const keys = physicalChord(parsed);
+  if (isMacPlatform() ? parsed.ctrl : keys.ctrl) bindingTokens.add("ctrl");
+  if (isMacPlatform() ? parsed.alt : keys.alt) bindingTokens.add("alt");
+  if (isMacPlatform() ? parsed.shift : keys.shift) bindingTokens.add("shift");
   bindingTokens.add(parsed.key);
 
   // Split compact Mac symbols (`⌘⇧f` -> `⌘ ⇧ f`) and whitespace / `+` separators

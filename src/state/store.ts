@@ -1772,12 +1772,15 @@ export function createWindowStore() {
 
     const allEditors = editorContainers();
     if (allEditors.length <= 1) {
-      if (!target.path && (target.content ?? "") === "" && !opts?.skipSave) {
-        if (isTauriRuntime()) {
-          await getCurrentWindow().close();
-        }
+      const empty = !target.path && (target.content ?? "") === "";
+      const rule = config().last_tab_close;
+      if (!isMobile() && !opts?.skipSave && (rule === "always" || (rule === "empty" && empty))) {
+        // Scratch text was given up above; the window must not ask about it once more
+        if (!target.path && !empty) updateContainer(target.id, { content: "", dirty: false, isBlank: true });
+        if (isTauriRuntime()) await getCurrentWindow().close();
         return;
       }
+      if (empty) return;
       updateContainer(target.id, {
         path: null,
         title: "New tab",
@@ -2282,7 +2285,7 @@ export function createWindowStore() {
   const EXPLORER_TOGGLES = {
     show_hidden: ["Hidden files shown", "Hidden files hidden"],
     show_ignored: ["Gitignored files shown", "Gitignored files hidden"],
-    show_archived: ["Archived notes shown", "Archived notes hidden"],
+    show_archived: ["Archived items shown", "Archived items hidden"],
   } as const;
   const toggleExplorerSetting = async (key: keyof typeof EXPLORER_TOGGLES) => {
     const next = !containerSetting<boolean>("explorer", key);

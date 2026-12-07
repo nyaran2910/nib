@@ -126,6 +126,7 @@ pub fn run() {
             commands::fs::reread_note,
             commands::fs::create_note,
             commands::fs::create_folder,
+            commands::fs::set_folders_archived,
             commands::fs::rename_path,
             commands::fs::move_paths,
             commands::fs::copy_paths,

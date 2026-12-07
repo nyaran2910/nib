@@ -56,7 +56,7 @@ const explorer: ContainerDefinition = {
       keywords: ".gitignore",
       default: false,
     },
-    { type: "toggle", key: "show_archived", label: "Show archived notes", default: false },
+    { type: "toggle", key: "show_archived", label: "Show archived notes and folders", default: false },
     {
       type: "list",
       key: "hidden_extensions",
