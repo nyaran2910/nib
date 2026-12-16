@@ -84,10 +84,10 @@ export function App() {
 
   createEffect(() => void setMenuLanguage(language()).catch(() => {}));
 
-  // Periodic GitHub vault auto-sync while app is open (default: every 5 minutes)
+  // Periodic vault auto-sync while app is open (default: every 5 minutes)
   createEffect(() => {
     const v = store.vaultInfo().state;
-    if (!v.initialized || v.mode !== "github") return;
+    if (!v.initialized || (v.mode !== "github" && v.mode !== "r2")) return;
     const minutes = v.sync_interval_min ?? 5;
     if (minutes <= 0) return;
     const ms = Math.max(1, minutes) * 60_000;
@@ -122,7 +122,7 @@ export function App() {
       void store.refreshTree();
       void store.reconcileOpenNotes();
       const v = store.vaultInfo().state;
-      if (!v.initialized || v.mode !== "github" || !v.sync_on_startup) return;
+      if (!v.initialized || (v.mode !== "github" && v.mode !== "r2") || !v.sync_on_startup) return;
       if (Date.now() - lastResumeSyncAt < 60_000) return;
       lastResumeSyncAt = Date.now();
       void store.syncNow(true);
@@ -299,11 +299,7 @@ export function App() {
           </button>
           <div class="nib-topbar-right">
             <div class="nib-glass nib-topbar-actions">
-              <Show
-                when={
-                  store.vaultInfo().state.mode === "github" && store.vaultInfo().state.initialized
-                }
-              >
+              <Show when={store.cloudSynced()}>
                 <button aria-label={t("Sync")} onClick={() => void store.syncNow(false)}>
                   <RefreshCw size={19} class={store.syncStatus() === "syncing" ? "nib-spin" : ""} />
                 </button>

@@ -1,4 +1,5 @@
 import { FilePlus } from "lucide-solid";
+import ModalDragStrip from "./ModalDragStrip";
 import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   listTags,
@@ -157,6 +158,7 @@ export function SearchModal(props: { store: WindowStore }) {
           }
         }}
       >
+        <ModalDragStrip />
         <div class="nib-palette" role="dialog" aria-label={t("Fuzzy Search")} onKeyDown={handleKeyDown}>
           <div class="nib-search-tabs">
             <For each={MODES}>

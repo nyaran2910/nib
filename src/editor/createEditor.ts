@@ -19,6 +19,8 @@ import { Compartment, EditorState, Prec, type Extension, type StateEffect } from
 import {
   EditorView,
   GutterMarker,
+  ViewPlugin,
+  type ViewUpdate,
   drawSelection,
   gutter,
   highlightActiveLine,
@@ -32,6 +34,7 @@ import type { AppConfig, LineNumberMode, StorageConfig } from "../state/ipc";
 import { containerPreset } from "../keymap/resolve";
 import { pluginRegistry } from "../plugins/registry";
 import { isMobileUI } from "../utils/longPress";
+import { createAutoPairsExtension } from "./autoPairs";
 import { createImagePasteExtension, insertImages } from "./imagePaste";
 import { externalEdit, hiddenEnd, leaveHidden } from "./frontmatter";
 import { createLinkClicks } from "./links";
@@ -39,6 +42,9 @@ import { createRenderMarkdownExtension } from "./renderMarkdown";
 import {
   createMacEmacsInsertKeymap,
   createVimExtension,
+  cursorRefreshAnnotation,
+  isInsertOrStandardMode,
+  refreshInsertCursor,
   verticalArrowKeys,
   type VimModeLabel,
 } from "./vimExtension";
@@ -188,6 +194,70 @@ function computeMetrics(state: EditorState): CursorMetrics {
   };
 }
 
+/** Keeps the Insert/Standard bar cursor visible across WKWebView focus, IME, and layout shifts. */
+function createInsertCursorGuard(): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      private rafId: number | null = null;
+      private readonly onWindowFocus: () => void;
+      private readonly onCompositionEnd: () => void;
+
+      constructor(private readonly view: EditorView) {
+        this.onWindowFocus = () => {
+          if (view.root.activeElement === view.contentDOM && isInsertOrStandardMode(view)) {
+            this.scheduleRefresh();
+          }
+        };
+        this.onCompositionEnd = () => {
+          if (isInsertOrStandardMode(view)) {
+            this.scheduleRefresh();
+          }
+        };
+        window.addEventListener("focus", this.onWindowFocus);
+        view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
+      }
+
+      private scheduleRefresh() {
+        if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+        this.rafId = requestAnimationFrame(() => {
+          this.rafId = null;
+          if (this.view.dom.isConnected && isInsertOrStandardMode(this.view)) {
+            refreshInsertCursor(this.view);
+          }
+        });
+      }
+
+      update(update: ViewUpdate) {
+        if (update.transactions.some((tr) => tr.annotation(cursorRefreshAnnotation))) return;
+        if (!update.view.hasFocus || !isInsertOrStandardMode(update.view)) return;
+
+        if (update.focusChanged) {
+          this.scheduleRefresh();
+          return;
+        }
+        if (update.viewportChanged || update.geometryChanged) {
+          const layer = update.view.scrollDOM.querySelector<HTMLElement>(
+            ".cm-cursorLayer:not(.cm-vimCursorLayer)",
+          );
+          if (
+            !layer ||
+            layer.style.display === "none" ||
+            !layer.querySelector(".cm-cursor")
+          ) {
+            this.scheduleRefresh();
+          }
+        }
+      }
+
+      destroy() {
+        if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+        window.removeEventListener("focus", this.onWindowFocus);
+        this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
+      }
+    },
+  );
+}
+
 /** Emacs-style Ctrl keys while typing, in the editor's preset. Plain Vim has its own. */
 const usesEmacsKeys = (cfg: AppConfig): boolean => containerPreset(cfg, "editor") !== "vim";
 
@@ -241,6 +311,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       return [
         drawSelection(),
         highlightActiveLine(),
+        createInsertCursorGuard(),
         // Going up to the first line brings the title back as well
         EditorView.scrollMargins.of((view) => {
           const { head } = view.state.selection.main;
@@ -348,6 +419,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     syntaxHighlighting(nibHighlightStyle),
     languageCompartment.of(isCurrentMarkdown() ? makeMarkdownLangExt() : []),
     renderMdCompartment.of(makeRenderMdExt(cfg)),
+    createAutoPairsExtension(isCurrentMarkdown),
     createImagePasteExtension(imageOptions),
     createLinkClicks(params.onOpenLink),
     lineNumbersCompartment.of(isMobileUI() ? [] : makeLineNumbersExt(cfg.editor.line_number_mode)),
@@ -483,6 +555,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         prevEmacsKeys = usesEmacsKeys(config);
         effects.push(emacsCompartment.reconfigure(makeEmacsExt(config)));
       }
+      const vimTurnedOff = prevVimMode && !config.editor.vim_mode;
       if (platformChanged || config.editor.vim_mode !== prevVimMode) {
         prevVimMode = config.editor.vim_mode;
         effects.push(vimCompartment.reconfigure(makeVimExt(config)));
@@ -522,6 +595,9 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       if (effects.length > 0) {
         view.dispatch({ effects });
         leaveHidden(view);
+        if (vimTurnedOff && view.hasFocus) {
+          requestAnimationFrame(() => refreshInsertCursor(view));
+        }
       }
     },
     insertImages: (files) => insertImages(files, view, imageOptions),

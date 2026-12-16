@@ -11,10 +11,11 @@ import {
   splitLine,
   transposeChars,
 } from "@codemirror/commands";
-import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, Prec, StateEffect, StateField, Transaction, type Extension } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
+  Direction,
   EditorView,
   ViewPlugin,
   type ViewUpdate,
@@ -30,6 +31,7 @@ import {
   type Pos,
 } from "@replit/codemirror-vim";
 import { isMacPlatform } from "../utils/keybinds";
+import { isMobileUI } from "../utils/longPress";
 import { hiddenEnd } from "./frontmatter";
 import { linkAt } from "./links";
 import {
@@ -313,10 +315,42 @@ function registerGlobalVimEnhancements(): void {
   });
 }
 
-function isInsertOrStandardMode(view: EditorView): boolean {
-  const cm = getCM(view);
+export function isInsertOrStandardMode(view: EditorView): boolean {
+  const cm = getCM(view) as (CodeMirrorV & { state: { overwrite?: boolean } }) | null;
   if (!cm?.state?.vim) return true;
-  return Boolean(cm.state.vim.insertMode);
+  return Boolean(cm.state.vim.insertMode) && !cm.state.overwrite;
+}
+
+export const cursorRefreshAnnotation = Annotation.define<boolean>();
+
+/** Ensures the Insert/Standard bar cursor is laid out and visible in WKWebView after mode/focus changes. */
+export function refreshInsertCursor(view: EditorView): void {
+  if (!view.dom.isConnected || isMobileUI()) return;
+  const cm = getCM(view) as (CodeMirrorV & { state: { overwrite?: boolean } }) | null;
+  const vim = cm?.state?.vim;
+  if (vim && (!vim.insertMode || cm?.state?.overwrite)) return;
+
+  view.scrollDOM.classList.remove("cm-vimMode");
+  if (
+    view.root.activeElement === view.contentDOM &&
+    !view.dom.classList.contains("cm-focused")
+  ) {
+    view.update([]);
+  }
+
+  const layer = view.scrollDOM.querySelector<HTMLElement>(
+    ".cm-cursorLayer:not(.cm-vimCursorLayer)",
+  );
+  if (layer) {
+    layer.style.display = "";
+    layer.style.animationName =
+      layer.style.animationName === "cm-blink" ? "cm-blink2" : "cm-blink";
+  }
+
+  view.dispatch({
+    selection: view.state.selection,
+    annotations: [Transaction.addToHistory.of(false), cursorRefreshAnnotation.of(true)],
+  });
 }
 
 function insertOnly(cmd: (view: EditorView) => boolean): (view: EditorView) => boolean {
@@ -334,35 +368,217 @@ export const verticalArrowKeys: Extension = Prec.high(
   ]),
 );
 
-/** A Mac Ctrl key that is Alt on Windows and Linux, where Ctrl belongs to copy, paste and the like */
-const controlKey = (letter: string, run: (view: EditorView) => boolean) => ({
-  key: `Ctrl-${letter}`,
-  win: `Alt-${letter}`,
-  linux: `Alt-${letter}`,
-  run,
-});
+const EMACS_INSERT_COMMANDS: Record<string, (view: EditorView) => boolean> = {
+  h: deleteCharBackward,
+  d: deleteCharForward,
+  a: cursorLineStart,
+  e: cursorLineEnd,
+  f: cursorCharRight,
+  b: cursorCharLeft,
+  n: cursorRowDown,
+  p: cursorRowUp,
+  k: deleteToLineEnd,
+  u: deleteToLineStart,
+  w: deleteGroupBackward,
+  o: splitLine,
+  t: transposeChars,
+};
+
+interface VimBlockCursorPiece {
+  left: number;
+  top: number;
+  height: number;
+  fontFamily: string;
+  fontSize: string;
+  fontWeight: string;
+  color: string;
+  className: string;
+  letter: string;
+  partial: boolean;
+}
+
+interface VimBlockCursorInternal {
+  cursorLayer: HTMLElement;
+  measureReq: {
+    read: () => { cursors: VimBlockCursorPiece[] };
+    write: (measure: { cursors: VimBlockCursorPiece[] }) => void;
+  };
+  scheduleRedraw: () => void;
+}
+
+const enhancedBlockCursors = new WeakSet<object>();
+
+/**
+ * Fixes two `@replit/codemirror-vim` block cursor issues:
+ * 1. Empty lines (where `letter === "\xa0"`) get `.cm-fat-cursor-empty` so `min-width: 1ch`
+ *    and minimum glyph height keep Normal/Visual cursors the same size as Neovim's cell cursor.
+ * 2. In `V-LINE` (`Shift+V`) mode, CodeMirror's selection stays full-line so `makeCmSelection`
+ *    masks `h`/`l` movement; reposition the primary block cursor from `vim.sel.head`.
+ */
+function enhanceBlockCursor(cm: CodeMirrorV, view: EditorView): void {
+  if (enhancedBlockCursors.has(cm)) return;
+  const cmState = cm.state as CodeMirrorV["state"] & {
+    overwrite?: boolean;
+    vimPlugin?: { blockCursor?: VimBlockCursorInternal };
+  };
+  const blockCursor = cmState.vimPlugin?.blockCursor;
+  if (!blockCursor?.measureReq) return;
+  enhancedBlockCursors.add(cm);
+
+  const origRead = blockCursor.measureReq.read;
+  const origWrite = blockCursor.measureReq.write;
+  let prevVisualLinePos = "";
+
+  blockCursor.measureReq.read = () => {
+    const res = origRead();
+    if (!res?.cursors?.length) return res;
+
+    const vim = cmState.vim;
+    const hCoeff = cmState.overwrite ? 0.2 : vim?.status ? 0.5 : 1;
+
+    if (vim?.visualMode && vim.visualLine && vim.sel?.head && res.cursors[0]) {
+      const piece = res.cursors[0];
+      const lineNum = Math.min(Math.max(1, vim.sel.head.line + 1), view.state.doc.lines);
+      const line = view.state.doc.line(lineNum);
+      const maxCh = Math.max(0, line.length - 1);
+      const clampedCh = Math.min(Math.max(0, vim.sel.head.ch), maxCh);
+      let headOffset = line.from + clampedCh;
+      let letter =
+        headOffset < view.state.doc.length ? view.state.sliceDoc(headOffset, headOffset + 1) : "";
+
+      if (letter && /[\uDC00-\uDFFF]/.test(letter) && headOffset > 0) {
+        headOffset--;
+        letter = view.state.sliceDoc(headOffset, headOffset + 1);
+      }
+
+      const pos = view.coordsAtPos(headOffset, 1);
+      if (pos) {
+        const scrollRect = view.scrollDOM.getBoundingClientRect();
+        const baseLeft =
+          (view.textDirection === Direction.LTR
+            ? scrollRect.left
+            : scrollRect.right - view.scrollDOM.clientWidth) -
+          view.scrollDOM.scrollLeft * view.scaleX;
+        const baseTop = scrollRect.top - view.scrollDOM.scrollTop * view.scaleY;
+
+        let domAtPos: { node: Node; offset: number } | null = view.domAtPos(headOffset);
+        let node: Node | null = domAtPos ? domAtPos.node : view.contentDOM;
+        if (node instanceof Text && domAtPos && domAtPos.offset >= node.data.length) {
+          if (node.parentElement?.nextSibling) {
+            node = node.parentElement.nextSibling;
+            domAtPos = { node, offset: 0 };
+          }
+        }
+        while (domAtPos && domAtPos.node instanceof HTMLElement) {
+          node = domAtPos.node;
+          const nextChild: ChildNode | undefined = domAtPos.node.childNodes[domAtPos.offset];
+          if (!nextChild) break;
+          domAtPos = { node: nextChild, offset: 0 };
+        }
+        if (node && !(node instanceof HTMLElement)) {
+          node = node.parentNode;
+        }
+        if (node instanceof HTMLElement) {
+          const style = getComputedStyle(node);
+          let left = pos.left;
+          const charCoords = (
+            view as EditorView & { coordsForChar?: (p: number) => DOMRect | null }
+          ).coordsForChar?.(headOffset);
+          if (charCoords) {
+            left = charCoords.left;
+          }
+          if (!letter || letter === "\n" || letter === "\r") {
+            letter = "\xa0";
+          } else if (letter === "\t") {
+            letter = "\xa0";
+            const nextPos = view.coordsAtPos(headOffset + 1, -1);
+            const tabSize = Math.max(1, parseInt(style.tabSize, 10) || 2);
+            if (nextPos) {
+              left = nextPos.left - (nextPos.left - pos.left) / tabSize;
+            }
+          } else if (/[\uD800-\uDBFF]/.test(letter) && headOffset < view.state.doc.length - 1) {
+            letter += view.state.sliceDoc(headOffset + 1, headOffset + 2);
+          }
+
+          const h = pos.bottom - pos.top;
+          piece.left = (left - baseLeft) / view.scaleX;
+          piece.top = (pos.top - baseTop + h * (1 - hCoeff)) / view.scaleY;
+          piece.height = (h * hCoeff) / view.scaleY;
+          piece.fontFamily = style.fontFamily;
+          piece.fontSize = style.fontSize;
+          piece.fontWeight = style.fontWeight;
+          piece.color = style.color;
+          piece.letter = letter;
+          piece.partial = hCoeff !== 1;
+        }
+      }
+    }
+
+    for (const piece of res.cursors) {
+      const cleanClass = String(piece.className ?? "")
+        .split(/\s+/)
+        .filter((cls: string) => cls && cls !== "cm-fat-cursor-empty")
+        .join(" ");
+      if (piece.letter === "\xa0") {
+        piece.className = `${cleanClass} cm-fat-cursor-empty`;
+        const fontSize = parseFloat(piece.fontSize) || 16;
+        const minH = Math.round(fontSize * 1.2 * hCoeff);
+        if (!Number.isFinite(piece.height) || piece.height < minH) {
+          piece.height = minH;
+        }
+      } else {
+        piece.className = cleanClass;
+      }
+    }
+
+    return res;
+  };
+
+  blockCursor.measureReq.write = (measure: { cursors: VimBlockCursorPiece[] }) => {
+    origWrite(measure);
+    const vim = cmState.vim;
+    const primary = measure?.cursors?.[0];
+    if (vim?.visualMode && vim.visualLine && primary) {
+      const sig = `${primary.left}:${primary.top}:${primary.letter}`;
+      if (sig !== prevVisualLinePos) {
+        prevVisualLinePos = sig;
+        blockCursor.cursorLayer.style.animationName =
+          blockCursor.cursorLayer.style.animationName === "cm-blink" ? "cm-blink2" : "cm-blink";
+      }
+    } else {
+      prevVisualLinePos = "";
+    }
+  };
+
+  blockCursor.scheduleRedraw();
+}
 
 /**
  * Native macOS Emacs editing keys (Ctrl+H/D/A/E/F/B/N/P/K/U/W/O/T) active in Insert & Standard modes,
  * while passing straight through to Vim in NORMAL/VISUAL modes. On Windows and Linux they are Alt keys.
+ * Uses `domEventHandlers` at `Prec.highest` so it runs before `Prec.high(vim(...))` key swallowing.
  */
 export function createMacEmacsInsertKeymap(): Extension {
   return Prec.highest(
-    keymap.of([
-      controlKey("h", insertOnly(deleteCharBackward)),
-      controlKey("d", insertOnly(deleteCharForward)),
-      controlKey("a", insertOnly(cursorLineStart)),
-      controlKey("e", insertOnly(cursorLineEnd)),
-      controlKey("f", insertOnly(cursorCharRight)),
-      controlKey("b", insertOnly(cursorCharLeft)),
-      controlKey("n", insertOnly(cursorRowDown)),
-      controlKey("p", insertOnly(cursorRowUp)),
-      controlKey("k", insertOnly(deleteToLineEnd)),
-      controlKey("u", insertOnly(deleteToLineStart)),
-      controlKey("w", insertOnly(deleteGroupBackward)),
-      controlKey("o", insertOnly(splitLine)),
-      controlKey("t", insertOnly(transposeChars)),
-    ]),
+    EditorView.domEventHandlers({
+      keydown(event, view) {
+        if (event.isComposing || event.metaKey || event.shiftKey) return false;
+        const mac = isMacPlatform();
+        const hasPrimaryMod = mac
+          ? event.ctrlKey && !event.altKey
+          : event.altKey && !event.ctrlKey;
+        if (!hasPrimaryMod) return false;
+        if (!isInsertOrStandardMode(view)) return false;
+
+        const cmd = EMACS_INSERT_COMMANDS[event.key.toLowerCase()];
+        if (!cmd) return false;
+
+        cmd(view);
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      },
+    }),
   );
 }
 
@@ -394,8 +610,11 @@ export function createVimExtension(options: VimExtensionOptions): Extension {
         this.modeHandler = (ev) => {
           const mode = ev?.mode ?? "normal";
           const sub = ev?.subMode ?? "";
-          if (mode === "insert") options.onModeChange("INSERT");
-          else if (mode === "replace") options.onModeChange("REPLACE");
+          if (mode === "insert") {
+            options.onModeChange("INSERT");
+            queueMicrotask(() => refreshInsertCursor(this.view));
+            requestAnimationFrame(() => refreshInsertCursor(this.view));
+          } else if (mode === "replace") options.onModeChange("REPLACE");
           else if (mode === "visual") {
             if (sub === "linewise") options.onModeChange("V-LINE");
             else if (sub === "blockwise") options.onModeChange("V-BLOCK");
@@ -408,7 +627,10 @@ export function createVimExtension(options: VimExtensionOptions): Extension {
         queueMicrotask(() => {
           const cm = getCM(this.view);
           cm?.on("vim-mode-change", this.modeHandler);
-          if (cm) measureFromText(cm as CodeMirrorV, this.view);
+          if (cm) {
+            measureFromText(cm as CodeMirrorV, this.view);
+            enhanceBlockCursor(cm as CodeMirrorV, this.view);
+          }
           options.onModeChange("NORMAL");
         });
       }

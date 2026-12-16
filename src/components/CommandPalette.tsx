@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import ModalDragStrip from "./ModalDragStrip";
 import { commandCatalog } from "../containers/catalog";
 import { t } from "../i18n";
 import { KeyCaps } from "../keymap/KeybindList";
@@ -111,6 +112,7 @@ export function CommandPalette(props: { store: WindowStore }) {
           if (e.target === e.currentTarget) props.store.setCommandPaletteOpen(false);
         }}
       >
+        <ModalDragStrip />
         <div
           class="nib-palette"
           role="dialog"

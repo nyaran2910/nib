@@ -705,6 +705,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
       <div class="nib-sidebar-search-wrap">
         <Show when={props.store.config().ui.show_sidebar_search}>
           <button
+            type="button"
             class="nib-sidebar-search-btn"
             onClick={() => props.store.openSearch("omni")}
           >

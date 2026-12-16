@@ -21,6 +21,8 @@ struct Remote {
     truncated: bool,
     /// Runs once, right before the next note is downloaded
     on_download: Option<Hook>,
+    commit_fetches: usize,
+    tree_fetches: usize,
 }
 
 impl Remote {
@@ -47,25 +49,32 @@ impl Remote {
     }
 
     /// Commits, trees and branches all go by the number of the tree they stand for.
-    fn answer(&mut self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    fn answer(&mut self, method: &str, path: &str, if_none_match: Option<&str>, body: &Value) -> (u16, Option<String>, Value) {
         let sha_of = |number: usize| format!("{number:07}");
         let id = |prefix: &str| path.strip_prefix(prefix).map(|rest| rest.split('?').next().unwrap());
         if method == "GET" {
             if path.is_empty() {
-                return (200, json!({ "default_branch": self.default_branch }));
+                return (200, None, json!({ "default_branch": self.default_branch }));
             }
             if path == format!("/git/ref/heads/{}", self.default_branch) {
                 return match self.head {
-                    Some(head) => (200, json!({ "object": { "sha": sha_of(head) } })),
-                    None => (409, json!({ "message": "Git Repository is empty." })),
+                    Some(head) => {
+                        let etag = format!("\"sha-{head}\"");
+                        if if_none_match == Some(etag.as_str()) {
+                            (304, Some(etag), Value::Null)
+                        } else {
+                            (200, Some(etag), json!({ "object": { "sha": sha_of(head) } }))
+                        }
+                    }
+                    None => (409, None, json!({ "message": "Git Repository is empty." })),
                 };
             }
             if let Some(head) = id("/git/ref/heads/").and_then(|name| self.branches.get(name)) {
-                return (200, json!({ "object": { "sha": sha_of(*head) } }));
+                return (200, None, json!({ "object": { "sha": sha_of(*head) } }));
             }
             if id("/branches").is_some() {
                 let names = self.branches.keys().chain([&self.default_branch]);
-                return (200, names.map(|name| json!({ "name": name })).collect());
+                return (200, None, names.map(|name| json!({ "name": name })).collect());
             }
             if let Some(sha) = id("/commits/") {
                 let number: usize = sha.parse().unwrap();
@@ -77,7 +86,7 @@ impl Remote {
                     .map(|(path, _)| file(path, if old.contains_key(path) { "modified" } else { "added" }))
                     .chain(old.keys().filter(|p| !new.contains_key(*p)).map(|p| file(p, "removed")))
                     .collect();
-                return (200, json!({ "files": files }));
+                return (200, None, json!({ "files": files }));
             }
             if path.starts_with("/commits?") {
                 let all = (0..self.trees.len()).rev().map(|number| {
@@ -86,30 +95,32 @@ impl Remote {
                     let text = json!({ "message": format!("commit {number}"), "author": author });
                     json!({ "sha": sha_of(number), "commit": text, "parents": parents })
                 });
-                return (200, all.collect());
+                return (200, None, all.collect());
             }
             if let Some(name) = id("/contents/") {
                 let number: usize = path.split("ref=").nth(1).unwrap().parse().unwrap();
                 return match self.trees[number].get(name) {
-                    Some(sha) => (200, Value::String(self.blobs[sha].clone())),
-                    None => (404, json!({ "message": "Not Found" })),
+                    Some(sha) => (200, None, Value::String(self.blobs[sha].clone())),
+                    None => (404, None, json!({ "message": "Not Found" })),
                 };
             }
             if let Some(sha) = id("/git/commits/") {
-                return (200, json!({ "tree": { "sha": sha } }));
+                self.commit_fetches += 1;
+                return (200, None, json!({ "tree": { "sha": sha } }));
             }
             if let Some(sha) = id("/git/trees/") {
+                self.tree_fetches += 1;
                 let entries: Vec<_> = self.trees[sha.parse::<usize>().unwrap()]
                     .iter()
                     .map(|(path, sha)| json!({ "path": path, "type": "blob", "sha": sha }))
                     .collect();
-                return (200, json!({ "tree": entries, "truncated": self.truncated }));
+                return (200, None, json!({ "tree": entries, "truncated": self.truncated }));
             }
             if let Some(sha) = id("/git/blobs/") {
                 if let Some(mut hook) = self.on_download.take() {
                     hook();
                 }
-                return (200, Value::String(self.blobs[sha].clone()));
+                return (200, None, Value::String(self.blobs[sha].clone()));
             }
         }
         if method == "POST" && path == "/git/blobs" {
@@ -118,7 +129,7 @@ impl Remote {
                 .unwrap();
             let sha = git_blob_sha1(&raw);
             self.blobs.insert(sha.clone(), String::from_utf8(raw).unwrap());
-            return (201, json!({ "sha": sha }));
+            return (201, None, json!({ "sha": sha }));
         }
         if method == "POST" && path == "/git/trees" {
             let base: usize = body["base_tree"].as_str().unwrap().parse().unwrap();
@@ -131,15 +142,15 @@ impl Remote {
                 };
             }
             self.trees.push(tree);
-            return (201, json!({ "sha": sha_of(self.trees.len() - 1) }));
+            return (201, None, json!({ "sha": sha_of(self.trees.len() - 1) }));
         }
         if method == "POST" && path == "/git/commits" {
-            return (201, json!({ "sha": body["tree"] }));
+            return (201, None, json!({ "sha": body["tree"] }));
         }
         if method == "POST" && path == "/git/refs" {
             let name = body["ref"].as_str().unwrap().strip_prefix("refs/heads/").unwrap();
             self.branches.insert(name.to_string(), body["sha"].as_str().unwrap().parse().unwrap());
-            return (201, json!({}));
+            return (201, None, json!({}));
         }
         if method == "PATCH" {
             let head = body["sha"].as_str().unwrap().parse().unwrap();
@@ -147,9 +158,9 @@ impl Remote {
                 Some(branch) => *branch = head,
                 None => self.head = Some(head),
             }
-            return (200, json!({}));
+            return (200, None, json!({}));
         }
-        (404, json!({ "message": "Not Found" }))
+        (404, None, json!({ "message": "Not Found" }))
     }
 }
 
@@ -158,14 +169,20 @@ fn serve(stream: TcpStream, remote: &Mutex<Remote>) {
     let mut request = String::new();
     reader.read_line(&mut request).unwrap();
     let mut length = 0;
+    let mut if_none_match = None;
     loop {
         let mut header = String::new();
         reader.read_line(&mut header).unwrap();
         if header.trim().is_empty() {
             break;
         }
-        if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+        let lower = header.to_lowercase();
+        if let Some(value) = lower.strip_prefix("content-length:") {
             length = value.trim().parse().unwrap();
+        } else if let Some(idx) = header.find(':') {
+            if header[..idx].eq_ignore_ascii_case("if-none-match") {
+                if_none_match = Some(header[idx + 1..].trim().to_string());
+            }
         }
     }
     let mut body = vec![0; length];
@@ -174,10 +191,18 @@ fn serve(stream: TcpStream, remote: &Mutex<Remote>) {
 
     let mut words = request.split_whitespace();
     let (method, path) = (words.next().unwrap(), words.next().unwrap());
-    let (status, answer) = match path.strip_prefix("/repos/me/notes") {
-        Some(rest) => remote.lock().unwrap().answer(method, rest, &body),
-        None => (404, json!({ "message": "Not Found" })),
+    let (status, etag, answer) = match path.strip_prefix("/repos/me/notes") {
+        Some(rest) => remote.lock().unwrap().answer(method, rest, if_none_match.as_deref(), &body),
+        None => (404, None, json!({ "message": "Not Found" })),
     };
+    let etag_header = etag.map(|e| format!("ETag: {e}\r\n")).unwrap_or_default();
+    if status == 304 {
+        let _ = write!(
+            &stream,
+            "HTTP/1.1 304 Not Modified\r\n{etag_header}Connection: close\r\n\r\n"
+        );
+        return;
+    }
     // Notes come back raw, everything else as JSON
     let payload = match answer {
         Value::String(text) => text,
@@ -185,7 +210,7 @@ fn serve(stream: TcpStream, remote: &Mutex<Remote>) {
     };
     let _ = write!(
         &stream,
-        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "HTTP/1.1 {status} X\r\n{etag_header}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         payload.len()
     );
 }
@@ -195,6 +220,8 @@ struct Phone {
     remote: Arc<Mutex<Remote>>,
     vault: PathBuf,
     base: HashMap<String, String>,
+    head_sha: Option<String>,
+    ref_etag: Option<String>,
     runtime: tokio::runtime::Runtime,
 }
 
@@ -222,6 +249,8 @@ impl Phone {
             remote,
             vault: std::env::temp_dir().join(format!("nib-sync-{}", uuid::Uuid::new_v4())),
             base: HashMap::new(),
+            head_sha: None,
+            ref_etag: None,
             runtime: tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap(),
         }
     }
@@ -234,8 +263,12 @@ impl Phone {
             Some("token"),
             "sync",
             &self.base,
+            self.head_sha.as_deref(),
+            self.ref_etag.as_deref(),
         ))?;
         self.base = result.updated_blobs.clone().unwrap();
+        self.head_sha = result.head_sha.clone();
+        self.ref_etag = result.ref_etag.clone();
         Ok(result)
     }
 
@@ -426,6 +459,64 @@ fn changing_the_branch_brings_its_notes_and_loses_none() {
     assert_eq!((back.pulled, back.deleted_local, back.pushed, back.conflicts.len()), (2, 1, 0, 0));
     assert_eq!(phone.read("a.md").unwrap(), "main");
     assert_eq!(phone.read("only-draft.md"), None);
+    phone.head_sha = None;
+    phone.ref_etag = None;
     phone.sync_branch("draft").unwrap();
     assert_eq!(phone.read("only-draft.md").unwrap(), "d");
+}
+
+#[test]
+fn unchanged_sync_uses_etag_304_without_fetching_tree() {
+    let mut phone = Phone::new(&[("a.md", "hello")]);
+    phone.sync();
+    assert!(phone.ref_etag.is_some());
+    {
+        let mut r = phone.remote.lock().unwrap();
+        r.commit_fetches = 0;
+        r.tree_fetches = 0;
+    }
+
+    let second = phone.sync();
+    assert_eq!(second.message, "Up to date");
+    let r = phone.remote.lock().unwrap();
+    assert_eq!((r.commit_fetches, r.tree_fetches), (0, 0));
+}
+
+#[test]
+fn local_edit_pushes_even_when_remote_returns_304() {
+    let mut phone = Phone::new(&[("a.md", "v1")]);
+    phone.sync();
+    phone.write("a.md", "v2");
+    let pushed = phone.sync();
+    assert_eq!(pushed.pushed, 1);
+    assert!(pushed.ref_etag.is_none());
+
+    let settled = phone.sync();
+    assert_eq!(settled.message, "Up to date");
+    assert!(settled.ref_etag.is_some());
+    assert_eq!(phone.remote_files(), owned(&[("a.md", "v2")]));
+}
+
+#[test]
+fn large_file_size_guard_warns_and_blocks() {
+    let dir = std::env::temp_dir().join(format!("nib-size-guard-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("small.md"), vec![b'a'; 16]).unwrap();
+    fs::write(dir.join("medium.bin"), vec![b'b'; 128]).unwrap();
+    fs::write(dir.join("huge.bin"), vec![b'c'; 512]).unwrap();
+
+    let warnings = check_files_size_limits(
+        &dir,
+        &["small.md".into(), "medium.bin".into()],
+        256,
+        64,
+    )
+    .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("medium.bin"));
+
+    let err = check_files_size_limits(&dir, &["huge.bin".into()], 256, 64).unwrap_err();
+    assert!(err.contains("huge.bin") && err.contains("Cloudflare R2"));
+
+    let _ = fs::remove_dir_all(&dir);
 }

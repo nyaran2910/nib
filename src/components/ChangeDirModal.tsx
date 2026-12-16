@@ -1,4 +1,5 @@
 import { Folder } from "lucide-solid";
+import ModalDragStrip from "./ModalDragStrip";
 import { For, Show, createEffect, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { suggestDirectories } from "../state/ipc";
@@ -155,6 +156,7 @@ export function ChangeDirModal(props: { store: WindowStore }) {
           if (e.target === e.currentTarget) close();
         }}
       >
+        <ModalDragStrip />
         <div
           class="nib-palette nib-cd-modal"
           role="dialog"

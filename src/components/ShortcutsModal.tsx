@@ -1,4 +1,5 @@
 import { Search, X } from "lucide-solid";
+import ModalDragStrip from "./ModalDragStrip";
 import { Show, createEffect, createSignal } from "solid-js";
 import { t } from "../i18n";
 import { ScopedKeybinds } from "../keymap/KeymapSettings";
@@ -28,6 +29,7 @@ export function ShortcutsModal(props: { store: WindowStore }) {
         class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => e.target === e.currentTarget && close()}
       >
+        <ModalDragStrip />
         <div
           class="nib-palette nib-shortcuts-modal"
           role="dialog"

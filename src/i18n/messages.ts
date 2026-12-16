@@ -34,6 +34,50 @@ const ERRORS: Array<[pattern: RegExp, text: string]> = [
   [/^Failed to read file/, "Could not read the file"],
   [/^Failed to write file/, "Could not save the file"],
   [/^New name cannot be empty|^Folder name cannot be empty/, "Enter a name"],
+  [
+    /^File "(?<name>.+)" \((?<size>[^)]+)\) exceeds the (?<limit>\d+) MB GitHub sync limit\./,
+    "“{name}” ({size}) exceeds the {limit} MB GitHub sync limit. Move images to Cloudflare R2 or add it to .gitignore",
+  ],
+  [
+    /^Large file "(?<name>.+)" \((?<size>[^)]+)\) synced to GitHub/,
+    "Large file “{name}” ({size}) synced to GitHub — consider Cloudflare R2 for images",
+  ],
+  [
+    /^Storage provider not configured: Cloudflare R2 bucket is missing$/,
+    "Enter the Cloudflare R2 bucket name",
+  ],
+  [
+    /^Storage provider not configured: Cloudflare R2 Account ID or Endpoint is missing$/,
+    "Enter the Cloudflare R2 Account ID",
+  ],
+  [
+    /^Storage provider not configured: Cloudflare R2 Access Key ID is missing$/,
+    "Enter the Cloudflare R2 Access Key ID",
+  ],
+  [
+    /^Storage provider not configured: Cloudflare R2 Secret Access Key is missing$/,
+    "Enter the Cloudflare R2 Secret Access Key",
+  ],
+  [
+    /^Connection failed: Invalid R2 credentials or insufficient bucket permissions/,
+    "Invalid R2 keys or missing bucket permissions",
+  ],
+  [
+    /^Connection failed: R2 bucket "(?<bucket>.+)" was not found/,
+    "R2 bucket “{bucket}” was not found",
+  ],
+  [
+    /^Set a Public URL for Cloudflare R2 before moving local images to R2\.$/,
+    "Enter the Cloudflare R2 Public URL before moving local images",
+  ],
+  [
+    /^Cloudflare R2 bucket is missing|Storage provider not configured: Cloudflare R2 bucket is missing$/,
+    "Enter the Cloudflare R2 bucket name",
+  ],
+  [
+    /^GitHub Actions backup failed|Failed to commit \.github\/workflows\/nib-r2-backup\.yml/,
+    "Failed to configure the GitHub Actions workflow. Ensure your token has Contents + Workflows write permissions",
+  ],
 ];
 
 export function translateError(error: unknown): string {

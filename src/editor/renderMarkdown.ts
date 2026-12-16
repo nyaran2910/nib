@@ -658,12 +658,18 @@ function buildInlineDecorations(view: EditorView, mode: "rich" | "minimal"): Dec
           return;
         }
 
-        // Blockquotes (rich mode only)
+        // Blockquotes (rich mode only): keep the bar on active lines too so consecutive
+        // `>` lines stay connected as one continuous bar without shifting text.
         if (!minimal && node.name === "Blockquote") {
-          for (let ln = startLine.number; ln <= endLine.number; ln++) {
-            if (activeLines.has(ln)) continue;
+          if (node.node.parent?.name === "Blockquote") return;
+          const firstVis = Math.max(startLine.number, state.doc.lineAt(from).number);
+          const lastVis = Math.min(endLine.number, state.doc.lineAt(to).number);
+          for (let ln = firstVis; ln <= lastVis; ln++) {
             const line = state.doc.line(ln);
-            addLineClass(line.from, "cm-rm-quote-line");
+            const classes = ["cm-rm-quote-line"];
+            if (ln === startLine.number) classes.push("cm-rm-quote-start");
+            if (ln === endLine.number) classes.push("cm-rm-quote-end");
+            addLineClass(line.from, classes.join(" "));
           }
           return;
         }

@@ -70,6 +70,12 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
+                if let Some(window) = app.get_webview_window("main") {
+                    let state = app.state::<AppState>();
+                    let (theme, bg) = commands::window::resolve_window_theme_and_bg(app.handle(), &state);
+                    let _ = window.set_theme(theme);
+                    let _ = window.set_background_color(bg);
+                }
                 // The window asks for its own language as soon as it knows it
                 menu::set_menu(app.handle(), "en")?;
                 app.on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
@@ -148,12 +154,20 @@ pub fn run() {
             commands::storage::read_image_data_url,
             commands::storage::list_trashed_images,
             commands::storage::purge_expired_trash,
+            commands::storage::test_r2_connection,
+            commands::storage::save_vault_storage_settings,
+            commands::storage::scan_vault_local_images,
+            commands::storage::migrate_local_images_to_r2,
             commands::sync::get_vault_info,
             commands::sync::setup_vault,
             commands::sync::update_vault_sync_settings,
             commands::sync::clear_github_token,
             commands::sync::sync_vault_now,
             commands::sync::switch_branch,
+            commands::sync::init_r2_github_backup,
+            commands::sync::update_r2_github_backup_schedule,
+            commands::sync::disable_r2_github_backup,
+            commands::sync::trigger_r2_github_backup_now,
             commands::git::git_status,
             commands::git::git_history,
             commands::git::git_commit_files,

@@ -313,6 +313,36 @@ export const ja: Record<string, string> = {
   Purge: "完全に削除",
   "Deleted {count}": "{count}件削除しました",
   "Nothing to purge": "削除するものはありません",
+  "Test Connection": "接続テスト",
+  "Testing connection…": "接続を確認中…",
+  "R2 connection succeeded": "R2に接続できました",
+  "Share bucket in vault (.nib/config.toml)": "バケット設定を保管庫で共有 (.nib/config.toml)",
+  "Save to Vault": "保管庫に保存",
+  "Saved bucket settings to .nib/config.toml": "バケット設定を .nib/config.toml に保存しました",
+  "Move local images to R2": "ローカル画像をR2へ移行",
+  "Move to R2": "R2へ移行",
+  "Moving images to R2…": "画像をR2へ移行中…",
+  "{count} local images in vault ({size})": "保管庫内のローカル画像: {count}件 ({size})",
+  "{count} local images ({size}), including {large} large files (>5 MB)":
+    "保管庫内のローカル画像: {count}件 ({size})、5 MB超の大きいファイル: {large}件",
+  "Use Cloudflare R2": "Cloudflare R2を使う",
+  "Upload {count} local images ({size}) to Cloudflare R2 and replace links in {notes} notes?":
+    "{count}件のローカル画像 ({size}) をCloudflare R2にアップロードし、{notes}件のノートのリンクを書き換えますか?",
+  "Moved {uploaded} images across {notes} notes": "{uploaded}件の画像を移行し、{notes}件のノートを更新しました",
+  "Moved {uploaded} images ({notes} notes); {failed} failed":
+    "{uploaded}件の画像を移行（{notes}件のノート更新）しましたが、{failed}件失敗しました",
+  "“{name}” ({size}) exceeds the {limit} MB GitHub sync limit. Move images to Cloudflare R2 or add it to .gitignore":
+    "“{name}” ({size}) はGitHub同期の上限 ({limit} MB) を超えています。画像をCloudflare R2へ移行するか .gitignore に追加してください",
+  "Large file “{name}” ({size}) synced to GitHub — consider Cloudflare R2 for images":
+    "大きいファイル“{name}” ({size}) をGitHubと同期しました。画像はCloudflare R2の利用をおすすめします",
+  "Enter the Cloudflare R2 bucket name": "Cloudflare R2のバケット名を入力してください",
+  "Enter the Cloudflare R2 Account ID": "Cloudflare R2のアカウントIDを入力してください",
+  "Enter the Cloudflare R2 Access Key ID": "Cloudflare R2のアクセスキーIDを入力してください",
+  "Enter the Cloudflare R2 Secret Access Key": "Cloudflare R2のシークレットキーを入力してください",
+  "Invalid R2 keys or missing bucket permissions": "R2のキーが無効か、バケットへの権限がありません",
+  "R2 bucket “{bucket}” was not found": "R2バケット“{bucket}”が見つかりません",
+  "Enter the Cloudflare R2 Public URL before moving local images":
+    "画像を移行する前にCloudflare R2の公開URLを入力してください",
 
   // Vault and sync
   "Vault mode": "保管庫の種類",
@@ -326,10 +356,61 @@ export const ja: Record<string, string> = {
   "Choose Folder": "フォルダを選択",
   "GitHub Sync": "GitHubで同期",
   "Sync notes with a GitHub repository": "GitHubリポジトリとノートを同期します",
+  "Sync notes directly via Cloudflare R2": "Cloudflare R2とノートを直接同期します",
+  "Vault Prefix": "Vaultプレフィックス",
+  "R2 Access Key ID": "R2 アクセスキーID",
+  "R2 Secret Access Key": "R2 シークレットキー",
+  "Verify R2 access before syncing": "同期前にR2への接続を確認できます",
+  "Enter the 4 Cloudflare R2 fields above to enable optional GitHub backup.":
+    "上のCloudflare R2の4項目を入力すると、任意のGitHubバックアップを有効にできます",
+  "Fill in the 4 Cloudflare R2 fields above to configure optional scheduled GitHub backup.":
+    "上のCloudflare R2の4項目を入力すると、GitHub Actionsによる定期バックアップを設定できます",
+  "Back up R2 history to GitHub (GitHub Actions)":
+    "過去データをGitHubにバックアップ保存 (GitHub Actions)",
+  Frequency: "頻度",
+  Daily: "毎日 (Daily)",
+  Weekly: "毎週 (Weekly)",
+  Monthly: "毎月 (Monthly)",
+  "Backup time ({tz})": "実行時刻 ({tz})",
+  "Day of week": "曜日",
+  "Day of month": "日付",
+  Sunday: "日曜日",
+  Monday: "月曜日",
+  Tuesday: "火曜日",
+  Wednesday: "水曜日",
+  Thursday: "木曜日",
+  Friday: "金曜日",
+  Saturday: "土曜日",
+  "Warning: Linking GitHub deletes all existing data currently in this R2 vault and initializes R2 from the linked GitHub repository. If the repository has an empty body/branch, R2 will also become empty — back up or evacuate your existing data first.":
+    "注意: GitHub連携を行うと、現在このR2保管庫にある既存データはすべて削除され、連携先のGitHubリポジトリの内容でR2が初期化されます。リポジトリが空の場合はR2も空になるため、必要なデータは事前に退避してください。",
+  "I have backed up any existing R2 data and understand it will be overwritten by GitHub.":
+    "既存データを退避済みであり、R2のデータがGitHubの内容で上書き・初期化されることを理解しました",
+  "Confirm that existing R2 data can be overwritten before linking GitHub.":
+    "GitHub連携によるR2の初期化（既存データ削除）を確認チェックしてください",
+  "Linking GitHub will delete all existing data currently in this R2 vault and initialize R2 from the GitHub repository. If the repository is empty, R2 will also become empty. Continue?":
+    "GitHubを連携すると、現在R2にあるデータはすべて削除されGitHubリポジトリの内容で初期化されます（リポジトリが空ならR2も空になります）。続行しますか?",
+  "Initialize R2 from GitHub": "GitHubでR2を初期化",
+  "Initialize R2 from GitHub & Enable Backup": "GitHubでR2を初期化してバックアップ開始",
+  "Re-initialize from GitHub": "GitHubから再初期化",
+  "Update Schedule": "スケジュール更新",
+  "Run Backup Now": "今すぐバックアップ実行",
+  "Initialized empty R2 vault from GitHub":
+    "空のGitHubリポジトリでR2保管庫を初期化しました（R2データ削除済み）",
+  "Initialized R2 from GitHub ({count} files)":
+    "GitHubから{count}件のファイルでR2を初期化し、バックアップを設定しました",
+  "Backup schedule updated": "バックアップスケジュールを更新しました",
+  "GitHub backup disabled": "GitHubバックアップを無効にしました",
+  "GitHub Actions backup triggered": "GitHub Actionsのバックアップを実行しました",
+  "Workflow: .github/workflows/nib-r2-backup.yml":
+    "ワークフロー設定済み: .github/workflows/nib-r2-backup.yml",
+  "Workflow ready; add NIB_R2_* repository secrets if Actions lack access":
+    "ワークフローを作成しました（ActionsからSecrets権限がない場合はGitHub側で NIB_R2_* を登録してください）",
+  "Failed to configure the GitHub Actions workflow. Ensure your token has Contents + Workflows write permissions":
+    "GitHub Actionsワークフローの作成に失敗しました。トークンに Contents と Workflows の書き込み権限があるか確認してください",
   "iCloud Drive": "iCloud Drive",
   "Sync with iCloud Drive": "iCloud Driveと同期します",
   "iCloud Drive requires an iCloud-signed build on iOS (personal sideloads use GitHub or Local).":
-    "このビルドではiCloud Driveを使えません。GitHubかローカルを選んでください。",
+    "このビルドではiCloud Driveを使えません。GitHub・R2・ローカルを選んでください。",
   "On This iPhone": "このiPhone内",
   "Local Folder": "ローカルフォルダ",
   "Save notes on this device": "この端末にノートを保存します",

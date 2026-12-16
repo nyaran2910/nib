@@ -1,4 +1,5 @@
 import { Plus } from "lucide-solid";
+import ModalDragStrip from "./ModalDragStrip";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
 import type { QuickPickItem } from "../state/noteCommands";
@@ -62,6 +63,7 @@ export function QuickPick(props: { store: WindowStore }) {
         class={`nib-modal-backdrop ${presence.closingClass()}`}
         onClick={(e) => e.target === e.currentTarget && close()}
       >
+        <ModalDragStrip />
         <div
           class="nib-palette"
           role="dialog"

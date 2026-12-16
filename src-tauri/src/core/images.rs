@@ -132,7 +132,30 @@ impl ImageRefManager {
         &self.trash
     }
 
+    pub fn expired_keys(&self) -> Vec<String> {
+        let now = Utc::now();
+        self.trash
+            .iter()
+            .filter(|entry| entry.purge_after <= now)
+            .map(|entry| entry.image_key.clone())
+            .collect()
+    }
+
+    pub fn remove_trash_keys(&mut self, keys: &HashSet<String>) -> usize {
+        if keys.is_empty() {
+            return 0;
+        }
+        let before = self.trash.len();
+        self.trash.retain(|entry| !keys.contains(&entry.image_key));
+        let removed = before.saturating_sub(self.trash.len());
+        if removed > 0 {
+            self.persist_trash();
+        }
+        removed
+    }
+
     /// Removes expired trash entries and deletes local media-cache files when applicable.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn purge_expired(&mut self) -> Vec<String> {
         let now = Utc::now();
         let mut purged = Vec::new();

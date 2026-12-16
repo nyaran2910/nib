@@ -7,6 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub const GITHUB_HARD_FILE_LIMIT_BYTES: u64 = 50 * 1024 * 1024;
+pub const GITHUB_WARN_FILE_LIMIT_BYTES: u64 = 5 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncResult {
     pub pulled: usize,
@@ -18,6 +21,10 @@ pub struct SyncResult {
     pub synced_at: String,
     pub message: String,
     pub updated_blobs: Option<HashMap<String, String>>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub ref_etag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +209,7 @@ pub fn default_icloud_vault_dir() -> Option<PathBuf> {
     }
 }
 
-fn should_skip_rel_path(rel_path: &str) -> bool {
+pub(crate) fn should_skip_rel_path(rel_path: &str) -> bool {
     if rel_path.is_empty() {
         return true;
     }
@@ -318,6 +325,41 @@ pub fn compute_sync_plan(
         delete_remote,
         conflicts,
     }
+}
+
+/// Checks file sizes before syncing to GitHub: blocks files over `hard_limit` and returns
+/// warnings for files over `warn_limit` (recommending Cloudflare R2 / `.gitignore`).
+pub fn check_files_size_limits(
+    vault_dir: &Path,
+    rel_paths: &[String],
+    hard_limit: u64,
+    warn_limit: u64,
+) -> Result<Vec<String>, String> {
+    let mut warnings = Vec::new();
+    for rel in rel_paths {
+        let full = vault_dir.join(rel);
+        let Ok(meta) = fs::metadata(&full) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let bytes = meta.len();
+        if bytes > hard_limit {
+            return Err(format!(
+                "File \"{rel}\" ({:.1} MB) exceeds the {} MB GitHub sync limit. Move images to Cloudflare R2 or add it to .gitignore.",
+                bytes as f64 / (1024.0 * 1024.0),
+                hard_limit / (1024 * 1024)
+            ));
+        }
+        if bytes > warn_limit {
+            warnings.push(format!(
+                "Large file \"{rel}\" ({:.1} MB) synced to GitHub — consider Cloudflare R2 for images.",
+                bytes as f64 / (1024.0 * 1024.0)
+            ));
+        }
+    }
+    Ok(warnings)
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +548,8 @@ pub fn setup_desktop_github_vault(
                     synced_at: Utc::now().to_rfc3339(),
                     message: "Connected".to_string(),
                     updated_blobs: None,
+                    warnings: Vec::new(),
+                    ref_etag: None,
                 });
             }
         } else {
@@ -572,6 +616,34 @@ pub fn setup_desktop_github_vault(
     sync_desktop_git_vault(vault_dir, branch, token, commit_msg)
 }
 
+#[cfg(desktop)]
+fn pending_git_paths(vault_dir: &Path) -> Vec<String> {
+    let Ok(out) = run_git(Some(vault_dir), &["status", "--porcelain", "-uall", "-z"], None)
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    let mut entries = out.stdout.split(|&b| b == 0);
+    while let Some(raw) = entries.next() {
+        if raw.len() < 4 {
+            continue;
+        }
+        let x = raw[0] as char;
+        let y = raw[1] as char;
+        let path = String::from_utf8_lossy(&raw[3..]).to_string();
+        if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+            let _ = entries.next();
+        }
+        if x != 'D' && y != 'D' && !path.is_empty() {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
 /// Commits everything that changed and returns how many files that were.
 #[cfg(desktop)]
 pub(crate) fn commit_all(vault_dir: &Path, message: &str) -> Result<usize, String> {
@@ -624,7 +696,14 @@ pub fn sync_desktop_git_vault(
         .filter(|b| !b.is_empty() && b != "HEAD")
         .unwrap_or_else(|| branch.to_string());
 
-    // 2. Stage & commit local changes if any
+    // 2. Guard against large binaries before staging/committing, then commit local changes
+    let pending_paths = pending_git_paths(vault_dir);
+    let warnings = check_files_size_limits(
+        vault_dir,
+        &pending_paths,
+        GITHUB_HARD_FILE_LIMIT_BYTES,
+        GITHUB_WARN_FILE_LIMIT_BYTES,
+    )?;
     pushed += commit_all(vault_dir, commit_msg)?;
 
     let has_local_head = run_git(Some(vault_dir), &["rev-parse", "--verify", "HEAD"], None)
@@ -820,6 +899,8 @@ pub fn sync_desktop_git_vault(
         synced_at: Utc::now().to_rfc3339(),
         message,
         updated_blobs: None,
+        warnings,
+        ref_etag: None,
     })
 }
 
@@ -838,20 +919,20 @@ pub(crate) struct GhRefObject {
 }
 
 #[derive(Deserialize)]
-struct GhCommitResponse {
-    tree: GhShaObj,
+pub(crate) struct GhCommitResponse {
+    pub(crate) tree: GhShaObj,
 }
 
 #[derive(Deserialize)]
-struct GhShaObj {
-    sha: String,
+pub(crate) struct GhShaObj {
+    pub(crate) sha: String,
 }
 
 #[derive(Deserialize)]
-struct GhTreeResponse {
-    tree: Vec<GhTreeEntry>,
+pub(crate) struct GhTreeResponse {
+    pub(crate) tree: Vec<GhTreeEntry>,
     #[serde(default)]
-    truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -860,11 +941,11 @@ struct GhRepoResponse {
 }
 
 #[derive(Deserialize)]
-struct GhTreeEntry {
-    path: String,
+pub(crate) struct GhTreeEntry {
+    pub(crate) path: String,
     #[serde(rename = "type")]
-    entry_type: String,
-    sha: String,
+    pub(crate) entry_type: String,
+    pub(crate) sha: String,
 }
 
 #[derive(Serialize)]
@@ -935,22 +1016,42 @@ pub(crate) async fn gh_get_json<T: for<'de> Deserialize<'de>>(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<(u16, Option<T>, String), String> {
-    let resp = client
-        .get(url)
+    let (status, parsed, _, body) = gh_get_json_conditional(client, url, None).await?;
+    Ok((status, parsed, body))
+}
+
+pub(crate) async fn gh_get_json_conditional<T: for<'de> Deserialize<'de>>(
+    client: &reqwest::Client,
+    url: &str,
+    if_none_match: Option<&str>,
+) -> Result<(u16, Option<T>, Option<String>, String), String> {
+    let mut req = client.get(url);
+    if let Some(etag) = if_none_match.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let resp = req
         .send()
         .await
         .map_err(|e| format!("GitHub network error: {e}"))?;
     let status = resp.status().as_u16();
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
     let bytes = resp
         .bytes()
         .await
         .map_err(|e| format!("Failed to read GitHub response: {e}"))?;
+    if status == 304 {
+        return Ok((status, None, etag, String::new()));
+    }
     if (200..300).contains(&status) {
         let parsed = serde_json::from_slice::<T>(&bytes)
             .map_err(|e| format!("Failed to parse GitHub JSON: {e}"))?;
-        Ok((status, Some(parsed), String::new()))
+        Ok((status, Some(parsed), etag, String::new()))
     } else {
-        Ok((status, None, String::from_utf8_lossy(&bytes).to_string()))
+        Ok((status, None, etag, String::from_utf8_lossy(&bytes).to_string()))
     }
 }
 
@@ -1070,7 +1171,7 @@ async fn download_blobs_concurrent(
 
 /// GitHub answers 404 both for a missing branch and for a repository it will not show. `Ok` means
 /// the repository is there and only lacks its first commit.
-async fn check_missing_ref(
+pub(crate) async fn check_missing_ref(
     client: &reqwest::Client,
     repo_api: &str,
     branch: &str,
@@ -1098,13 +1199,16 @@ pub async fn sync_with_api(
     token: Option<&str>,
     commit_msg: &str,
     base_blobs: &HashMap<String, String>,
+    last_sync_sha: Option<&str>,
+    last_ref_etag: Option<&str>,
 ) -> Result<SyncResult, String> {
     fs::create_dir_all(vault_dir)
         .map_err(|e| format!("Failed to create vault directory: {e}"))?;
 
     let client = gh_client(token)?;
     let ref_url = format!("{repo_api}/git/ref/heads/{branch}");
-    let (ref_status, ref_opt, ref_err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+    let (mut ref_status, mut ref_opt, mut current_etag, mut ref_err) =
+        gh_get_json_conditional::<GhRefResponse>(&client, &ref_url, last_ref_etag).await?;
     if ref_status == 404 {
         check_missing_ref(&client, repo_api, branch).await?;
     }
@@ -1114,6 +1218,46 @@ pub async fn sync_with_api(
     // sync and download everything again instead of pushing the deletions.
     let no_base = HashMap::new();
     let base_blobs = if local_blobs.is_empty() { &no_base } else { base_blobs };
+
+    if ref_status == 304 {
+        let preserved_etag = current_etag
+            .clone()
+            .or_else(|| last_ref_etag.map(str::to_string));
+        if let Some(sha) = last_sync_sha {
+            if !local_blobs.is_empty() && local_blobs == *base_blobs {
+                return Ok(SyncResult {
+                    pulled: 0,
+                    pushed: 0,
+                    deleted_local: 0,
+                    deleted_remote: 0,
+                    conflicts: Vec::new(),
+                    head_sha: Some(sha.to_string()),
+                    synced_at: Utc::now().to_rfc3339(),
+                    message: "Up to date".to_string(),
+                    updated_blobs: Some(local_blobs),
+                    warnings: Vec::new(),
+                    ref_etag: preserved_etag,
+                });
+            }
+            ref_opt = Some(GhRefResponse {
+                object: GhRefObject {
+                    sha: sha.to_string(),
+                },
+            });
+            current_etag = preserved_etag;
+        } else {
+            // No stored head SHA alongside cached ETag: re-fetch ref unconditionally
+            let (s, o, e, err) =
+                gh_get_json_conditional::<GhRefResponse>(&client, &ref_url, None).await?;
+            ref_status = s;
+            ref_opt = o;
+            current_etag = e;
+            ref_err = err;
+            if ref_status == 404 {
+                check_missing_ref(&client, repo_api, branch).await?;
+            }
+        }
+    }
 
     // Brand-new repository without any commit
     if ref_status == 404 || ref_status == 409 {
@@ -1128,6 +1272,8 @@ pub async fn sync_with_api(
                 synced_at: Utc::now().to_rfc3339(),
                 message: "Connected (empty repository)".to_string(),
                 updated_blobs: Some(HashMap::new()),
+                warnings: Vec::new(),
+                ref_etag: None,
             });
         }
         if token.map(str::trim).unwrap_or("").is_empty() {
@@ -1136,6 +1282,12 @@ pub async fn sync_with_api(
         // Seed first file via Contents API so branch ref is created
         let mut paths: Vec<String> = local_blobs.keys().cloned().collect();
         paths.sort();
+        check_files_size_limits(
+            vault_dir,
+            &paths,
+            GITHUB_HARD_FILE_LIMIT_BYTES,
+            GITHUB_WARN_FILE_LIMIT_BYTES,
+        )?;
         let first = &paths[0];
         let bytes = fs::read(vault_dir.join(first))
             .map_err(|e| format!("Failed to read {first}: {e}"))?;
@@ -1175,6 +1327,8 @@ pub async fn sync_with_api(
             token,
             commit_msg,
             &seeded_base,
+            None,
+            None,
         ))
         .await;
     }
@@ -1183,6 +1337,25 @@ pub async fn sync_with_api(
         .ok_or_else(|| format!("Failed to access the repository ({ref_status}): {ref_err}"))?
         .object
         .sha;
+
+    if Some(remote_commit_sha.as_str()) == last_sync_sha
+        && !local_blobs.is_empty()
+        && local_blobs == *base_blobs
+    {
+        return Ok(SyncResult {
+            pulled: 0,
+            pushed: 0,
+            deleted_local: 0,
+            deleted_remote: 0,
+            conflicts: Vec::new(),
+            head_sha: Some(remote_commit_sha),
+            synced_at: Utc::now().to_rfc3339(),
+            message: "Up to date".to_string(),
+            updated_blobs: Some(local_blobs),
+            warnings: Vec::new(),
+            ref_etag: current_etag,
+        });
+    }
 
     let commit_url =
         format!("{repo_api}/git/commits/{remote_commit_sha}");
@@ -1285,11 +1458,19 @@ pub async fn sync_with_api(
     let mut final_sha = remote_commit_sha.clone();
     let mut pushed = 0usize;
     let mut deleted_remote = 0usize;
+    let mut warnings = Vec::new();
+    let mut final_etag = current_etag;
 
     if !upload_paths.is_empty() || !plan.delete_remote.is_empty() {
         if token.map(str::trim).unwrap_or("").is_empty() {
             return Err("GitHub Personal Access Token is required to push local changes.".to_string());
         }
+        warnings = check_files_size_limits(
+            vault_dir,
+            &upload_paths,
+            GITHUB_HARD_FILE_LIMIT_BYTES,
+            GITHUB_WARN_FILE_LIMIT_BYTES,
+        )?;
 
         use std::sync::Arc;
         use tokio::sync::Semaphore;
@@ -1391,6 +1572,7 @@ pub async fn sync_with_api(
             return Err(format!("Failed to update remote branch ref: {txt}"));
         }
         final_sha = new_commit.sha;
+        final_etag = None;
     }
 
     let updated_blobs = next_blobs;
@@ -1416,6 +1598,8 @@ pub async fn sync_with_api(
         synced_at: Utc::now().to_rfc3339(),
         message,
         updated_blobs: Some(updated_blobs),
+        warnings,
+        ref_etag: final_etag,
     })
 }
 

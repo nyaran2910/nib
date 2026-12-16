@@ -2,7 +2,42 @@ use crate::core::config::expand_tilde;
 use crate::core::window_state::WindowState;
 use crate::state::{AppState, InheritedPanelLayout, WindowLaunchTarget};
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager, State, TitleBarStyle, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+#[cfg(desktop)]
+pub(crate) fn resolve_window_theme_and_bg(
+    app: &AppHandle,
+    state: &AppState,
+) -> (Option<tauri::Theme>, Option<tauri::window::Color>) {
+    let pref = state
+        .config
+        .read()
+        .ok()
+        .map(|c| c.appearance.theme.clone())
+        .unwrap_or_else(|| "system".to_string());
+    match pref.as_str() {
+        "dark" => (
+            Some(tauri::Theme::Dark),
+            Some(tauri::window::Color(0x1e, 0x1e, 0x20, 0xff)),
+        ),
+        "light" => (
+            Some(tauri::Theme::Light),
+            Some(tauri::window::Color(0xff, 0xff, 0xff, 0xff)),
+        ),
+        _ => {
+            let detected = app
+                .get_webview_window("main")
+                .or_else(|| app.webview_windows().into_values().next())
+                .and_then(|w| w.theme().ok());
+            let bg = match detected {
+                Some(tauri::Theme::Dark) => Some(tauri::window::Color(0x1e, 0x1e, 0x20, 0xff)),
+                Some(tauri::Theme::Light) => Some(tauri::window::Color(0xff, 0xff, 0xff, 0xff)),
+                _ => None,
+            };
+            (None, bg)
+        }
+    }
+}
 
 /// Opens a brand-new independent full Nib window (inheriting panel layout when provided).
 /// Multiple windows share the same Rust `AppState` (watchers, search index, config).
@@ -75,10 +110,20 @@ pub fn spawn_window_with_options(
         targets.insert(label.clone(), target);
     }
 
+    #[cfg_attr(not(any(desktop, target_os = "macos")), allow(unused_mut))]
     let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("Nib")
         .inner_size(1120.0, 760.0)
         .min_inner_size(640.0, 420.0);
+
+    #[cfg(desktop)]
+    {
+        let (theme, bg) = resolve_window_theme_and_bg(app, &state);
+        builder = builder.theme(theme);
+        if let Some(bg) = bg {
+            builder = builder.background_color(bg);
+        }
+    }
 
     #[cfg(desktop)]
     if let (Some(sx), Some(sy)) = (screen_x, screen_y) {
@@ -90,7 +135,7 @@ pub fn spawn_window_with_options(
     #[cfg(target_os = "macos")]
     {
         builder = builder
-            .title_bar_style(TitleBarStyle::Overlay)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
     }
 

@@ -9,7 +9,7 @@ Vault のベースフォルダパス・同期モード・同期メタデータ�
 - Vault 状態・同期設定: `~/.local/state/nib/state.json`（`vault` セクション）
 - GitHub Personal Access Token: `~/.local/state/nib/credentials.json`（権限 `0600`）
 
-## 3 つの Vault モード
+## 4 つの Vault モード
 
 1. **GitHub Sync（Plan A ハイブリッド方式）**
    - **macOS（デスクトップ）**: 通常のローカル `.git` リポジトリとして運用（ターミナルの `git` コマンドや他ツールと併用可能）。認証トークンは `.git/config` に書き込まず、実行時のみ一時ヘッダで渡します。
@@ -17,10 +17,17 @@ Vault のベースフォルダパス・同期モード・同期メタデータ�
    - **安全なコンフリクト処理**: 同一ファイルを両端末で同時編集した場合、ローカル版を `<ファイル名> (conflict-iOS-YYYYMMDD-HHMM).md` として退避し、データを一切失わずに同期を完了します。
    - **削除の扱い**: 別の端末で削除したノートを開いたままでも、勝手に作り直しません。「このノートは削除されました」と表示して読み取り専用になり、`Restore` を押したときだけ元の場所に書き戻します。
    - **同期中の編集**: 同期中に書き換えたノートは上書きせず、次の同期で差分として扱います。保管庫のフォルダが空になっていた場合は「全部削除した」とみなさず、取り直します。
-2. **iCloud Drive**
+   - **ETag 最適化と大容量ガード**: iOS の GitHub API 同期では `If-None-Match`（ETag）と `last_sync_sha` 比較で未変更時は追加リクエストなしで終了します。また 5 MB 超のファイル同期時に警告し、50 MB 超は同期前にブロックして Cloudflare R2 への移行や `.gitignore` を案内します。
+   - **Cloudflare R2 との併用**: バケット設定（キーを除く）を `.nib/config.toml` で保管庫と共有し、既存のローカル画像も設定画面の **R2へ移行** でまとめて R2 URL へ置き換えられます。
+2. **Cloudflare R2（ダイレクト同期 ＋ 任意 GitHub Actions バックアップ）**
+   - **R2 ダイレクト同期**: macOS / iOS ともに Rust の SigV4 クライアント（`ListObjectsV2` / `GET` / `PUT` / `DELETE`）を使って Cloudflare R2 バケット（デフォルトプレフィックス `vault/`）と直接 3-way 差分同期します。Account ID / Bucket / Access Key ID / Secret Key の 4 項目のみで開始でき、キーは `credentials.json`（`0600`）に安全に保存されます。
+   - **任意の GitHub Actions 定期バックアップ**: R2 設定後に GitHub リポジトリと PAT を連携すると、`.github/workflows/nib-r2-backup.yml` を自動作成し、指定した **頻度（Daily / Weekly / Monthly）** と **実行時刻** に R2 から GitHub へ自動コミットして過去履歴を保全します。
+   - **初期化時の注意**: GitHub バックアップを新規連携（初期化）すると、**現在 R2 にある既存データはすべて削除され、連携先 GitHub リポジトリの内容で R2 が初期化されます**（空のリポジトリなら R2 も空になります）。連携前に既存データを退避してください。
+   - **必要な PAT 権限**: ワークフロー作成のため `Contents: Write` と `Workflows: Write` 権限が必要です（Actions Secrets `NIB_R2_*` を自動暗号化登録する場合は `Secrets: Write` も付与、未付与時はリポジトリ設定で手動登録できます）。
+3. **iCloud Drive**
    - macOS では `~/Library/Mobile Documents/com~apple~CloudDocs/Nib` を専用フォルダとして作成・利用できます。
-   - iOS では iCloud Capability を付与した署名ビルドで利用可能です（※個人無料アカウントの 7 日サイドロードでは Apple 制限により iCloud Entitlement を付与できないため、GitHub Sync または Local の利用を推奨します）。
-3. **Local Folder（この端末のみ）**
+   - iOS では iCloud Capability を付与した署名ビルドで利用可能です（※個人無料アカウントの 7 日サイドロードでは Apple 制限により iCloud Entitlement を付与できないため、GitHub Sync・Cloudflare R2・Local の利用を推奨します）。
+4. **Local Folder（この端末のみ）**
    - リモート同期なしで端末内フォルダ（macOS: `~/Documents/Nib` / iOS: ファイルアプリ「この iPhone 内 > Nib」）を利用します。
 
 ## 同期タイミング・コマンド・設定

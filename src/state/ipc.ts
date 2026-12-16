@@ -138,7 +138,7 @@ export interface StorageCredentialsStatus {
   github_token_preview?: string | null;
 }
 
-export type VaultMode = "local" | "icloud" | "github";
+export type VaultMode = "local" | "icloud" | "github" | "r2";
 
 export interface VaultSyncState {
   initialized: boolean;
@@ -146,6 +146,20 @@ export interface VaultSyncState {
   vault_path?: string | null;
   github_repo?: string | null;
   github_branch: string;
+  r2_account_id?: string | null;
+  r2_bucket?: string | null;
+  r2_endpoint?: string | null;
+  r2_prefix: string;
+  r2_github_backup_enabled: boolean;
+  r2_github_repo?: string | null;
+  r2_github_branch: string;
+  r2_backup_frequency: "daily" | "weekly" | "monthly" | string;
+  r2_backup_hour: number;
+  r2_backup_weekday: number;
+  r2_backup_day: number;
+  r2_backup_tz_offset_min: number;
+  r2_github_initialized: boolean;
+  r2_github_secrets_configured: boolean;
   sync_interval_min: number;
   sync_on_startup: boolean;
   commit_message_template: string;
@@ -161,6 +175,29 @@ export interface VaultInfo {
   icloud_available: boolean;
   has_github_token: boolean;
   github_token_preview?: string | null;
+  has_r2_credentials: boolean;
+  r2_access_key_id_preview?: string | null;
+  has_r2_secret_key: boolean;
+}
+
+export interface GitHubBackupInitResult {
+  deleted_r2_objects: number;
+  seeded_r2_objects: number;
+  repo_was_empty: boolean;
+  workflow_committed: boolean;
+  secrets_uploaded: boolean;
+  secrets_warning?: string | null;
+}
+
+export interface InitR2GithubBackupResult {
+  info: VaultInfo;
+  result: GitHubBackupInitResult;
+}
+
+export interface UpdateR2BackupResult {
+  info: VaultInfo;
+  secrets_uploaded: boolean;
+  secrets_warning?: string | null;
 }
 
 export interface SyncResult {
@@ -172,6 +209,28 @@ export interface SyncResult {
   head_sha?: string | null;
   synced_at: string;
   message: string;
+  warnings?: string[];
+}
+
+export interface LargeFileInfo {
+  path: string;
+  bytes: number;
+}
+
+export interface LocalImageSummary {
+  image_count: number;
+  note_count: number;
+  total_bytes: number;
+  large_files: LargeFileInfo[];
+}
+
+export interface R2MigrationResult {
+  uploaded: number;
+  notes_updated: number;
+  local_removed: number;
+  bytes_offloaded: number;
+  skipped: number;
+  errors: string[];
 }
 
 export interface SetupVaultResult {
@@ -633,9 +692,63 @@ export async function listTrashedImages(): Promise<TrashEntry[]> {
   return invoke<TrashEntry[]>("list_trashed_images");
 }
 
-export async function purgeExpiredTrash(): Promise<number> {
+export async function purgeExpiredTrash(rootDir?: string | null): Promise<number> {
   if (!isTauriRuntime()) return 0;
-  return invoke<number>("purge_expired_trash");
+  return invoke<number>("purge_expired_trash", { rootDir: rootDir ?? null });
+}
+
+export async function testR2Connection(params: {
+  rootDir?: string | null;
+  accountId?: string | null;
+  bucket?: string | null;
+  endpoint?: string | null;
+  accessKeyId?: string | null;
+  secretAccessKey?: string | null;
+}): Promise<string> {
+  if (!isTauriRuntime()) return "Connected";
+  return invoke<string>("test_r2_connection", {
+    rootDir: params.rootDir ?? null,
+    accountId: params.accountId ?? null,
+    bucket: params.bucket ?? null,
+    endpoint: params.endpoint ?? null,
+    accessKeyId: params.accessKeyId ?? null,
+    secretAccessKey: params.secretAccessKey ?? null,
+  });
+}
+
+export async function saveVaultStorageSettings(
+  vaultDir: string,
+  storage: StorageConfig,
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("save_vault_storage_settings", { vaultDir, storage });
+}
+
+export async function scanVaultLocalImages(vaultDir: string): Promise<LocalImageSummary> {
+  if (!isTauriRuntime()) {
+    return { image_count: 0, note_count: 0, total_bytes: 0, large_files: [] };
+  }
+  return invoke<LocalImageSummary>("scan_vault_local_images", { vaultDir });
+}
+
+export async function migrateLocalImagesToR2(
+  vaultDir: string,
+  removeLocal = true,
+): Promise<R2MigrationResult> {
+  if (!isTauriRuntime()) {
+    return {
+      uploaded: 0,
+      notes_updated: 0,
+      local_removed: 0,
+      bytes_offloaded: 0,
+      skipped: 0,
+      errors: [],
+    };
+  }
+  return invoke<R2MigrationResult>("migrate_local_images_to_r2", {
+    vaultDir,
+    removeLocal,
+  });
 }
 
 export async function searchNotes(
@@ -835,6 +948,20 @@ export const DEFAULT_VAULT_INFO: VaultInfo = {
     vault_path: null,
     github_repo: null,
     github_branch: "main",
+    r2_account_id: null,
+    r2_bucket: null,
+    r2_endpoint: null,
+    r2_prefix: "vault",
+    r2_github_backup_enabled: false,
+    r2_github_repo: null,
+    r2_github_branch: "main",
+    r2_backup_frequency: "daily",
+    r2_backup_hour: 3,
+    r2_backup_weekday: 0,
+    r2_backup_day: 1,
+    r2_backup_tz_offset_min: 540,
+    r2_github_initialized: false,
+    r2_github_secrets_configured: false,
     sync_interval_min: 5,
     sync_on_startup: true,
     commit_message_template: "sync: {{date}} ({{device}})",
@@ -847,6 +974,9 @@ export const DEFAULT_VAULT_INFO: VaultInfo = {
   icloud_available: false,
   has_github_token: false,
   github_token_preview: null,
+  has_r2_credentials: false,
+  r2_access_key_id_preview: null,
+  has_r2_secret_key: false,
 };
 
 export async function getVaultInfo(): Promise<VaultInfo> {
@@ -860,6 +990,12 @@ export interface SetupVaultPayload {
   githubRepo?: string | null;
   githubBranch?: string | null;
   githubToken?: string | null;
+  r2AccountId?: string | null;
+  r2Bucket?: string | null;
+  r2Endpoint?: string | null;
+  r2Prefix?: string | null;
+  r2AccessKeyId?: string | null;
+  r2SecretAccessKey?: string | null;
   syncIntervalMin?: number;
   syncOnStartup?: boolean;
   commitMessageTemplate?: string;
@@ -877,6 +1013,10 @@ export async function setupVault(payload: SetupVaultPayload): Promise<SetupVault
           vault_path: payload.vaultPath ?? "~/Documents/Nib",
           github_repo: payload.githubRepo ?? null,
           github_branch: payload.githubBranch ?? "main",
+          r2_account_id: payload.r2AccountId ?? null,
+          r2_bucket: payload.r2Bucket ?? null,
+          r2_endpoint: payload.r2Endpoint ?? null,
+          r2_prefix: payload.r2Prefix ?? "vault",
           sync_interval_min: payload.syncIntervalMin ?? 5,
           sync_on_startup: payload.syncOnStartup ?? true,
           commit_message_template: payload.commitMessageTemplate ?? "sync: {{date}} ({{device}})",
@@ -891,10 +1031,92 @@ export async function setupVault(payload: SetupVaultPayload): Promise<SetupVault
     githubRepo: payload.githubRepo ?? null,
     githubBranch: payload.githubBranch ?? null,
     githubToken: payload.githubToken ?? null,
+    r2AccountId: payload.r2AccountId ?? null,
+    r2Bucket: payload.r2Bucket ?? null,
+    r2Endpoint: payload.r2Endpoint ?? null,
+    r2Prefix: payload.r2Prefix ?? null,
+    r2AccessKeyId: payload.r2AccessKeyId ?? null,
+    r2SecretAccessKey: payload.r2SecretAccessKey ?? null,
     syncIntervalMin: payload.syncIntervalMin ?? null,
     syncOnStartup: payload.syncOnStartup ?? null,
     commitMessageTemplate: payload.commitMessageTemplate ?? null,
   });
+}
+
+export interface InitR2GithubBackupPayload {
+  githubRepo: string;
+  githubBranch?: string | null;
+  githubToken?: string | null;
+  frequency: "daily" | "weekly" | "monthly" | string;
+  hour: number;
+  weekday: number;
+  day: number;
+  tzOffsetMin: number;
+  confirmedWipe: boolean;
+}
+
+export async function initR2GithubBackup(
+  payload: InitR2GithubBackupPayload,
+): Promise<InitR2GithubBackupResult> {
+  if (!isTauriRuntime()) {
+    return {
+      info: structuredClone(DEFAULT_VAULT_INFO),
+      result: {
+        deleted_r2_objects: 0,
+        seeded_r2_objects: 0,
+        repo_was_empty: true,
+        workflow_committed: true,
+        secrets_uploaded: true,
+        secrets_warning: null,
+      },
+    };
+  }
+  return invoke<InitR2GithubBackupResult>("init_r2_github_backup", {
+    githubRepo: payload.githubRepo,
+    githubBranch: payload.githubBranch ?? null,
+    githubToken: payload.githubToken ?? null,
+    frequency: payload.frequency,
+    hour: payload.hour,
+    weekday: payload.weekday,
+    day: payload.day,
+    tzOffsetMin: payload.tzOffsetMin,
+    confirmedWipe: payload.confirmedWipe,
+  });
+}
+
+export async function updateR2GithubBackupSchedule(payload: {
+  frequency: "daily" | "weekly" | "monthly" | string;
+  hour: number;
+  weekday: number;
+  day: number;
+  tzOffsetMin: number;
+  githubToken?: string | null;
+}): Promise<UpdateR2BackupResult> {
+  if (!isTauriRuntime()) {
+    return {
+      info: structuredClone(DEFAULT_VAULT_INFO),
+      secrets_uploaded: true,
+      secrets_warning: null,
+    };
+  }
+  return invoke<UpdateR2BackupResult>("update_r2_github_backup_schedule", {
+    frequency: payload.frequency,
+    hour: payload.hour,
+    weekday: payload.weekday,
+    day: payload.day,
+    tzOffsetMin: payload.tzOffsetMin,
+    githubToken: payload.githubToken ?? null,
+  });
+}
+
+export async function disableR2GithubBackup(): Promise<VaultInfo> {
+  if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
+  return invoke<VaultInfo>("disable_r2_github_backup");
+}
+
+export async function triggerR2GithubBackupNow(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("trigger_r2_github_backup_now");
 }
 
 export async function updateVaultSyncSettings(payload: {

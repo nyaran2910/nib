@@ -56,9 +56,9 @@ Nib を個人利用から一般公開（OSS 配布 / macOS 直配布 / App Store
 
 - [ ] 初回セットアップのデフォルト選択を `Local` / `iCloud Drive` に変更（GitHub はオプション連携へ）
 - [ ] UI・README・ストア説明で GitHub との非公式連携であることを明記（公式ロゴ不使用を維持）
-- [ ] iOS GitHub API 同期に ETag（`If-None-Match`）と `last_sync_sha` 早期リターンを実装
+- [x] iOS GitHub API 同期に ETag（`If-None-Match`）と `last_sync_sha` 早期リターンを実装
 - [ ] 自動同期のデフォルト間隔を見直し（例: 15〜30 分、または変更ベース同期）
-- [ ] 大容量ファイルの同期ガード（上限警告 / `.gitignore` 案内 / R2 推奨）を実装
+- [x] 大容量ファイルの同期ガード（上限警告 / `.gitignore` 案内 / R2 推奨）を実装
 - [ ] PAT / トークンの保存先を `credentials.json` から OS Keychain へ移行
 - [ ] （推奨）GitHub OAuth / GitHub App 認証に対応
 - [ ] プライバシーポリシー作成（GitHub / Cloudflare R2 へのデータ送信を明記）

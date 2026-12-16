@@ -10,9 +10,16 @@ use crate::core::git_sync::{
 use crate::core::git_sync::{setup_desktop_github_vault, sync_desktop_git_vault};
 #[cfg(mobile)]
 use crate::core::git_sync::sync_with_api;
+use crate::core::r2_sync::{
+    init_r2_from_github_and_install_workflow, normalize_r2_prefix, sync_r2_vault,
+    trigger_r2_backup_workflow, update_r2_backup_workflow, GitHubBackupInitResult,
+    R2BackupSchedule,
+};
 #[cfg(desktop)]
 use crate::core::repo::local;
+use crate::providers::storage::R2StorageProvider;
 use crate::state::AppState;
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -27,12 +34,28 @@ pub struct VaultInfo {
     pub icloud_available: bool,
     pub has_github_token: bool,
     pub github_token_preview: Option<String>,
+    pub has_r2_credentials: bool,
+    pub r2_access_key_id_preview: Option<String>,
+    pub has_r2_secret_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetupVaultResult {
     pub info: VaultInfo,
     pub sync_result: Option<SyncResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InitR2GithubBackupResult {
+    pub info: VaultInfo,
+    pub result: GitHubBackupInitResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateR2BackupResult {
+    pub info: VaultInfo,
+    pub secrets_uploaded: bool,
+    pub secrets_warning: Option<String>,
 }
 
 fn build_vault_info(vault: VaultSyncState) -> VaultInfo {
@@ -47,7 +70,22 @@ fn build_vault_info(vault: VaultSyncState) -> VaultInfo {
         icloud_available: icloud_dir.is_some(),
         has_github_token: status.has_github_token,
         github_token_preview: status.github_token_preview,
+        has_r2_credentials: status.has_access_key_id && status.has_secret_access_key,
+        r2_access_key_id_preview: status.access_key_id_preview,
+        has_r2_secret_key: status.has_secret_access_key,
     }
+}
+
+fn r2_provider_from_vault(vault: &VaultSyncState) -> Result<R2StorageProvider, String> {
+    let creds = load_storage_credentials();
+    R2StorageProvider::from_vault_params(
+        vault.r2_account_id.as_deref(),
+        vault.r2_endpoint.as_deref(),
+        vault.r2_bucket.as_deref(),
+        None,
+        &creds,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -82,31 +120,51 @@ pub async fn setup_vault(
     github_repo: Option<String>,
     github_branch: Option<String>,
     github_token: Option<String>,
+    r2_account_id: Option<String>,
+    r2_bucket: Option<String>,
+    r2_endpoint: Option<String>,
+    r2_prefix: Option<String>,
+    r2_access_key_id: Option<String>,
+    r2_secret_access_key: Option<String>,
     sync_interval_min: Option<u32>,
     sync_on_startup: Option<bool>,
     commit_message_template: Option<String>,
 ) -> Result<SetupVaultResult, String> {
     let mode_norm = match mode.trim().to_lowercase().as_str() {
         "github" | "git" => "github".to_string(),
+        "r2" | "cloudflare-r2" | "cloudflare_r2" => "r2".to_string(),
         "icloud" => "icloud".to_string(),
         "local" => "local".to_string(),
         other => return Err(format!("Unsupported vault mode: {other}")),
     };
 
-    // Persist GitHub token strictly in device-local credentials.json if provided
-    if let Some(tok) = github_token.as_deref() {
-        let trimmed = tok.trim();
-        if !trimmed.is_empty() {
-            let mut creds = load_storage_credentials();
-            creds.github_token = Some(trimmed.to_string());
-            save_storage_credentials(&creds)?;
+    // Persist tokens & R2 keys strictly in device-local credentials.json (`0600`)
+    if github_token.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || r2_access_key_id.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || r2_secret_access_key.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+    {
+        let mut creds = load_storage_credentials();
+        if let Some(tok) = github_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            creds.github_token = Some(tok.to_string());
         }
+        if let Some(ak) = r2_access_key_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            creds.r2_access_key_id = Some(ak.to_string());
+        }
+        if let Some(sk) = r2_secret_access_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            creds.r2_secret_access_key = Some(sk.to_string());
+        }
+        save_storage_credentials(&creds)?;
     }
 
     let prev_vault = state
         .local_state
         .read()
         .map(|s| s.vault.clone())
+        .unwrap_or_default();
+    let storage_cfg = state
+        .config
+        .read()
+        .map(|c| c.storage.clone())
         .unwrap_or_default();
 
     let branch = github_branch
@@ -132,6 +190,7 @@ pub async fn setup_vault(
         .to_string();
 
     let mut parsed_repo: Option<(String, String)> = None;
+    let mut r2_setup: Option<(Option<String>, String, Option<String>, String)> = None;
     let target_dir: PathBuf = match mode_norm.as_str() {
         "local" => {
             let p = vault_path
@@ -152,7 +211,7 @@ pub async fn setup_vault(
                 .map(expand_tilde)
                 .or_else(default_icloud_vault_dir)
                 .ok_or_else(|| {
-                    "iCloud Drive is unavailable on this build (personal sideload profiles cannot enable the iCloud capability). Choose GitHub Sync or Local instead."
+                    "iCloud Drive is unavailable on this build (personal sideload profiles cannot enable the iCloud capability). Choose GitHub Sync, Cloudflare R2, or Local instead."
                         .to_string()
                 })?;
             fs::create_dir_all(&p)
@@ -175,6 +234,54 @@ pub async fn setup_vault(
             parsed_repo = Some((owner, repo));
             dir
         }
+        "r2" => {
+            let account_id = r2_account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| prev_vault.r2_account_id.clone())
+                .or_else(|| storage_cfg.r2_account_id.clone());
+            let endpoint = r2_endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| prev_vault.r2_endpoint.clone())
+                .or_else(|| storage_cfg.r2_endpoint.clone());
+            let bucket = r2_bucket
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| prev_vault.r2_bucket.clone())
+                .or_else(|| storage_cfg.r2_bucket.clone())
+                .ok_or_else(|| "Cloudflare R2 bucket is required.".to_string())?;
+            let raw_prefix = r2_prefix
+                .as_deref()
+                .map(normalize_r2_prefix)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let prev = normalize_r2_prefix(&prev_vault.r2_prefix);
+                    if prev.is_empty() {
+                        "vault".to_string()
+                    } else {
+                        prev
+                    }
+                });
+            let safe_dir_name: String = bucket
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+                .collect();
+            let dir = vault_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(expand_tilde)
+                .unwrap_or_else(|| default_local_vault_dir().join(safe_dir_name));
+            r2_setup = Some((account_id, bucket, endpoint, raw_prefix));
+            dir
+        }
         _ => unreachable!(),
     };
 
@@ -192,11 +299,13 @@ pub async fn setup_vault(
     if let Some((owner, repo)) = parsed_repo {
         let normalized_repo = format!("{owner}/{repo}");
         // What was synced before only says something about the same folder and repository
-        let same_pair = next_vault.github_repo.as_deref() == Some(normalized_repo.as_str())
+        let same_pair = prev_vault.mode == "github"
+            && next_vault.github_repo.as_deref() == Some(normalized_repo.as_str())
             && prev_vault.vault_path == next_vault.vault_path;
         if !same_pair {
             next_vault.synced_blobs.clear();
             next_vault.last_sync_sha = None;
+            next_vault.last_ref_etag = None;
         }
         next_vault.github_repo = Some(normalized_repo);
 
@@ -233,6 +342,8 @@ pub async fn setup_vault(
             token.as_deref(),
             &commit_msg,
             &next_vault.synced_blobs,
+            next_vault.last_sync_sha.as_deref(),
+            next_vault.last_ref_etag.as_deref(),
         )
         .await?;
 
@@ -240,6 +351,43 @@ pub async fn setup_vault(
             next_vault.synced_blobs = blobs;
         }
         next_vault.last_sync_sha = res.head_sha.clone();
+        next_vault.last_ref_etag = res.ref_etag.clone();
+        next_vault.last_synced_at = Some(res.synced_at.clone());
+        sync_result = Some(res);
+    } else if let Some((account_id, bucket, endpoint, prefix)) = r2_setup {
+        let same_target = prev_vault.mode == "r2"
+            && prev_vault.r2_bucket.as_deref() == Some(bucket.as_str())
+            && normalize_r2_prefix(&prev_vault.r2_prefix) == prefix
+            && prev_vault.vault_path == next_vault.vault_path;
+        if !same_target {
+            next_vault.synced_blobs.clear();
+            next_vault.last_sync_sha = None;
+            next_vault.last_ref_etag = None;
+        }
+        if prev_vault.r2_bucket.as_deref() != Some(bucket.as_str())
+            || normalize_r2_prefix(&prev_vault.r2_prefix) != prefix
+        {
+            next_vault.r2_github_initialized = false;
+            next_vault.r2_github_backup_enabled = false;
+        }
+        next_vault.r2_account_id = account_id;
+        next_vault.r2_bucket = Some(bucket);
+        next_vault.r2_endpoint = endpoint;
+        next_vault.r2_prefix = prefix;
+
+        let r2 = r2_provider_from_vault(&next_vault)?;
+        r2.test_connection().await.map_err(|e| e.to_string())?;
+        let res = sync_r2_vault(
+            &r2,
+            &next_vault.r2_prefix,
+            &target_dir,
+            &next_vault.synced_blobs,
+        )
+        .await?;
+
+        if let Some(blobs) = res.updated_blobs.clone() {
+            next_vault.synced_blobs = blobs;
+        }
         next_vault.last_synced_at = Some(res.synced_at.clone());
         sync_result = Some(res);
     }
@@ -378,6 +526,24 @@ async fn sync_locked(
     commit_msg: &str,
 ) -> Result<SyncResult, String> {
     let vault = vault_state(state);
+    if vault.mode == "r2" && vault.initialized {
+        let dir = vault
+            .vault_path
+            .as_deref()
+            .map(expand_tilde)
+            .ok_or_else(|| "Vault folder is not configured.".to_string())?;
+        let r2 = r2_provider_from_vault(&vault)?;
+        let res = sync_r2_vault(&r2, &vault.r2_prefix, &dir, &vault.synced_blobs).await?;
+        update_vault(app, state, |v| {
+            if let Some(blobs) = res.updated_blobs.clone() {
+                v.synced_blobs = blobs;
+            }
+            v.last_synced_at = Some(res.synced_at.clone());
+        })?;
+        let _ = app.emit("vault:synced", res.clone());
+        return Ok(res);
+    }
+
     let token = load_storage_credentials().github_token;
 
     #[cfg(desktop)]
@@ -398,7 +564,20 @@ async fn sync_locked(
         let _ = target_dir;
         let (dir, api) = github_vault(&vault)?;
         let (branch, synced) = (&vault.github_branch, &vault.synced_blobs);
-        (sync_with_api(&api, &dir, branch, token.as_deref(), commit_msg, synced).await?, true)
+        (
+            sync_with_api(
+                &api,
+                &dir,
+                branch,
+                token.as_deref(),
+                commit_msg,
+                synced,
+                vault.last_sync_sha.as_deref(),
+                vault.last_ref_etag.as_deref(),
+            )
+            .await?,
+            true,
+        )
     };
 
     if is_vault_target {
@@ -407,6 +586,7 @@ async fn sync_locked(
                 vault.synced_blobs = blobs;
             }
             vault.last_sync_sha = res.head_sha.clone();
+            vault.last_ref_etag = res.ref_etag.clone();
             vault.last_synced_at = Some(res.synced_at.clone());
         })?;
     }
@@ -454,7 +634,10 @@ pub async fn switch_branch(
             .await
             .map_err(|e| format!("Git task failed: {e}"))??;
         if is_vault(&vault, &dir) {
-            update_vault(&app, &state, |vault| vault.github_branch = name)?;
+            update_vault(&app, &state, |vault| {
+            vault.github_branch = name;
+            vault.last_ref_etag = None;
+        })?;
         }
         sync_locked(&app, &state, target_dir, &message).await
     }
@@ -471,7 +654,231 @@ pub async fn switch_branch(
         }
         // From here on there is no way back: after a sync that stopped halfway, the old branch
         // would take the new one's notes for edits. The next sync finishes it.
-        update_vault(&app, &state, |vault| vault.github_branch = name)?;
+        update_vault(&app, &state, |vault| {
+            vault.github_branch = name;
+            vault.last_ref_etag = None;
+        })?;
         sync_locked(&app, &state, target_dir, &message).await
     }
+}
+
+#[tauri::command]
+pub async fn init_r2_github_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    github_repo: String,
+    github_branch: Option<String>,
+    github_token: Option<String>,
+    frequency: String,
+    hour: u8,
+    weekday: u8,
+    day: u8,
+    tz_offset_min: i32,
+    confirmed_wipe: bool,
+) -> Result<InitR2GithubBackupResult, String> {
+    if !confirmed_wipe {
+        return Err(
+            "Explicit confirmation is required: linking GitHub deletes existing R2 data and initializes R2 from GitHub."
+                .to_string(),
+        );
+    }
+    let _turn = REPO_LOCK.lock().await;
+    let vault = vault_state(&state);
+    if vault.mode != "r2" || !vault.initialized {
+        return Err("Configure Cloudflare R2 vault sync before linking GitHub backup.".to_string());
+    }
+
+    if let Some(tok) = github_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut creds = load_storage_credentials();
+        creds.github_token = Some(tok.to_string());
+        save_storage_credentials(&creds)?;
+    }
+
+    let creds = load_storage_credentials();
+    let token = creds
+        .github_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "GitHub Personal Access Token is required.".to_string())?
+        .to_string();
+
+    let (owner, repo) = parse_github_repo(&github_repo)?;
+    let normalized_repo = format!("{owner}/{repo}");
+    let branch = github_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    let vault_dir = vault
+        .vault_path
+        .as_deref()
+        .map(expand_tilde)
+        .ok_or_else(|| "Vault folder is not configured.".to_string())?;
+    let r2 = r2_provider_from_vault(&vault)?;
+    let schedule = R2BackupSchedule {
+        frequency: frequency.trim().to_ascii_lowercase(),
+        hour,
+        weekday,
+        day,
+        tz_offset_min,
+    };
+
+    let init_res = init_r2_from_github_and_install_workflow(
+        &format!("https://api.github.com/repos/{owner}/{repo}"),
+        &branch,
+        &token,
+        &r2,
+        &vault.r2_prefix,
+        &vault_dir,
+        &schedule,
+    )
+    .await?;
+
+    let now_iso = Utc::now().to_rfc3339();
+    update_vault(&app, &state, |v| {
+        v.r2_github_backup_enabled = true;
+        v.r2_github_repo = Some(normalized_repo);
+        v.r2_github_branch = branch;
+        v.r2_backup_frequency = schedule.frequency.clone();
+        v.r2_backup_hour = schedule.hour;
+        v.r2_backup_weekday = schedule.weekday;
+        v.r2_backup_day = schedule.day;
+        v.r2_backup_tz_offset_min = schedule.tz_offset_min;
+        v.r2_github_initialized = true;
+        v.r2_github_secrets_configured = init_res.secrets_uploaded;
+        v.synced_blobs = init_res.updated_blobs.clone();
+        v.last_synced_at = Some(now_iso);
+    })?;
+
+    Ok(InitR2GithubBackupResult {
+        info: build_vault_info(vault_state(&state)),
+        result: init_res,
+    })
+}
+
+#[tauri::command]
+pub async fn update_r2_github_backup_schedule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    frequency: String,
+    hour: u8,
+    weekday: u8,
+    day: u8,
+    tz_offset_min: i32,
+    github_token: Option<String>,
+) -> Result<UpdateR2BackupResult, String> {
+    let _turn = REPO_LOCK.lock().await;
+    let vault = vault_state(&state);
+    if vault.mode != "r2" || !vault.initialized {
+        return Err("Cloudflare R2 vault sync is not active.".to_string());
+    }
+    if !vault.r2_github_initialized {
+        return Err("Initialize GitHub backup first before updating its schedule.".to_string());
+    }
+    let raw_repo = vault
+        .r2_github_repo
+        .as_deref()
+        .ok_or_else(|| "GitHub backup repository is not set.".to_string())?;
+    let (owner, repo) = parse_github_repo(raw_repo)?;
+    let branch = if vault.r2_github_branch.trim().is_empty() {
+        "main".to_string()
+    } else {
+        vault.r2_github_branch.clone()
+    };
+
+    if let Some(tok) = github_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut creds = load_storage_credentials();
+        creds.github_token = Some(tok.to_string());
+        save_storage_credentials(&creds)?;
+    }
+
+    let creds = load_storage_credentials();
+    let token = creds
+        .github_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "GitHub Personal Access Token is required.".to_string())?
+        .to_string();
+
+    let r2 = r2_provider_from_vault(&vault)?;
+    let schedule = R2BackupSchedule {
+        frequency: frequency.trim().to_ascii_lowercase(),
+        hour,
+        weekday,
+        day,
+        tz_offset_min,
+    };
+
+    let (secrets_uploaded, secrets_warning) = update_r2_backup_workflow(
+        &format!("https://api.github.com/repos/{owner}/{repo}"),
+        &branch,
+        &token,
+        &r2,
+        &vault.r2_prefix,
+        &schedule,
+    )
+    .await?;
+
+    update_vault(&app, &state, |v| {
+        v.r2_github_backup_enabled = true;
+        v.r2_backup_frequency = schedule.frequency.clone();
+        v.r2_backup_hour = schedule.hour;
+        v.r2_backup_weekday = schedule.weekday;
+        v.r2_backup_day = schedule.day;
+        v.r2_backup_tz_offset_min = schedule.tz_offset_min;
+        if secrets_uploaded {
+            v.r2_github_secrets_configured = true;
+        }
+    })?;
+
+    Ok(UpdateR2BackupResult {
+        info: build_vault_info(vault_state(&state)),
+        secrets_uploaded,
+        secrets_warning,
+    })
+}
+
+#[tauri::command]
+pub fn disable_r2_github_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VaultInfo, String> {
+    update_vault(&app, &state, |v| {
+        v.r2_github_backup_enabled = false;
+    })?;
+    Ok(build_vault_info(vault_state(&state)))
+}
+
+#[tauri::command]
+pub async fn trigger_r2_github_backup_now(state: State<'_, AppState>) -> Result<(), String> {
+    let vault = vault_state(&state);
+    if vault.mode != "r2" || !vault.r2_github_backup_enabled {
+        return Err("R2 GitHub backup is not enabled.".to_string());
+    }
+    let raw_repo = vault
+        .r2_github_repo
+        .as_deref()
+        .ok_or_else(|| "GitHub backup repository is not set.".to_string())?;
+    let (owner, repo) = parse_github_repo(raw_repo)?;
+    let branch = if vault.r2_github_branch.trim().is_empty() {
+        "main"
+    } else {
+        vault.r2_github_branch.as_str()
+    };
+    let creds = load_storage_credentials();
+    let token = creds
+        .github_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "GitHub Personal Access Token is required.".to_string())?;
+    trigger_r2_backup_workflow(
+        &format!("https://api.github.com/repos/{owner}/{repo}"),
+        branch,
+        token,
+    )
+    .await
 }

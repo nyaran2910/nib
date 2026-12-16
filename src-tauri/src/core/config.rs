@@ -313,7 +313,23 @@ pub struct FolderConfigOverride {
     pub archived: Option<bool>,
     pub editor: Option<EditorConfigOverride>,
     pub appearance: Option<AppearanceConfigOverride>,
+    pub storage: Option<StorageConfigOverride>,
     pub keybindings: Option<HashMap<String, String>>,
+}
+
+/// Portable, non-secret image storage settings stored in `<folder>/.nib/config.toml`.
+/// Credentials (Access Key / Secret Key) remain strictly device-local in `credentials.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StorageConfigOverride {
+    pub provider: Option<String>,
+    pub local_images_dir: Option<String>,
+    pub auto_convert_webp: Option<bool>,
+    pub webp_mode: Option<String>,
+    pub webp_quality: Option<u8>,
+    pub r2_account_id: Option<String>,
+    pub r2_bucket: Option<String>,
+    pub r2_endpoint: Option<String>,
+    pub r2_public_base_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -343,7 +359,7 @@ pub struct AppearanceConfigOverride {
 pub struct VaultSyncState {
     /// Whether initial vault setup has been completed on this device (used by mobile onboarding)
     pub initialized: bool,
-    /// "local" | "icloud" | "github"
+    /// "local" | "icloud" | "github" | "r2"
     pub mode: String,
     /// Base vault folder path on this device
     pub vault_path: Option<String>,
@@ -351,6 +367,34 @@ pub struct VaultSyncState {
     pub github_repo: Option<String>,
     /// Branch used for Git sync (default: "main")
     pub github_branch: String,
+    /// Cloudflare R2 Account ID when mode == "r2"
+    pub r2_account_id: Option<String>,
+    /// Cloudflare R2 bucket name when mode == "r2"
+    pub r2_bucket: Option<String>,
+    /// Optional custom Cloudflare R2 S3 endpoint when mode == "r2"
+    pub r2_endpoint: Option<String>,
+    /// Key prefix inside the R2 bucket for vault notes (default: "vault")
+    pub r2_prefix: String,
+    /// Optional scheduled GitHub Actions backup for R2 vaults
+    pub r2_github_backup_enabled: bool,
+    /// Normalized GitHub backup repository ("owner/repo") when R2 -> GitHub backup is enabled
+    pub r2_github_repo: Option<String>,
+    /// Branch in the backup repository (default: "main")
+    pub r2_github_branch: String,
+    /// Backup frequency: "daily" | "weekly" | "monthly"
+    pub r2_backup_frequency: String,
+    /// Local backup hour of day (0..=23)
+    pub r2_backup_hour: u8,
+    /// Day of week for weekly backups (0 = Sunday .. 6 = Saturday)
+    pub r2_backup_weekday: u8,
+    /// Day of month for monthly backups (1..=28)
+    pub r2_backup_day: u8,
+    /// Local timezone offset in minutes east of UTC (e.g. +540 for JST)
+    pub r2_backup_tz_offset_min: i32,
+    /// Whether R2 has been destructively initialized from the linked GitHub repo
+    pub r2_github_initialized: bool,
+    /// Whether GitHub Actions secrets were uploaded for automated R2 backup
+    pub r2_github_secrets_configured: bool,
     /// Auto-sync interval in minutes while app is open (default: 5; 0 disables timer)
     pub sync_interval_min: u32,
     /// Automatically sync on app launch / foreground return (default: true)
@@ -359,9 +403,11 @@ pub struct VaultSyncState {
     pub commit_message_template: String,
     /// Last synced commit SHA (for status display & iOS GitHub API delta sync)
     pub last_sync_sha: Option<String>,
+    /// Cached ETag for `GET /git/ref/heads/<branch>` so unchanged syncs return 304 without cost
+    pub last_ref_etag: Option<String>,
     /// Last synced RFC3339 timestamp
     pub last_synced_at: Option<String>,
-    /// Last synced blob SHAs (relative path -> git blob sha1) for 3-way conflict detection
+    /// Last synced blob hashes (git sha1 for GitHub, md5 hex for R2) for 3-way conflict detection
     pub synced_blobs: HashMap<String, String>,
 }
 
@@ -373,10 +419,25 @@ impl Default for VaultSyncState {
             vault_path: None,
             github_repo: None,
             github_branch: "main".to_string(),
+            r2_account_id: None,
+            r2_bucket: None,
+            r2_endpoint: None,
+            r2_prefix: "vault".to_string(),
+            r2_github_backup_enabled: false,
+            r2_github_repo: None,
+            r2_github_branch: "main".to_string(),
+            r2_backup_frequency: "daily".to_string(),
+            r2_backup_hour: 3,
+            r2_backup_weekday: 0,
+            r2_backup_day: 1,
+            r2_backup_tz_offset_min: 540,
+            r2_github_initialized: false,
+            r2_github_secrets_configured: false,
             sync_interval_min: 5,
             sync_on_startup: true,
             commit_message_template: "sync: {{date}} ({{device}})".to_string(),
             last_sync_sha: None,
+            last_ref_etag: None,
             last_synced_at: None,
             synced_blobs: HashMap::new(),
         }
@@ -972,11 +1033,95 @@ fn apply_override(base: &mut AppConfig, ov: FolderConfigOverride) {
             base.appearance.sidebar_width = v;
         }
     }
+    if let Some(st) = ov.storage {
+        if let Some(v) = st.provider {
+            base.storage.provider = if v == "local" { "local_folder".into() } else { v };
+        }
+        if let Some(v) = st.local_images_dir {
+            base.storage.local_images_dir = v;
+        }
+        if let Some(v) = st.auto_convert_webp {
+            base.storage.auto_convert_webp = v;
+        }
+        if let Some(v) = st.webp_mode {
+            base.storage.webp_mode = v;
+        }
+        if let Some(v) = st.webp_quality {
+            base.storage.webp_quality = v;
+        }
+        if let Some(v) = st.r2_account_id {
+            base.storage.r2_account_id = (!v.trim().is_empty()).then_some(v);
+        }
+        if let Some(v) = st.r2_bucket {
+            base.storage.r2_bucket = (!v.trim().is_empty()).then_some(v);
+        }
+        if let Some(v) = st.r2_endpoint {
+            base.storage.r2_endpoint = (!v.trim().is_empty()).then_some(v);
+        }
+        if let Some(v) = st.r2_public_base_url {
+            base.storage.r2_public_base_url = (!v.trim().is_empty()).then_some(v);
+        }
+    }
     if let Some(kb) = ov.keybindings {
         for (k, v) in kb {
             base.keymap.bindings.insert(k, KeyOverride::from_legacy(&v));
         }
     }
+}
+
+/// Saves non-secret `[storage]` settings into `<vault_dir>/.nib/config.toml`, preserving
+/// existing comments and keys (such as `archived = true`). Never writes API keys or tokens.
+pub fn save_vault_storage_config(vault_dir: &Path, storage: &StorageConfig) -> Result<(), String> {
+    if !vault_dir.is_dir() {
+        return Err(format!("Not a folder: {}", vault_dir.display()));
+    }
+    let file = folder_config_file(vault_dir);
+    let raw = match fs::read_to_string(&file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Failed to read {}: {e}", file.display())),
+    };
+    let mut doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("Failed to parse {}: {e}", file.display()))?;
+
+    let storage_item = doc
+        .entry("storage")
+        .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+    let table = storage_item
+        .as_table_mut()
+        .ok_or_else(|| "Invalid [storage] section in .nib/config.toml".to_string())?;
+
+    table.insert("provider", toml_edit::value(storage.provider.as_str()));
+    table.insert(
+        "local_images_dir",
+        toml_edit::value(storage.local_images_dir.as_str()),
+    );
+    table.insert("auto_convert_webp", toml_edit::value(storage.auto_convert_webp));
+    table.insert("webp_mode", toml_edit::value(storage.webp_mode.as_str()));
+    table.insert("webp_quality", toml_edit::value(storage.webp_quality as i64));
+
+    for (key, val) in [
+        ("r2_account_id", &storage.r2_account_id),
+        ("r2_bucket", &storage.r2_bucket),
+        ("r2_endpoint", &storage.r2_endpoint),
+        ("r2_public_base_url", &storage.r2_public_base_url),
+    ] {
+        match val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(v) => {
+                table.insert(key, toml_edit::value(v));
+            }
+            None => {
+                table.remove(key);
+            }
+        }
+    }
+
+    if let Some(nib) = file.parent() {
+        fs::create_dir_all(nib).map_err(|e| format!("Failed to create .nib folder: {e}"))?;
+    }
+    fs::write(&file, doc.to_string())
+        .map_err(|e| format!("Failed to write {}: {e}", file.display()))
 }
 
 #[cfg(test)]
@@ -1201,5 +1346,43 @@ mod tests {
         assert!(status.has_github_token);
         assert_eq!(status.access_key_id_preview.as_deref(), Some("abcd••••wxyz"));
         assert_eq!(status.github_token_preview.as_deref(), Some("gith••••abcd"));
+    }
+
+    #[test]
+    fn vault_storage_override_roundtrips_without_secrets_and_keeps_comments() {
+        let dir = std::env::temp_dir().join(format!("nib-vault-cfg-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join(".nib")).unwrap();
+        fs::write(
+            dir.join(".nib/config.toml"),
+            "# Shared vault settings\narchived = true\n",
+        )
+        .unwrap();
+
+        let mut storage = StorageConfig::default();
+        storage.provider = "r2".into();
+        storage.r2_account_id = Some("acct123".into());
+        storage.r2_bucket = Some("nib-imgs".into());
+        storage.r2_public_base_url = Some("https://img.example.com".into());
+
+        save_vault_storage_config(&dir, &storage).unwrap();
+        let saved = fs::read_to_string(dir.join(".nib/config.toml")).unwrap();
+        assert!(saved.contains("# Shared vault settings"));
+        assert!(saved.contains("archived = true"));
+        assert!(!saved.contains("access_key"));
+        assert!(!saved.contains("secret"));
+        assert!(!saved.contains("token"));
+
+        let ov: FolderConfigOverride = toml::from_str(&saved).unwrap();
+        let mut base = AppConfig::default();
+        apply_override(&mut base, ov);
+        assert_eq!(base.storage.provider, "r2");
+        assert_eq!(base.storage.r2_account_id.as_deref(), Some("acct123"));
+        assert_eq!(base.storage.r2_bucket.as_deref(), Some("nib-imgs"));
+        assert_eq!(
+            base.storage.r2_public_base_url.as_deref(),
+            Some("https://img.example.com")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

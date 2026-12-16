@@ -306,8 +306,8 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
 /* --- High-contrast Cursor & Selection (Standard + Vim Insert/Normal/Visual) --- */
 .nib-cm-host .cm-cursor,
 .nib-cm-host .cm-dropCursor {
-  border-left: 2px solid var(--nib-cursor) !important;
-  margin-left: -1px;
+  border-left: 1.5px solid var(--nib-cursor) !important;
+  margin-left: -0.75px;
 }
 
 .nib-cm-host .cm-editor.cm-focused .cm-fat-cursor {
@@ -320,6 +320,26 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   background: transparent !important;
   outline: 1.5px solid var(--nib-cursor) !important;
   border-radius: 2px;
+}
+
+.nib-cm-host .cm-fat-cursor.cm-fat-cursor-empty {
+  min-width: 1ch;
+}
+
+/* Keep Vim's block cursor layer out of .cm-scroller's CSS grid flow */
+.nib-cm-host .cm-scroller > .cm-vimCursorLayer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 151;
+}
+
+/* Avoid WebKit paint-culling 0x0 contain:size cursor layers after display:none toggles */
+.nib-cm-host .cm-scroller > .cm-cursorLayer {
+  width: 0;
+  height: 0;
+  overflow: visible;
+  contain: style;
 }
 
 .nib-cm-host .cm-selectionBackground,
@@ -521,16 +541,32 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   color: var(--nib-text-secondary);
 }
 
+.cm-rm-quote-line.cm-activeLine {
+  color: var(--nib-text);
+}
+
 .cm-rm-quote-line::before {
   content: "";
   position: absolute;
   left: -10px;
-  top: 2px;
-  bottom: 2px;
+  top: 0;
+  bottom: -1px;
   width: 3px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--nib-quote-bar);
   pointer-events: none;
+}
+
+.cm-rm-quote-start::before {
+  top: 2px;
+  border-top-left-radius: 2px;
+  border-top-right-radius: 2px;
+}
+
+.cm-rm-quote-end::before {
+  bottom: 2px;
+  border-bottom-left-radius: 2px;
+  border-bottom-right-radius: 2px;
 }
 
 .cm-rm-inline-code {

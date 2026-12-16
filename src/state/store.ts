@@ -28,15 +28,18 @@ import {
   createFolder,
   createNote,
   deleteNote,
+  disableR2GithubBackup,
   getConfig,
   getConfigPaths,
   getLocalState,
   getStorageCredentialsStatus,
   getVaultInfo,
   getWindowLaunchTarget,
+  initR2GithubBackup,
   isTauriRuntime,
   keepWindowState,
   listTrashedImages,
+  migrateLocalImagesToR2,
   movePaths,
   openInDefaultApp,
   openNewWindow,
@@ -56,7 +59,9 @@ import {
   syncVaultNow,
   takeIntents,
   takeWindowState,
+  triggerR2GithubBackupNow,
   unwatchDirectory,
+  updateR2GithubBackupSchedule,
   updateVaultSyncSettings,
   updateWindowState,
   writeNote,
@@ -64,7 +69,9 @@ import {
   type ConfigPathsInfo,
   type FileNode,
   type InheritedPanelLayout,
+  type InitR2GithubBackupPayload,
   type LineNumberMode,
+  type R2MigrationResult,
   type RenderMode,
   type SearchMode,
   type SetupVaultPayload,
@@ -676,6 +683,11 @@ export function createWindowStore() {
 
   const applyThemeTokens = (cfg: AppConfig) => {
     setLanguageSetting(cfg.language);
+    try {
+      localStorage.setItem("nib:theme", cfg.appearance.theme);
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
     const root = document.documentElement;
     if (cfg.appearance.theme === "light" || cfg.appearance.theme === "dark") {
       root.setAttribute("data-theme", cfg.appearance.theme);
@@ -2647,6 +2659,7 @@ export function createWindowStore() {
     try {
       const res = await setupVault(payload);
       setVaultInfo(res.info);
+      await refreshR2CredsStatus();
       if (res.info.state.vault_path) {
         await loadFolder(res.info.state.vault_path);
       }
@@ -2665,6 +2678,56 @@ export function createWindowStore() {
       setSyncMessage(translateError(err));
       throw err;
     }
+  };
+
+  const linkR2GithubBackup = async (payload: InitR2GithubBackupPayload) => {
+    setSyncStatus("syncing");
+    try {
+      await flushOpenNotes();
+      const res = await initR2GithubBackup(payload);
+      setVaultInfo(res.info);
+      if (res.info.state.vault_path) {
+        await loadFolder(res.info.state.vault_path);
+        await reconcileOpenNotes();
+      }
+      setSyncStatus("ok");
+      const msg = res.result.repo_was_empty
+        ? t("Initialized empty R2 vault from GitHub")
+        : t("Initialized R2 from GitHub ({count} files)", { count: res.result.seeded_r2_objects });
+      setSyncMessage(msg);
+      showToast(msg);
+      return res;
+    } catch (err) {
+      setSyncStatus("error");
+      setSyncMessage(translateError(err));
+      throw err;
+    }
+  };
+
+  const saveR2GithubBackupSchedule = async (payload: {
+    frequency: "daily" | "weekly" | "monthly" | string;
+    hour: number;
+    weekday: number;
+    day: number;
+    tzOffsetMin: number;
+    githubToken?: string | null;
+  }) => {
+    const res = await updateR2GithubBackupSchedule(payload);
+    setVaultInfo(res.info);
+    showToast(t("Backup schedule updated"));
+    return res;
+  };
+
+  const turnOffR2GithubBackup = async () => {
+    const info = await disableR2GithubBackup();
+    setVaultInfo(info);
+    showToast(t("GitHub backup disabled"));
+    return info;
+  };
+
+  const runR2GithubBackupNow = async () => {
+    await triggerR2GithubBackupNow();
+    showToast(t("GitHub Actions backup triggered"));
   };
 
   const saveVaultSyncSettings = async (payload: {
@@ -2727,7 +2790,10 @@ export function createWindowStore() {
         await refreshTree();
       }
 
-      if (!silent || res.conflicts.length > 0 || res.pulled > 0 || res.pushed > 0) {
+      if (res.warnings && res.warnings.length > 0) {
+        const suffix = res.warnings.length > 1 ? ` (+${res.warnings.length - 1})` : "";
+        showToast(`${translateError(res.warnings[0])}${suffix}`);
+      } else if (!silent || res.conflicts.length > 0 || res.pulled > 0 || res.pushed > 0) {
         showToast(describeSync(res));
       }
       return res;
@@ -2753,9 +2819,20 @@ export function createWindowStore() {
   };
 
   const purgeTrash = async () => {
-    const count = await purgeExpiredTrash();
+    const count = await purgeExpiredTrash(rootDir());
     await refreshTrashCount();
     showToast(count > 0 ? t("Deleted {count}", { count }) : t("Nothing to purge"));
+  };
+
+  const offloadLocalImagesToR2 = async (removeLocal = true): Promise<R2MigrationResult | null> => {
+    const dir = rootDir();
+    if (!dir) return null;
+    await flushOpenNotes();
+    const res = await migrateLocalImagesToR2(dir, removeLocal);
+    await refreshTree();
+    await reconcileOpenNotes();
+    await refreshTrashCount();
+    return res;
   };
 
   const refreshR2CredsStatus = async () => {
@@ -3064,7 +3141,11 @@ export function createWindowStore() {
       }
     }
 
-    if (vInfo.state.mode === "github" && vInfo.state.initialized && vInfo.state.sync_on_startup) {
+    if (
+      (vInfo.state.mode === "github" || vInfo.state.mode === "r2") &&
+      vInfo.state.initialized &&
+      vInfo.state.sync_on_startup
+    ) {
       void syncNow(true);
     }
     scheduleWindowStateSync();
@@ -3139,6 +3220,10 @@ export function createWindowStore() {
     runIntents,
     searchSeed,
     runVaultSetup,
+    linkR2GithubBackup,
+    saveR2GithubBackupSchedule,
+    turnOffR2GithubBackup,
+    runR2GithubBackupNow,
     saveVaultSyncSettings,
     clearGithubPat,
     syncStatus,
@@ -3234,6 +3319,7 @@ export function createWindowStore() {
     trashedCount,
     refreshTrashCount,
     purgeTrash,
+    offloadLocalImagesToR2,
     sidebarCreateMode,
     setSidebarCreateMode,
     vimMode,
@@ -3283,6 +3369,9 @@ export function createWindowStore() {
     flushOpenNotes,
     switchBranch: switchToBranch,
     gitSynced: () => vaultInfo().state.mode === "github" && vaultInfo().state.initialized,
+    cloudSynced: () =>
+      (vaultInfo().state.mode === "github" || vaultInfo().state.mode === "r2") &&
+      vaultInfo().state.initialized,
     noteCommands,
     toggleHiddenPath,
     deleteItem,

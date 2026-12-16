@@ -1,13 +1,29 @@
 use crate::core::config::{
-    credentials_status, load_storage_credentials, save_storage_credentials,
-    StorageCredentialsStatus,
+    credentials_status, load_effective_config, load_storage_credentials,
+    save_storage_credentials, save_vault_storage_config, StorageConfig, StorageCredentialsStatus,
 };
+use crate::core::r2_migrate::{LocalImageSummary, R2MigrationResult};
 use crate::providers::storage::{
     LocalCacheStorageProvider, R2StorageProvider, StorageProvider, UploadedAsset,
 };
 use crate::state::AppState;
 use base64::Engine;
+use std::collections::HashSet;
+use std::path::Path;
 use tauri::State;
+
+fn effective_storage_config(state: &AppState, folder_path: Option<&str>) -> StorageConfig {
+    if let Some(dir) = folder_path.filter(|s| !s.trim().is_empty()) {
+        if let Ok(cfg) = load_effective_config(Some(Path::new(dir))) {
+            return cfg.storage;
+        }
+    }
+    state
+        .config
+        .read()
+        .map(|c| c.storage.clone())
+        .unwrap_or_default()
+}
 
 #[tauri::command]
 pub fn get_storage_credentials_status() -> StorageCredentialsStatus {
@@ -75,11 +91,7 @@ pub async fn upload_pasted_image(
         .decode(data_base64.trim())
         .map_err(|e| format!("Invalid base64 image payload: {e}"))?;
 
-    let storage_cfg = state
-        .config
-        .read()
-        .map(|c| c.storage.clone())
-        .unwrap_or_default();
+    let storage_cfg = effective_storage_config(&state, root_dir.as_deref());
 
     if storage_cfg.provider == "r2" {
         let creds = load_storage_credentials();
@@ -186,10 +198,129 @@ pub fn list_trashed_images(state: State<'_, AppState>) -> Vec<crate::core::image
 }
 
 #[tauri::command]
-pub fn purge_expired_trash(state: State<'_, AppState>) -> usize {
-    state
+pub async fn purge_expired_trash(
+    state: State<'_, AppState>,
+    root_dir: Option<String>,
+) -> Result<usize, String> {
+    let expired = state
         .image_refs
         .lock()
-        .map(|mut refs| refs.purge_expired().len())
-        .unwrap_or(0)
+        .map(|refs| refs.expired_keys())
+        .unwrap_or_default();
+    if expired.is_empty() {
+        return Ok(0);
+    }
+
+    let storage_cfg = effective_storage_config(&state, root_dir.as_deref());
+    let creds = load_storage_credentials();
+    let r2 = R2StorageProvider::from_config(&storage_cfg, &creds).ok();
+    let cache_dir = crate::core::config::local_state_dir().join("media-cache");
+
+    let mut purged = HashSet::new();
+    for key in expired {
+        let p = std::path::PathBuf::from(&key);
+        if p.starts_with(&cache_dir) {
+            if !p.exists() || std::fs::remove_file(&p).is_ok() {
+                purged.insert(key);
+            }
+        } else if let Some(ref provider) = r2 {
+            if let Some(obj_key) = provider.key_from_url(&key) {
+                if provider.delete_object(&obj_key).await.is_ok() {
+                    purged.insert(key);
+                }
+            } else {
+                purged.insert(key);
+            }
+        } else {
+            purged.insert(key);
+        }
+    }
+
+    let removed = state
+        .image_refs
+        .lock()
+        .map(|mut refs| refs.remove_trash_keys(&purged))
+        .unwrap_or(0);
+    Ok(removed)
+}
+
+#[tauri::command]
+pub async fn test_r2_connection(
+    state: State<'_, AppState>,
+    root_dir: Option<String>,
+    account_id: Option<String>,
+    bucket: Option<String>,
+    endpoint: Option<String>,
+    access_key_id: Option<String>,
+    secret_access_key: Option<String>,
+) -> Result<String, String> {
+    let mut cfg = effective_storage_config(&state, root_dir.as_deref());
+    if let Some(v) = account_id.filter(|s| !s.trim().is_empty()) {
+        cfg.r2_account_id = Some(v.trim().to_string());
+    }
+    if let Some(v) = bucket.filter(|s| !s.trim().is_empty()) {
+        cfg.r2_bucket = Some(v.trim().to_string());
+    }
+    if let Some(v) = endpoint.filter(|s| !s.trim().is_empty()) {
+        cfg.r2_endpoint = Some(v.trim().to_string());
+    }
+
+    let mut creds = load_storage_credentials();
+    if let Some(v) = access_key_id.filter(|s| !s.trim().is_empty()) {
+        creds.r2_access_key_id = Some(v.trim().to_string());
+    }
+    if let Some(v) = secret_access_key.filter(|s| !s.trim().is_empty()) {
+        creds.r2_secret_access_key = Some(v.trim().to_string());
+    }
+
+    let r2 = R2StorageProvider::from_config(&cfg, &creds).map_err(|e| e.to_string())?;
+    r2.test_connection().await.map_err(|e| e.to_string())?;
+    Ok("Connected".to_string())
+}
+
+#[tauri::command]
+pub fn save_vault_storage_settings(
+    vault_dir: String,
+    storage: StorageConfig,
+) -> Result<(), String> {
+    save_vault_storage_config(Path::new(&vault_dir), &storage)
+}
+
+#[tauri::command]
+pub async fn scan_vault_local_images(vault_dir: String) -> Result<LocalImageSummary, String> {
+    tokio::task::spawn_blocking(move || {
+        crate::core::r2_migrate::scan_vault_local_images(Path::new(&vault_dir))
+    })
+    .await
+    .map_err(|e| format!("Failed to scan vault images: {e}"))?
+}
+
+#[tauri::command]
+pub async fn migrate_local_images_to_r2(
+    state: State<'_, AppState>,
+    vault_dir: String,
+    remove_local: Option<bool>,
+) -> Result<R2MigrationResult, String> {
+    let cfg = effective_storage_config(&state, Some(&vault_dir));
+    let creds = load_storage_credentials();
+    let r2 = R2StorageProvider::from_config(&cfg, &creds).map_err(|e| e.to_string())?;
+    let res = crate::core::r2_migrate::migrate_local_images_to_r2(
+        Path::new(&vault_dir),
+        &cfg,
+        &r2,
+        remove_local.unwrap_or(true),
+    )
+    .await?;
+
+    let retention = cfg.trash_retention_days;
+    for (path, content) in &res.updated_notes {
+        if let Ok(mut index) = state.search_index.write() {
+            index.upsert(path, content);
+        }
+        if let Ok(mut refs) = state.image_refs.lock() {
+            refs.update_document(path, content, retention);
+        }
+    }
+
+    Ok(res)
 }

@@ -1,4 +1,5 @@
 import {
+  Cloud,
   Command,
   CopyPlus,
   Folder,
@@ -108,23 +109,32 @@ export function StatusBar(props: { store: WindowStore }) {
         );
       case "sync":
         return (
-          <Show
-            when={
-              props.store.vaultInfo().state.mode === "github" &&
-              props.store.vaultInfo().state.initialized
-            }
-          >
+          <Show when={props.store.cloudSynced()}>
             <button
               class={`nib-status-sync-btn ${props.store.syncStatus() === "error" ? "is-error" : ""}`}
               title={
                 props.store.syncMessage() ??
-                hint(t("Sync {name}", { name: props.store.vaultInfo().state.github_repo ?? "GitHub" }), "nib:sync-now")
+                hint(
+                  t("Sync {name}", {
+                    name:
+                      props.store.vaultInfo().state.mode === "r2"
+                        ? props.store.vaultInfo().state.r2_bucket ?? "Cloudflare R2"
+                        : props.store.vaultInfo().state.github_repo ?? "GitHub",
+                  }),
+                  "nib:sync-now",
+                )
               }
               onClick={() => void props.store.syncNow(false)}
             >
               <Show
                 when={props.store.syncStatus() === "syncing"}
-                fallback={<GitBranch size={13} />}
+                fallback={
+                  props.store.vaultInfo().state.mode === "r2" ? (
+                    <Cloud size={13} />
+                  ) : (
+                    <GitBranch size={13} />
+                  )
+                }
               >
                 <RefreshCw size={13} class="nib-spin" />
               </Show>
