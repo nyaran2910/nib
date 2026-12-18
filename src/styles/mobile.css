@@ -32,8 +32,8 @@
 }
 
 .nib-round-btn.is-done {
-  background: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.16);
 }
 

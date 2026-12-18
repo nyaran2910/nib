@@ -11,8 +11,13 @@
     <script>
       try {
         var t = localStorage.getItem("nib:theme");
+        var auto = window.__NIB_THEME__;
         if (t === "dark" || t === "light") {
           document.documentElement.setAttribute("data-theme", t);
+        } else if (auto === "dark" || auto === "light") {
+          // "System": the app tells the new window which one that is right now
+          document.documentElement.setAttribute("data-theme", auto);
+          document.documentElement.setAttribute("data-theme-auto", "1");
         }
       } catch (e) {}
     </script>
@@ -23,24 +28,24 @@
       html,
       body {
         margin: 0;
-        background: #ffffff;
+        background: var(--nib-bg, #ffffff);
       }
       @media (prefers-color-scheme: dark) {
         html:not([data-theme="light"]),
         html:not([data-theme="light"]) body {
           color-scheme: dark;
-          background: #1e1e20;
+          background: var(--nib-bg, #1e1e20);
         }
       }
       html[data-theme="dark"],
       html[data-theme="dark"] body {
         color-scheme: dark;
-        background: #1e1e20;
+        background: var(--nib-bg, #1e1e20);
       }
       html[data-theme="light"],
       html[data-theme="light"] body {
         color-scheme: light;
-        background: #ffffff;
+        background: var(--nib-bg, #ffffff);
       }
     </style>
     <title>Nib</title>

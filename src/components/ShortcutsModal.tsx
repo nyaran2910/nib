@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { ScopedKeybinds } from "../keymap/KeymapSettings";
 import type { WindowStore } from "../state/store";
 import { createPresence } from "../utils/presence";
+import { matchesKeybinding } from "../utils/keybinds";
 
 /** All keys at a glance, global ones first and then each panel's and container's, editable in place. */
 export function ShortcutsModal(props: { store: WindowStore }) {
@@ -36,7 +37,9 @@ export function ShortcutsModal(props: { store: WindowStore }) {
           aria-label={t("Keyboard Shortcuts")}
           tabIndex={-1}
           onKeyDown={(e) => {
-            const again = (e.metaKey || e.ctrlKey) && e.code === "Slash";
+            // The key that opened the list closes it again, whatever it is bound to
+            const own = props.store.keymap.keyOf("nib:shortcuts");
+            const again = own !== "" && matchesKeybinding(e, own.split(" ")[0]);
             if (!again && props.store.keymap.actionFor("list", e) !== "close") return;
             e.preventDefault();
             close();

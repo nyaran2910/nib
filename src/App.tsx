@@ -24,6 +24,8 @@ import { DockPanel } from "./components/DockPanel";
 import { QuickPick } from "./components/QuickPick";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { PathPrompt } from "./components/PathPrompt";
+import { Onboarding } from "./components/Onboarding";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { StatusBar } from "./components/StatusBar";
 import { VaultSetupModal } from "./components/VaultSetupModal";
@@ -48,7 +50,6 @@ import {
   setMenuLanguage,
   unwatchDirectory,
   type AppConfig,
-  type VaultInfo,
 } from "./state/ipc";
 import { ARCHIVE_TAG } from "./state/noteCommands";
 import { createWindowStore, type PanelId } from "./state/store";
@@ -84,23 +85,43 @@ export function App() {
 
   createEffect(() => void setMenuLanguage(language()).catch(() => {}));
 
-  // Periodic vault auto-sync while app is open (default: every 5 minutes)
+  // Sync runs only while a window has a vault open at its root. GitHub: a full sync every few
+  // minutes. R2 (like Obsidian Sync): edits go out a few seconds after saving, and a cheap check
+  // for other devices' changes runs every r2_poll_sec while the window is in front.
   createEffect(() => {
-    const v = store.vaultInfo().state;
-    if (!v.initialized || (v.mode !== "github" && v.mode !== "r2")) return;
+    const info = store.vaultInfo();
+    const v = info.state;
+    if (!store.isVaultWindow()) return;
+    const timers: number[] = [];
     const minutes = v.sync_interval_min ?? 5;
-    if (minutes <= 0) return;
-    const ms = Math.max(1, minutes) * 60_000;
-    const timer = window.setInterval(() => {
-      void store.syncNow(true);
-    }, ms);
-    onCleanup(() => window.clearInterval(timer));
+    if (minutes > 0) timers.push(window.setInterval(() => void store.syncNow(true), minutes * 60_000));
+    // The desktop app watches R2 in the background and says when to pull ("vault:remote-changed");
+    // the phone checks while it is open
+    if (v.mode === "r2" && (v.r2_poll_sec ?? 3) > 0 && info.platform === "mobile") {
+      timers.push(
+        window.setInterval(() => {
+          if (document.visibilityState === "visible") void store.pollRemote();
+        }, Math.max(2, v.r2_poll_sec ?? 3) * 1000),
+      );
+    }
+    if (v.mode === "r2" && v.history_mode === "periodic") {
+      timers.push(window.setInterval(() => void store.historyTick(), Math.max(1, v.history_check_min) * 60_000));
+      void store.historyTick();
+    }
+    onCleanup(() => timers.forEach((id) => window.clearInterval(id)));
   });
 
   onMount(async () => {
     const disposeCommands = store.registerBuiltinCommands();
     const disposeHost = store.attachPluginHost();
-    await store.bootstrap().finally(() => setBooted(true));
+    // Transitions start a moment after the first paint, so nothing fades in from the default look
+    await store.bootstrap().finally(() => window.setTimeout(() => setBooted(true), 300));
+    store.publishCommands();
+    let publishTimer: number | undefined;
+    const unsubscribeCommands = pluginRegistry.onChange(() => {
+      window.clearTimeout(publishTimer);
+      publishTimer = window.setTimeout(() => store.publishCommands(), 500);
+    });
 
     const keys = createKeyDispatcher({
       rules: store.keymap.rulesAt,
@@ -122,12 +143,24 @@ export function App() {
       void store.refreshTree();
       void store.reconcileOpenNotes();
       const v = store.vaultInfo().state;
-      if (!v.initialized || (v.mode !== "github" && v.mode !== "r2") || !v.sync_on_startup) return;
+      if (!store.isVaultWindow() || !v.sync_on_startup) return;
+      if (v.mode === "r2") {
+        void store.pollRemote();
+        return;
+      }
       if (Date.now() - lastResumeSyncAt < 60_000) return;
       lastResumeSyncAt = Date.now();
       void store.syncNow(true);
     };
     document.addEventListener("visibilitychange", handleVisibilityResume);
+    // Coming back to the window checks R2 for other devices' changes at once
+    let lastFocusPoll = 0;
+    const handleFocusPoll = () => {
+      if (store.vaultInfo().state.mode !== "r2" || Date.now() - lastFocusPoll < 5_000) return;
+      lastFocusPoll = Date.now();
+      void store.pollRemote();
+    };
+    window.addEventListener("focus", handleFocusPoll);
 
     let fsRefreshTimer: number | undefined;
 
@@ -140,9 +173,11 @@ export function App() {
           pluginRegistry.emit("config:change", { config: effective });
         }
       }),
-      listenEvent<VaultInfo>("vault:updated", (info) => {
-        store.setVaultInfo(info);
+      listenEvent("plugins:updated", () => void plugins.refresh()),
+      listenEvent("vault:updated", () => {
+        void store.refreshVaultInfo();
       }),
+      listenEvent("vault:remote-changed", () => void store.pollRemote()),
       listenEvent<{ root: string; paths: string[] }>("fs:changed", (payload) => {
         // What a plugin stores is its own business, and telling it about that would never end
         const onlyPluginData = payload.paths.every((path) =>
@@ -154,12 +189,23 @@ export function App() {
             void store.refreshTree();
             void store.reconcileOpenNotes();
             void plugins.refresh();
+            // Edits made outside the app (the `nib` command, other editors) go out too
+            store.scheduleVaultPush();
           }, 250);
         }
       }),
       listenEvent("intents:pending", () => void store.runIntents()),
       listenEvent("menu:new-note", () => void store.createNewNote()),
       listenEvent("menu:open-folder", () => void store.openFolderPicker()),
+      listenEvent("menu:open-note", () => void store.openNotePicker()),
+      listenEvent("menu:open-vault", () => store.openVaultPicker()),
+      listenEvent("menu:shortcuts", () => store.openShortcuts()),
+      listenEvent<{ command: string }>("control:run", (payload) => {
+        void pluginRegistry.runCommand(payload.command, {
+          getEditorView: store.activeEditorView,
+          getActiveFilePath: store.activeFilePath,
+        });
+      }),
       listenEvent("menu:save", () => void store.saveActiveFile()),
       listenEvent("menu:settings", () => store.openSettings()),
       listenEvent("menu:command-palette", () => store.openCommandPalette()),
@@ -179,6 +225,9 @@ export function App() {
       window.removeEventListener("pointerdown", keys.cancel, true);
       window.removeEventListener("blur", keys.cancel);
       document.removeEventListener("visibilitychange", handleVisibilityResume);
+      window.removeEventListener("focus", handleFocusPoll);
+      unsubscribeCommands();
+      window.clearTimeout(publishTimer);
       if (fsRefreshTimer !== undefined) window.clearTimeout(fsRefreshTimer);
       const dir = store.rootDir();
       if (dir) void unwatchDirectory(dir);
@@ -413,6 +462,8 @@ export function App() {
       <SettingsModal store={store} plugins={plugins} />
       <ShortcutsModal store={store} />
       <VaultSetupModal store={store} />
+      <PathPrompt store={store} />
+      <Onboarding store={store} />
       <ContextMenu store={store} />
     </div>
   );

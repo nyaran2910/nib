@@ -63,7 +63,7 @@ pub fn plugins_dir(vault: &Path) -> PathBuf {
     vault.join(".nib").join("plugins")
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

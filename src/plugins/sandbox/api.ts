@@ -152,6 +152,7 @@ export function createPluginApi(store: WindowStore, manifest: PluginManifest, va
       const full = path(file);
       if ((await rereadNote(full)) !== null) throw new Error(`${String(file)} already exists`);
       await writeNote(full, String(text ?? ""), true);
+      store.scheduleVaultPush();
       await store.refreshTree();
     },
     "notes.open": (file, line) => store.openFile(path(file), typeof line === "number" ? line : null),

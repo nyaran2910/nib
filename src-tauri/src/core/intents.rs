@@ -114,10 +114,10 @@ pub fn handle(request: &str) -> (String, bool) {
 
 /// The vault this device opens.
 fn vault_root() -> Result<PathBuf, IntentError> {
-    let vault = load_local_state().vault;
-    let root = vault
-        .vault_path
-        .filter(|_| vault.initialized)
+    let state = load_local_state();
+    let root = state
+        .current()
+        .and_then(|v| v.vault_path.clone())
         .map(|p| expand_tilde(&p))
         .filter(|p| p.is_dir());
     root.ok_or_else(|| IntentError::new("no_vault", "Set up a vault in Nib first."))

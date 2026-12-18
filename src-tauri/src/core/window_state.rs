@@ -127,6 +127,20 @@ impl WindowStates {
         self.live.insert(label.to_string(), state);
     }
 
+    /// Each open window's folder, by window label.
+    pub fn roots(&self) -> Vec<(String, String)> {
+        self.live
+            .iter()
+            .filter_map(|(label, w)| w.root_dir.clone().map(|r| (label.clone(), r)))
+            .collect()
+    }
+
+    /// The window focused most recently.
+    #[cfg_attr(mobile, allow(dead_code))]
+    pub fn focused_label(&self) -> Option<String> {
+        self.focus.last().cloned()
+    }
+
     pub fn focused(&mut self, label: &str) {
         self.focus.retain(|known| known != label);
         self.focus.push(label.to_string());

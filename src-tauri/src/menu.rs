@@ -9,7 +9,10 @@ use tauri::{AppHandle, Manager, Wry};
 const ITEMS: &[(&str, &str, &str)] = &[
     ("new-note", "New Note", "新規ノート"),
     ("new-window", "New Window", "新規ウィンドウ"),
+    ("open-note", "Open Note…", "ノートを開く…"),
     ("open-folder", "Open Folder…", "フォルダを開く…"),
+    ("open-vault", "Open Vault…", "保管庫を開く…"),
+    ("shortcuts", "Keyboard Shortcuts", "キーボードショートカット"),
     ("save", "Save", "保存"),
     ("settings", "Settings…", "設定…"),
     ("command-palette", "Command Palette…", "コマンドパレット…"),
@@ -57,7 +60,9 @@ fn build(app: &AppHandle, ja: bool) -> tauri::Result<Menu<Wry>> {
         .item(&item("new-note")?)
         .item(&item("new-window")?)
         .separator()
+        .item(&item("open-note")?)
         .item(&item("open-folder")?)
+        .item(&item("open-vault")?)
         .separator()
         .item(&item("save")?)
         .build()?;
@@ -97,8 +102,12 @@ fn build(app: &AppHandle, ja: bool) -> tauri::Result<Menu<Wry>> {
         .item(&PredefinedMenuItem::maximize(app, Some(text("Zoom", "拡大/縮小")))?)
         .build()?;
 
+    let help_menu = SubmenuBuilder::new(app, text("Help", "ヘルプ"))
+        .item(&item("shortcuts")?)
+        .build()?;
+
     MenuBuilder::new(app)
-        .items(&[&app_menu, &file_menu, &edit_menu, &search_menu, &view_menu, &window_menu])
+        .items(&[&app_menu, &file_menu, &edit_menu, &search_menu, &view_menu, &window_menu, &help_menu])
         .build()
 }
 

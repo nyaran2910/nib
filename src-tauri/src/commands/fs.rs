@@ -373,6 +373,80 @@ pub fn suggest_directories(prefix: String) -> Vec<String> {
     matches.into_iter().map(|(_, path)| path).collect()
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PathSuggestion {
+    /// As the prompt shows it (`~/…` when typed that way), folders end with `/`
+    pub path: String,
+    /// The absolute path
+    pub full: String,
+    pub is_dir: bool,
+}
+
+/// Folders (and with `kind` "file" also Markdown notes) matching what was typed in the Open
+/// prompt. An empty prompt starts at the home folder, or at `/` when `base` is "root".
+#[tauri::command]
+pub fn suggest_paths(prefix: String, kind: String, base: String) -> Vec<PathSuggestion> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let home_str = home.to_string_lossy().to_string();
+    let typed = if prefix.trim().is_empty() {
+        if base == "root" { "/".to_string() } else { "~/".to_string() }
+    } else {
+        prefix.trim().to_string()
+    };
+    let use_tilde = typed.starts_with('~');
+    let mut expanded = expand_tilde(&typed);
+    if typed.contains("..") {
+        let mut normalized = PathBuf::new();
+        for comp in expanded.components() {
+            match comp {
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => normalized.push(other.as_os_str()),
+            }
+        }
+        expanded = normalized;
+    }
+    let (scan_dir, filter) = if typed.ends_with('/') && expanded.is_dir() {
+        (expanded, String::new())
+    } else {
+        let parent = expanded.parent().map(Path::to_path_buf).unwrap_or_else(|| home.clone());
+        let name = expanded.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        (parent, name)
+    };
+    let Ok(entries) = fs::read_dir(&scan_dir) else { return Vec::new() };
+    let want_files = kind == "file";
+    let mut out: Vec<(bool, PathSuggestion)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let p = entry.path();
+            let is_dir = p.is_dir();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') && !filter.starts_with('.') {
+                return None;
+            }
+            if !is_dir {
+                let lower = name.to_lowercase();
+                if !want_files || !(lower.ends_with(".md") || lower.ends_with(".markdown")) {
+                    return None;
+                }
+            }
+            let lower = name.to_lowercase();
+            if !filter.is_empty() && !lower.contains(&filter) {
+                return None;
+            }
+            let full = p.to_string_lossy().to_string();
+            let shown = if use_tilde && full.starts_with(&home_str) { format!("~{}", &full[home_str.len()..]) } else { full.clone() };
+            let path = if is_dir { format!("{shown}/") } else { shown };
+            Some((!filter.is_empty() && lower.starts_with(&filter), PathSuggestion { path, full, is_dir }))
+        })
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.to_lowercase().cmp(&b.1.path.to_lowercase())));
+    out.truncate(200);
+    out.into_iter().map(|(_, s)| s).collect()
+}
+
 #[tauri::command]
 pub fn unwatch_directory(state: State<'_, AppState>, root_path: String) {
     if let Ok(mut watchers) = state.watchers.lock() {

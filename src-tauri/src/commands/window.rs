@@ -122,6 +122,10 @@ pub fn spawn_window_with_options(
         builder = builder.theme(theme);
         if let Some(bg) = bg {
             builder = builder.background_color(bg);
+            // The page paints in the theme it will have: a new web view can report the light
+            // scheme for a moment, and controls with transitions then fade from white
+            let resolved = if bg.0 < 0x80 { "dark" } else { "light" };
+            builder = builder.initialization_script(format!("window.__NIB_THEME__ = \"{resolved}\";"));
         }
     }
 
@@ -139,9 +143,15 @@ pub fn spawn_window_with_options(
             .hidden_title(true);
     }
 
-    builder
+    let window = builder
         .build()
         .map_err(|e| format!("Failed to create window: {e}"))?;
+    // The window is made on the Space in front, so bringing it forward activates Nib there
+    // instead of switching to a Space where another Nib window is
+    #[cfg(desktop)]
+    let _ = window.set_focus();
+    #[cfg(mobile)]
+    let _ = window;
 
     Ok(label)
 }
@@ -152,18 +162,19 @@ pub fn get_window_launch_target(
     state: State<'_, AppState>,
 ) -> WindowLaunchTarget {
     let label = window.label().to_string();
+    if let Ok(mut taken) = state.main_target_taken.lock() {
+        *taken = true;
+    }
     if let Ok(targets) = state.window_targets.lock() {
         if let Some(target) = targets.get(&label) {
             return target.clone();
         }
     }
 
-    // Fallback to device-local vault path first, then global default_directory from config.toml
-    let vault_dir = state
-        .local_state
-        .read()
-        .ok()
-        .and_then(|s| s.vault.vault_path.clone())
+    // Fallback to the vault opened last, then global default_directory from config.toml
+    let vault_dir = crate::core::vault_ops::load_state()
+        .current()
+        .and_then(|v| v.vault_path.clone())
         .filter(|s| !s.trim().is_empty())
         .map(|raw| expand_tilde(&raw).to_string_lossy().to_string());
 
@@ -236,4 +247,81 @@ pub fn take_window_state(
         .lock()
         .map_err(|_| "Window state lock poisoned".to_string())?
         .take(only_kept)
+}
+
+/// Opens files and folders from Finder, `open -a Nib`, or the `nib` command: a folder becomes a
+/// window's root; a note opens in a window rooted at its folder. While the first window has not
+/// started yet, the first path goes to it instead of a new window.
+#[cfg(desktop)]
+pub fn open_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+    let state = app.state::<AppState>();
+    for path in paths {
+        let resolved = path.canonicalize().unwrap_or(path);
+        let target = if resolved.is_dir() {
+            WindowLaunchTarget {
+                root_dir: Some(resolved.to_string_lossy().to_string()),
+                from_command_line: true,
+                ..Default::default()
+            }
+        } else {
+            WindowLaunchTarget {
+                root_dir: resolved.parent().map(|p| p.to_string_lossy().to_string()),
+                file_path: Some(resolved.to_string_lossy().to_string()),
+                from_command_line: true,
+                ..Default::default()
+            }
+        };
+        let main_waiting = state.main_target_taken.lock().map(|t| !*t).unwrap_or(false)
+            && app.get_webview_window("main").is_some();
+        if main_waiting {
+            if let Ok(mut targets) = state.window_targets.lock() {
+                if !targets.contains_key("main") {
+                    targets.insert("main".to_string(), target);
+                    continue;
+                }
+            }
+        }
+        let _ = spawn_window_with_options(app, &state, target, None, None);
+    }
+}
+
+/// Links the `nib` command line into `~/.local/bin`. Returns the link.
+#[tauri::command]
+pub fn install_cli() -> Result<String, String> {
+    #[cfg(desktop)]
+    return crate::cli::install_link("~/.local/bin").map(|p| p.to_string_lossy().to_string());
+    #[cfg(mobile)]
+    Err("The command line is for the desktop app.".to_string())
+}
+
+/// Windows report the commands they know, for `nib commands`.
+#[tauri::command]
+pub fn report_commands(commands: Vec<serde_json::Value>) {
+    #[cfg(desktop)]
+    {
+        let list: Vec<crate::control::CommandInfo> =
+            commands.into_iter().filter_map(|c| serde_json::from_value(c).ok()).collect();
+        if let Ok(mut all) = crate::control::COMMANDS.lock() {
+            *all = list;
+        }
+    }
+    #[cfg(mobile)]
+    let _ = commands;
+}
+
+/// Whether Nib opens Markdown files, and which app does.
+#[tauri::command]
+pub fn markdown_default_app() -> (bool, Option<String>) {
+    #[cfg(target_os = "macos")]
+    return crate::default_app::markdown_default_app();
+    #[cfg(not(target_os = "macos"))]
+    (false, None)
+}
+
+#[tauri::command]
+pub fn make_nib_default_for_markdown() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return crate::default_app::make_nib_default_for_markdown();
+    #[cfg(not(target_os = "macos"))]
+    Err("Set the default app for .md files in the system settings.".to_string())
 }

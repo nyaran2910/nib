@@ -483,8 +483,8 @@ html[data-platform="mobile"] .nib-dock-inner {
 }
 
 .nib-drop-edge.is-hover .nib-drop-edge-pill {
-  background: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
   border-color: transparent;
   transform: scale(1.06);
 }
@@ -917,8 +917,8 @@ body.nib-resizing-row * {
 .nib-primary-btn {
   appearance: none;
   border: none;
-  background: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
   font-size: 12.5px;
   font-weight: 500;
   padding: 6px 13px;
@@ -1293,8 +1293,8 @@ body.nib-resizing-row * {
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
   flex-shrink: 0;
 }
 
@@ -1958,9 +1958,9 @@ body.nib-resizing-row * {
 }
 
 .nib-tag-chip.is-selected {
-  background: var(--nib-text);
-  border-color: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  border-color: transparent;
+  color: var(--nib-button-text);
 }
 
 .nib-tag-count {
@@ -2287,9 +2287,9 @@ body.nib-resizing-row * {
 }
 
 .nib-ext-chip.is-selected {
-  background: var(--nib-text);
-  color: var(--nib-bg);
-  border-color: var(--nib-text);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
+  border-color: transparent;
 }
 
 .nib-ext-add-row {
@@ -3497,8 +3497,8 @@ html[data-platform="mobile"] .nib-diff-body {
 }
 
 .nib-calendar-day.is-today > span:first-child {
-  background: var(--nib-text);
-  color: var(--nib-bg);
+  background: var(--nib-button-bg);
+  color: var(--nib-button-text);
   font-weight: 600;
 }
 
@@ -5049,4 +5049,125 @@ html[data-animations="off"] *::after {
 
 html[data-platform="mobile"] .nib-modal-drag-strip {
   display: none;
+}
+
+/* --- Vault settings, setup and the welcome guide --- */
+.nib-setting-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nib-setting-path {
+  font-family: var(--nib-font-mono);
+  font-size: 11.5px;
+  color: var(--nib-text-secondary);
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.nib-input-mono {
+  font-family: var(--nib-font-mono);
+  font-size: 12px;
+}
+
+.nib-setup-inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.nib-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--nib-surface-control);
+}
+
+.nib-segmented button {
+  flex: 1;
+  appearance: none;
+  -webkit-appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.nib-segmented button.is-on {
+  background: var(--nib-bg-elevated);
+  color: var(--nib-text);
+  font-weight: 500;
+}
+
+.nib-onboarding {
+  position: fixed;
+  top: calc(var(--nib-titlebar-height) + 6px);
+  left: 12px;
+  z-index: 90;
+  width: 300px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--nib-bg-elevated);
+  border: 1px solid var(--nib-border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  animation: nib-desktop-modal-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nib-onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.nib-onboarding-icon {
+  display: inline-flex;
+  color: var(--nib-text-secondary);
+}
+
+.nib-onboarding-title {
+  font-weight: 600;
+  color: var(--nib-text);
+  flex: 1;
+}
+
+.nib-onboarding-count {
+  font-size: 11px;
+  color: var(--nib-text-tertiary);
+}
+
+.nib-onboarding-body {
+  color: var(--nib-text-secondary);
+  line-height: 1.5;
+}
+
+.nib-onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nib-onboarding-spacer {
+  flex: 1;
+}
+
+.nib-onboarding .nib-secondary-btn,
+.nib-onboarding .nib-primary-btn {
+  padding: 4px 9px;
+  font-size: 12px;
 }

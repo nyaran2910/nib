@@ -17,6 +17,9 @@ pub struct SyncResult {
     pub deleted_local: usize,
     pub deleted_remote: usize,
     pub conflicts: Vec<String>,
+    /// Notes changed on both sides whose edits were combined (R2)
+    #[serde(default)]
+    pub merged: Vec<String>,
     pub head_sha: Option<String>,
     pub synced_at: String,
     pub message: String,
@@ -544,6 +547,7 @@ pub fn setup_desktop_github_vault(
                     deleted_local: 0,
                     deleted_remote: 0,
                     conflicts: Vec::new(),
+                    merged: Vec::new(),
                     head_sha,
                     synced_at: Utc::now().to_rfc3339(),
                     message: "Connected".to_string(),
@@ -895,6 +899,7 @@ pub fn sync_desktop_git_vault(
         deleted_local: 0,
         deleted_remote: 0,
         conflicts,
+        merged: Vec::new(),
         head_sha,
         synced_at: Utc::now().to_rfc3339(),
         message,
@@ -1231,6 +1236,7 @@ pub async fn sync_with_api(
                     deleted_local: 0,
                     deleted_remote: 0,
                     conflicts: Vec::new(),
+                    merged: Vec::new(),
                     head_sha: Some(sha.to_string()),
                     synced_at: Utc::now().to_rfc3339(),
                     message: "Up to date".to_string(),
@@ -1268,6 +1274,7 @@ pub async fn sync_with_api(
                 deleted_local: 0,
                 deleted_remote: 0,
                 conflicts: Vec::new(),
+                merged: Vec::new(),
                 head_sha: None,
                 synced_at: Utc::now().to_rfc3339(),
                 message: "Connected (empty repository)".to_string(),
@@ -1348,6 +1355,7 @@ pub async fn sync_with_api(
             deleted_local: 0,
             deleted_remote: 0,
             conflicts: Vec::new(),
+            merged: Vec::new(),
             head_sha: Some(remote_commit_sha),
             synced_at: Utc::now().to_rfc3339(),
             message: "Up to date".to_string(),
@@ -1594,6 +1602,7 @@ pub async fn sync_with_api(
         deleted_local,
         deleted_remote,
         conflicts,
+        merged: Vec::new(),
         head_sha: Some(final_sha),
         synced_at: Utc::now().to_rfc3339(),
         message,
@@ -1603,9 +1612,274 @@ pub async fn sync_with_api(
     })
 }
 
+/// What a history commit did.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryResult {
+    /// The branch head afterwards (`None` for an empty repository and vault)
+    pub sha: Option<String>,
+    pub added_or_changed: usize,
+    pub deleted: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Commits the vault folder as it is to `branch`, one way: the repository keeps the history, the
+/// folder is not changed. Files under `.github/` in the repository are left alone. Nothing is
+/// committed when nothing changed.
+pub async fn push_history_snapshot(
+    repo_api: &str,
+    vault_dir: &Path,
+    branch: &str,
+    token: &str,
+    message: &str,
+) -> Result<HistoryResult, String> {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+    use tokio::task::JoinSet;
+
+    if token.trim().is_empty() {
+        return Err("GitHub Personal Access Token is required to save history.".to_string());
+    }
+    let client = gh_client(Some(token))?;
+    let ref_url = format!("{repo_api}/git/ref/heads/{branch}");
+    let local = scan_local_blobs(vault_dir)?;
+    let mut warnings = Vec::new();
+    let too_big: Vec<String> = local
+        .keys()
+        .filter(|rel| {
+            fs::metadata(vault_dir.join(rel)).map(|m| m.len() > GITHUB_HARD_FILE_LIMIT_BYTES).unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    for rel in &too_big {
+        warnings.push(format!("{rel} is larger than 50 MB and is not kept in the history"));
+    }
+
+    let (mut status, mut head, mut err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+    if status == 404 || status == 409 {
+        if status == 404 {
+            check_missing_ref(&client, repo_api, branch).await?;
+        }
+        let mut paths: Vec<&String> = local.keys().filter(|p| !too_big.contains(p)).collect();
+        paths.sort();
+        let Some(first) = paths.first() else {
+            return Ok(HistoryResult { sha: None, added_or_changed: 0, deleted: 0, warnings });
+        };
+        // The Git Data API needs one commit first; the Contents API makes it
+        let bytes = fs::read(vault_dir.join(first)).map_err(|e| format!("Failed to read {first}: {e}"))?;
+        let mut put_url = reqwest::Url::parse(&format!("{repo_api}/contents"))
+            .map_err(|e| format!("Invalid repository address: {e}"))?;
+        if let Ok(mut segments) = put_url.path_segments_mut() {
+            segments.extend(first.split('/'));
+        }
+        let payload = serde_json::to_vec(&GhPutContentsReq {
+            message: message.to_string(),
+            content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            branch: branch.to_string(),
+        })
+        .map_err(|e| e.to_string())?;
+        let resp = client
+            .put(put_url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("GitHub network error: {e}"))?;
+        if !resp.status().is_success() {
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(format!("Failed to start the history repository: {txt}"));
+        }
+        (status, head, err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+    }
+    let head_sha = head
+        .ok_or_else(|| format!("Failed to read branch \"{branch}\" ({status}): {err}"))?
+        .object
+        .sha;
+
+    let commit_url = format!("{repo_api}/git/commits/{head_sha}");
+    let (c_status, commit, c_err) = gh_get_json::<GhCommitResponse>(&client, &commit_url).await?;
+    let base_tree = commit
+        .ok_or_else(|| format!("Failed to read commit ({c_status}): {c_err}"))?
+        .tree
+        .sha;
+    let tree_url = format!("{repo_api}/git/trees/{base_tree}?recursive=1");
+    let (t_status, tree, t_err) = gh_get_json::<GhTreeResponse>(&client, &tree_url).await?;
+    let tree = tree.ok_or_else(|| format!("Failed to read tree ({t_status}): {t_err}"))?;
+    if tree.truncated {
+        return Err("The history repository has too many files to compare.".to_string());
+    }
+    let remote: HashMap<String, String> = tree
+        .tree
+        .into_iter()
+        .filter(|e| e.entry_type == "blob" && !should_skip_rel_path(&e.path) && !e.path.starts_with(".github/"))
+        .map(|e| (e.path, e.sha))
+        .collect();
+
+    let mut uploads: Vec<String> = local
+        .iter()
+        .filter(|(rel, sha)| !too_big.contains(rel) && remote.get(*rel) != Some(*sha))
+        .map(|(rel, _)| rel.clone())
+        .collect();
+    uploads.sort();
+    let mut deletions: Vec<String> = remote.keys().filter(|rel| !local.contains_key(*rel)).cloned().collect();
+    deletions.sort();
+    if uploads.is_empty() && deletions.is_empty() {
+        return Ok(HistoryResult { sha: Some(head_sha), added_or_changed: 0, deleted: 0, warnings });
+    }
+
+    let sem = Arc::new(Semaphore::new(12));
+    let mut set = JoinSet::new();
+    let blob_url = format!("{repo_api}/git/blobs");
+    for rel in &uploads {
+        let (client, blob_url, rel, sem) = (client.clone(), blob_url.clone(), rel.clone(), Arc::clone(&sem));
+        let full = vault_dir.join(&rel);
+        set.spawn(async move {
+            let _permit = sem.acquire_owned().await.map_err(|e| format!("Upload semaphore error: {e}"))?;
+            let bytes = fs::read(&full).map_err(|e| format!("Failed to read {rel}: {e}"))?;
+            let created: GhShaObj = gh_post_json(
+                &client,
+                &blob_url,
+                &GhCreateBlobReq {
+                    content: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    encoding: "base64",
+                },
+            )
+            .await?;
+            Ok::<(String, String), String>((rel, created.sha))
+        });
+    }
+    let mut entries = Vec::with_capacity(uploads.len() + deletions.len());
+    while let Some(res) = set.join_next().await {
+        let (rel, sha) = res.map_err(|e| format!("Upload task failed: {e}"))??;
+        entries.push(GhCreateTreeEntry { path: rel, mode: "100644", entry_type: "blob", sha: Some(sha) });
+    }
+    for rel in &deletions {
+        entries.push(GhCreateTreeEntry { path: rel.clone(), mode: "100644", entry_type: "blob", sha: None });
+    }
+    let new_tree: GhShaObj = gh_post_json(
+        &client,
+        &format!("{repo_api}/git/trees"),
+        &GhCreateTreeReq { base_tree, tree: entries },
+    )
+    .await?;
+    let new_commit: GhShaObj = gh_post_json(
+        &client,
+        &format!("{repo_api}/git/commits"),
+        &GhCreateCommitReq { message: message.to_string(), tree: new_tree.sha, parents: vec![head_sha] },
+    )
+    .await?;
+    let payload = serde_json::to_vec(&GhUpdateRefReq { sha: new_commit.sha.clone(), force: false })
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .patch(format!("{repo_api}/git/refs/heads/{branch}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(payload)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub ref update failed: {e}"))?;
+    if !resp.status().is_success() {
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(format!("Failed to update the history branch: {txt}"));
+    }
+    Ok(HistoryResult {
+        sha: Some(new_commit.sha),
+        added_or_changed: uploads.len(),
+        deleted: deletions.len(),
+        warnings,
+    })
+}
+
+/// Desktop: a vault folder that is also a clone of the history repository follows the commit, so
+/// `git log` there shows it. Only the branch and index move; the notes are not touched.
+#[cfg(desktop)]
+pub fn follow_history_in_local_clone(vault_dir: &Path, branch: &str, token: Option<&str>) {
+    if !vault_dir.join(".git").exists() {
+        return;
+    }
+    let fetched = run_git(Some(vault_dir), &["fetch", "--quiet", "origin", branch], token);
+    if fetched.map(|o| o.status.success()).unwrap_or(false) {
+        let target = format!("origin/{branch}");
+        let _ = run_git(Some(vault_dir), &["reset", "--quiet", "--mixed", &target], None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_commits_the_folder_as_it_is_and_leaves_github_folder_alone() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let dir = std::env::temp_dir().join(format!("nib-history-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.md"), "new text\n").unwrap();
+        fs::write(dir.join("b.md"), "added\n").unwrap();
+        let unchanged_sha = git_blob_sha1(b"added\n");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}/repos/me/notes", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                let _ = reader.read_exact(&mut body);
+                let mut parts = line.split_whitespace();
+                let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                seen_bg.lock().unwrap().push((method.clone(), target.clone(), String::from_utf8_lossy(&body).to_string()));
+                let reply = if target.ends_with("/git/ref/heads/main") {
+                    r#"{"object":{"sha":"c1"}}"#.to_string()
+                } else if target.ends_with("/git/commits/c1") {
+                    r#"{"tree":{"sha":"t1"}}"#.to_string()
+                } else if target.contains("/git/trees/t1") {
+                    format!(
+                        r#"{{"tree":[{{"path":"a.md","type":"blob","sha":"old"}},{{"path":"b.md","type":"blob","sha":"{unchanged_sha}"}},{{"path":"gone.md","type":"blob","sha":"g"}},{{"path":".github/workflows/x.yml","type":"blob","sha":"w"}}],"truncated":false}}"#
+                    )
+                } else if target.ends_with("/git/blobs") {
+                    r#"{"sha":"newblob"}"#.to_string()
+                } else if target.ends_with("/git/trees") {
+                    r#"{"sha":"t2"}"#.to_string()
+                } else if target.ends_with("/git/commits") {
+                    r#"{"sha":"c2"}"#.to_string()
+                } else if method == "PATCH" {
+                    r#"{"object":{"sha":"c2"}}"#.to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+            }
+        });
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let res = rt.block_on(push_history_snapshot(&api, &dir, "main", "tok", "history: test")).unwrap();
+        assert_eq!(res.sha.as_deref(), Some("c2"));
+        assert_eq!(res.added_or_changed, 1);
+        assert_eq!(res.deleted, 1);
+        let seen = seen.lock().unwrap();
+        let tree = seen.iter().find(|(m, t, _)| m == "POST" && t.ends_with("/git/trees")).unwrap();
+        assert!(tree.2.contains("\"a.md\"") && tree.2.contains("\"gone.md\""));
+        assert!(!tree.2.contains("b.md") && !tree.2.contains(".github"));
+        assert!(seen.iter().any(|(m, t, b)| m == "PATCH" && t.ends_with("/git/refs/heads/main") && b.contains("c2")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_github_url_formats() {

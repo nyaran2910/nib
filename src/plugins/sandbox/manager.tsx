@@ -429,7 +429,7 @@ export function createPluginManager(store: WindowStore) {
     for (const id of [...running.keys()]) stop(id);
   });
 
-  return { plugins, included, failures, refresh, setAllowed, addIncluded, remove };
+  return { rootDir: store.rootDir, plugins, included, failures, refresh, setAllowed, addIncluded, remove };
 }
 
 export type PluginManager = ReturnType<typeof createPluginManager>;

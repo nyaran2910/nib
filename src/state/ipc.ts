@@ -26,6 +26,8 @@ export interface EditorConfig {
 }
 
 export interface AppearanceConfig {
+  light_theme: string;
+  dark_theme: string;
   theme: "system" | "light" | "dark" | string;
   sidebar_width: number;
   panel_resize_step: number;
@@ -141,6 +143,8 @@ export interface StorageCredentialsStatus {
 export type VaultMode = "local" | "icloud" | "github" | "r2";
 
 export interface VaultSyncState {
+  id: string;
+  name: string;
   initialized: boolean;
   mode: VaultMode | string;
   vault_path?: string | null;
@@ -150,16 +154,22 @@ export interface VaultSyncState {
   r2_bucket?: string | null;
   r2_endpoint?: string | null;
   r2_prefix: string;
-  r2_github_backup_enabled: boolean;
+  /** R2: seconds between cheap checks for other devices' changes (0: only on focus) */
+  r2_poll_sec: number;
+  /** R2: seconds of quiet after an edit before it is sent */
+  r2_push_delay_sec: number;
+  /** "merge" | "copy" */
+  conflict_mode: string;
+  /** R2 history in GitHub: "off" | "periodic" | "manual" */
+  history_mode: string;
   r2_github_repo?: string | null;
   r2_github_branch: string;
-  r2_backup_frequency: "daily" | "weekly" | "monthly" | string;
-  r2_backup_hour: number;
-  r2_backup_weekday: number;
-  r2_backup_day: number;
-  r2_backup_tz_offset_min: number;
   r2_github_initialized: boolean;
-  r2_github_secrets_configured: boolean;
+  history_check_min: number;
+  history_every_hours: number;
+  history_commit_template: string;
+  history_last_at?: string | null;
+  history_last_sha?: string | null;
   sync_interval_min: number;
   sync_on_startup: boolean;
   commit_message_template: string;
@@ -168,7 +178,11 @@ export interface VaultSyncState {
 }
 
 export interface VaultInfo {
+  /** The vault of this window (or the one asked for); `initialized` is false when there is none */
   state: VaultSyncState;
+  vaults: VaultSyncState[];
+  current_vault?: string | null;
+  onboarding_done: boolean;
   platform: "desktop" | "mobile" | string;
   suggested_local_path: string;
   suggested_icloud_path?: string | null;
@@ -180,24 +194,23 @@ export interface VaultInfo {
   has_r2_secret_key: boolean;
 }
 
-export interface GitHubBackupInitResult {
-  deleted_r2_objects: number;
-  seeded_r2_objects: number;
-  repo_was_empty: boolean;
-  workflow_committed: boolean;
-  secrets_uploaded: boolean;
-  secrets_warning?: string | null;
+export interface HistoryResult {
+  sha?: string | null;
+  added_or_changed: number;
+  deleted: number;
+  warnings: string[];
 }
 
-export interface InitR2GithubBackupResult {
-  info: VaultInfo;
-  result: GitHubBackupInitResult;
+export interface R2Address {
+  account_id?: string | null;
+  endpoint?: string | null;
+  bucket?: string | null;
 }
 
-export interface UpdateR2BackupResult {
-  info: VaultInfo;
-  secrets_uploaded: boolean;
-  secrets_warning?: string | null;
+export interface PathSuggestion {
+  path: string;
+  full: string;
+  is_dir: boolean;
 }
 
 export interface SyncResult {
@@ -206,6 +219,7 @@ export interface SyncResult {
   deleted_local: number;
   deleted_remote: number;
   conflicts: string[];
+  merged?: string[];
   head_sha?: string | null;
   synced_at: string;
   message: string;
@@ -236,6 +250,7 @@ export interface R2MigrationResult {
 export interface SetupVaultResult {
   info: VaultInfo;
   sync_result?: SyncResult | null;
+  seeded_from_history?: number | null;
 }
 
 export interface UploadedAsset {
@@ -266,6 +281,10 @@ export interface AppConfig {
    * window when the tab is empty, or always closes the window */
   last_tab_close: "keep" | "empty" | "always" | string;
   language: LanguageSetting;
+  /** How Open Note / Open Folder ask for a path: the prompt in the window, or the system dialog */
+  open_picker?: "prompt" | "dialog" | string;
+  /** Where the prompt starts: the home folder or the root of the disk */
+  open_prompt_base?: "home" | "root" | string;
   editor: EditorConfig;
   appearance: AppearanceConfig;
   ui: UiVisibilityConfig;
@@ -350,6 +369,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   startup_behavior: "close_window",
   last_tab_close: "always",
   language: "system",
+  open_picker: "prompt",
+  open_prompt_base: "home",
   editor: {
     vim_mode: true,
     render_mode: "rich",
@@ -368,6 +389,8 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   appearance: {
     theme: "system",
+    light_theme: "default",
+    dark_theme: "default",
     sidebar_width: 248,
     panel_resize_step: 5,
     animations: true,
@@ -889,6 +912,26 @@ export async function pickFolderDialog(): Promise<string | null> {
   }
 }
 
+let fileDialogInFlight = false;
+export async function pickNoteDialog(): Promise<string | null> {
+  if (!isTauriRuntime() || fileDialogInFlight) return null;
+  fileDialogInFlight = true;
+  try {
+    const result = await open({
+      directory: false,
+      multiple: false,
+      title: "Open Note in Nib",
+      filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
+    });
+    return typeof result === "string" ? result : null;
+  } catch (err) {
+    console.error("File dialog failed:", err);
+    return null;
+  } finally {
+    fileDialogInFlight = false;
+  }
+}
+
 /** Asks before doing something; `action` is what the confirming button says. */
 export async function confirmDialog(message: string, action: string): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -941,33 +984,42 @@ export async function takeWindowState(onlyKept: boolean): Promise<WindowState | 
   return invoke<WindowState | null>("take_window_state", { onlyKept });
 }
 
+export const DEFAULT_VAULT_STATE: VaultSyncState = {
+  id: "",
+  name: "",
+  initialized: false,
+  mode: "local",
+  vault_path: null,
+  github_repo: null,
+  github_branch: "main",
+  r2_account_id: null,
+  r2_bucket: null,
+  r2_endpoint: null,
+  r2_prefix: "vault",
+  r2_poll_sec: 3,
+  r2_push_delay_sec: 1,
+  conflict_mode: "merge",
+  history_mode: "off",
+  r2_github_repo: null,
+  r2_github_branch: "main",
+  r2_github_initialized: false,
+  history_check_min: 5,
+  history_every_hours: 24,
+  history_commit_template: "history: {{date}} ({{device}})",
+  history_last_at: null,
+  history_last_sha: null,
+  sync_interval_min: 5,
+  sync_on_startup: true,
+  commit_message_template: "sync: {{date}} ({{device}})",
+  last_sync_sha: null,
+  last_synced_at: null,
+};
+
 export const DEFAULT_VAULT_INFO: VaultInfo = {
-  state: {
-    initialized: false,
-    mode: "local",
-    vault_path: null,
-    github_repo: null,
-    github_branch: "main",
-    r2_account_id: null,
-    r2_bucket: null,
-    r2_endpoint: null,
-    r2_prefix: "vault",
-    r2_github_backup_enabled: false,
-    r2_github_repo: null,
-    r2_github_branch: "main",
-    r2_backup_frequency: "daily",
-    r2_backup_hour: 3,
-    r2_backup_weekday: 0,
-    r2_backup_day: 1,
-    r2_backup_tz_offset_min: 540,
-    r2_github_initialized: false,
-    r2_github_secrets_configured: false,
-    sync_interval_min: 5,
-    sync_on_startup: true,
-    commit_message_template: "sync: {{date}} ({{device}})",
-    last_sync_sha: null,
-    last_synced_at: null,
-  },
+  state: DEFAULT_VAULT_STATE,
+  vaults: [],
+  current_vault: null,
+  onboarding_done: true,
   platform: "desktop",
   suggested_local_path: "~/Documents/Nib",
   suggested_icloud_path: null,
@@ -979,12 +1031,16 @@ export const DEFAULT_VAULT_INFO: VaultInfo = {
   has_r2_secret_key: false,
 };
 
-export async function getVaultInfo(): Promise<VaultInfo> {
+/** The vault rooted at `rootDir` (or `vaultId`), with the list of every vault. */
+export async function getVaultInfo(rootDir?: string | null, vaultId?: string | null): Promise<VaultInfo> {
   if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
-  return invoke<VaultInfo>("get_vault_info");
+  return invoke<VaultInfo>("get_vault_info", { rootDir: rootDir ?? null, vaultId: vaultId ?? null });
 }
 
 export interface SetupVaultPayload {
+  /** Set to change an existing vault */
+  vaultId?: string | null;
+  name?: string | null;
   mode: VaultMode;
   vaultPath?: string | null;
   githubRepo?: string | null;
@@ -996,149 +1052,185 @@ export interface SetupVaultPayload {
   r2Prefix?: string | null;
   r2AccessKeyId?: string | null;
   r2SecretAccessKey?: string | null;
+  /** R2: "off" | "periodic" | "manual" */
+  historyMode?: string | null;
+  historyRepo?: string | null;
+  historyBranch?: string | null;
+  /** The history repository has notes and they become the starting point */
+  startFromHistory?: boolean;
   syncIntervalMin?: number;
   syncOnStartup?: boolean;
   commitMessageTemplate?: string;
 }
 
+/** Thrown by setupVault when the history repository has notes and startFromHistory was not set. */
+export const HISTORY_REPO_HAS_FILES = "HISTORY_REPO_HAS_FILES";
+
 export async function setupVault(payload: SetupVaultPayload): Promise<SetupVaultResult> {
   if (!isTauriRuntime()) {
-    return {
-      info: {
-        ...structuredClone(DEFAULT_VAULT_INFO),
-        state: {
-          ...DEFAULT_VAULT_INFO.state,
-          initialized: true,
-          mode: payload.mode,
-          vault_path: payload.vaultPath ?? "~/Documents/Nib",
-          github_repo: payload.githubRepo ?? null,
-          github_branch: payload.githubBranch ?? "main",
-          r2_account_id: payload.r2AccountId ?? null,
-          r2_bucket: payload.r2Bucket ?? null,
-          r2_endpoint: payload.r2Endpoint ?? null,
-          r2_prefix: payload.r2Prefix ?? "vault",
-          sync_interval_min: payload.syncIntervalMin ?? 5,
-          sync_on_startup: payload.syncOnStartup ?? true,
-          commit_message_template: payload.commitMessageTemplate ?? "sync: {{date}} ({{device}})",
-        },
-      },
-      sync_result: null,
-    };
+    return { info: structuredClone(DEFAULT_VAULT_INFO), sync_result: null };
   }
-  return invoke<SetupVaultResult>("setup_vault", {
-    mode: payload.mode,
-    vaultPath: payload.vaultPath ?? null,
-    githubRepo: payload.githubRepo ?? null,
-    githubBranch: payload.githubBranch ?? null,
-    githubToken: payload.githubToken ?? null,
-    r2AccountId: payload.r2AccountId ?? null,
-    r2Bucket: payload.r2Bucket ?? null,
-    r2Endpoint: payload.r2Endpoint ?? null,
-    r2Prefix: payload.r2Prefix ?? null,
-    r2AccessKeyId: payload.r2AccessKeyId ?? null,
-    r2SecretAccessKey: payload.r2SecretAccessKey ?? null,
-    syncIntervalMin: payload.syncIntervalMin ?? null,
-    syncOnStartup: payload.syncOnStartup ?? null,
-    commitMessageTemplate: payload.commitMessageTemplate ?? null,
-  });
+  return invoke<SetupVaultResult>("setup_vault", { params: payload });
 }
 
-export interface InitR2GithubBackupPayload {
-  githubRepo: string;
-  githubBranch?: string | null;
-  githubToken?: string | null;
-  frequency: "daily" | "weekly" | "monthly" | string;
-  hour: number;
-  weekday: number;
-  day: number;
-  tzOffsetMin: number;
-  confirmedWipe: boolean;
+export interface VaultSettingsPatch {
+  name?: string;
+  syncIntervalMin?: number;
+  syncOnStartup?: boolean;
+  commitMessageTemplate?: string;
+  githubBranch?: string;
+  githubToken?: string;
+  r2PollSec?: number;
+  r2PushDelaySec?: number;
+  conflictMode?: string;
+  historyMode?: string;
+  historyCheckMin?: number;
+  historyEveryHours?: number;
+  historyCommitTemplate?: string;
 }
 
-export async function initR2GithubBackup(
-  payload: InitR2GithubBackupPayload,
-): Promise<InitR2GithubBackupResult> {
-  if (!isTauriRuntime()) {
-    return {
-      info: structuredClone(DEFAULT_VAULT_INFO),
-      result: {
-        deleted_r2_objects: 0,
-        seeded_r2_objects: 0,
-        repo_was_empty: true,
-        workflow_committed: true,
-        secrets_uploaded: true,
-        secrets_warning: null,
-      },
-    };
-  }
-  return invoke<InitR2GithubBackupResult>("init_r2_github_backup", {
-    githubRepo: payload.githubRepo,
-    githubBranch: payload.githubBranch ?? null,
-    githubToken: payload.githubToken ?? null,
-    frequency: payload.frequency,
-    hour: payload.hour,
-    weekday: payload.weekday,
-    day: payload.day,
-    tzOffsetMin: payload.tzOffsetMin,
-    confirmedWipe: payload.confirmedWipe,
-  });
-}
-
-export async function updateR2GithubBackupSchedule(payload: {
-  frequency: "daily" | "weekly" | "monthly" | string;
-  hour: number;
-  weekday: number;
-  day: number;
-  tzOffsetMin: number;
-  githubToken?: string | null;
-}): Promise<UpdateR2BackupResult> {
-  if (!isTauriRuntime()) {
-    return {
-      info: structuredClone(DEFAULT_VAULT_INFO),
-      secrets_uploaded: true,
-      secrets_warning: null,
-    };
-  }
-  return invoke<UpdateR2BackupResult>("update_r2_github_backup_schedule", {
-    frequency: payload.frequency,
-    hour: payload.hour,
-    weekday: payload.weekday,
-    day: payload.day,
-    tzOffsetMin: payload.tzOffsetMin,
-    githubToken: payload.githubToken ?? null,
-  });
-}
-
-export async function disableR2GithubBackup(): Promise<VaultInfo> {
+export async function updateVaultSettings(vaultId: string, patch: VaultSettingsPatch): Promise<VaultInfo> {
   if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
-  return invoke<VaultInfo>("disable_r2_github_backup");
+  return invoke<VaultInfo>("update_vault_settings", { vaultId, patch });
 }
 
-export async function triggerR2GithubBackupNow(): Promise<void> {
+export async function removeVault(vaultId: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke("trigger_r2_github_backup_now");
+  await invoke("remove_vault", { vaultId });
 }
 
-export async function updateVaultSyncSettings(payload: {
-  syncIntervalMin: number;
-  syncOnStartup: boolean;
-  commitMessageTemplate: string;
-  githubBranch?: string | null;
-  githubToken?: string | null;
-}): Promise<VaultInfo> {
+export async function setCurrentVault(vaultId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_current_vault", { vaultId });
+}
+
+export async function setOnboardingDone(done: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("set_onboarding_done", { done });
+}
+
+export async function clearGithubToken(vaultId: string): Promise<VaultInfo> {
   if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
-  return invoke<VaultInfo>("update_vault_sync_settings", {
-    syncIntervalMin: payload.syncIntervalMin,
-    syncOnStartup: payload.syncOnStartup,
-    commitMessageTemplate: payload.commitMessageTemplate,
-    githubBranch: payload.githubBranch ?? null,
-    githubToken: payload.githubToken ?? null,
+  return invoke<VaultInfo>("clear_github_token", { vaultId });
+}
+
+/** R2: syncs only when another device changed the vault; `null` when nothing changed. */
+export async function pollVault(targetDir: string | null): Promise<SyncResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SyncResult | null>("poll_vault", { targetDir });
+}
+
+/** Saves an R2 vault's history to GitHub (with onlyIfDue: only when the periodic history is due). */
+export async function saveVaultHistory(
+  targetDir: string | null,
+  onlyIfDue: boolean,
+  message?: string | null,
+): Promise<HistoryResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<HistoryResult | null>("save_vault_history", { targetDir, onlyIfDue, message: message ?? null });
+}
+
+export async function parseR2Url(text: string): Promise<R2Address | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<R2Address | null>("parse_r2_url", { text });
+}
+
+export async function listR2Buckets(params: {
+  vaultId?: string | null;
+  accountId?: string | null;
+  endpoint?: string | null;
+  accessKeyId?: string | null;
+  secretAccessKey?: string | null;
+}): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>("list_r2_buckets", {
+    vaultId: params.vaultId ?? null,
+    accountId: params.accountId ?? null,
+    endpoint: params.endpoint ?? null,
+    accessKeyId: params.accessKeyId ?? null,
+    secretAccessKey: params.secretAccessKey ?? null,
   });
 }
 
-export async function clearGithubToken(): Promise<VaultInfo> {
-  if (!isTauriRuntime()) return structuredClone(DEFAULT_VAULT_INFO);
-  return invoke<VaultInfo>("clear_github_token");
+export async function testVaultR2(params: {
+  vaultId?: string | null;
+  accountId?: string | null;
+  endpoint?: string | null;
+  bucket?: string | null;
+  accessKeyId?: string | null;
+  secretAccessKey?: string | null;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("test_vault_r2", {
+    vaultId: params.vaultId ?? null,
+    accountId: params.accountId ?? null,
+    endpoint: params.endpoint ?? null,
+    bucket: params.bucket ?? null,
+    accessKeyId: params.accessKeyId ?? null,
+    secretAccessKey: params.secretAccessKey ?? null,
+  });
+}
+
+/** Paths for the Open prompt: folders, and for kind "file" Markdown notes. */
+export async function suggestPaths(prefix: string, kind: "file" | "folder", base: string): Promise<PathSuggestion[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<PathSuggestion[]>("suggest_paths", { prefix, kind, base });
+}
+
+/** Sets up the same vault on another device; contains the vault's keys. */
+export async function vaultSetupCode(vaultId: string): Promise<string> {
+  return invoke<string>("vault_setup_code", { vaultId });
+}
+
+export interface VaultSetupCode {
+  name?: string;
+  mode?: string;
+  github_repo?: string | null;
+  github_branch?: string | null;
+  r2_account_id?: string | null;
+  r2_endpoint?: string | null;
+  r2_bucket?: string | null;
+  r2_prefix?: string | null;
+  history_mode?: string | null;
+  history_repo?: string | null;
+  history_branch?: string | null;
+  history_every_hours?: number | null;
+  r2_access_key_id?: string | null;
+  r2_secret_access_key?: string | null;
+  github_token?: string | null;
+}
+
+/** Reads a code made by vaultSetupCode; `null` when the text is not one. */
+export function parseVaultSetupCode(text: string): VaultSetupCode | null {
+  const m = text.trim().match(/^nib-vault:([A-Za-z0-9_-]+)$/);
+  if (!m) return null;
+  try {
+    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
+    const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes)) as VaultSetupCode;
+  } catch {
+    return null;
+  }
+}
+
+export async function installCli(): Promise<string> {
+  return invoke<string>("install_cli");
+}
+
+export async function reportCommands(
+  commands: { id: string; title: string; category: string; keys: string[] }[],
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("report_commands", { commands });
+}
+
+export async function markdownDefaultApp(): Promise<[boolean, string | null]> {
+  if (!isTauriRuntime()) return [false, null];
+  return invoke<[boolean, string | null]>("markdown_default_app");
+}
+
+export async function makeNibDefaultForMarkdown(): Promise<void> {
+  await invoke("make_nib_default_for_markdown");
 }
 
 export interface FileChange {

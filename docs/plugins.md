@@ -271,3 +271,18 @@ await window.nib?.registerPlugin({
   },
 });
 ```
+
+## コミュニティプラグイン
+
+フォルダを開き、設定 → プラグイン → コミュニティプラグイン → 一覧を見る から検索して追加します。インストール後にスイッチを入れ、権限を確認します。Daily Notesではコマンドパレットから今日、昨日、明日のノートを開けます。ファイルはローカル日付で Daily/YYYY-MM-DD.md に作られます。
+
+[公式登録リポジトリ](https://github.com/nyaran2910/nib-community) にソース、マニフェスト、ライセンス、説明と生成した一覧をPRで提出してください。マージ後に一覧へ反映されます。Nibはダウンロード時にコードのSHA-256を照合します。既存フォルダには上書きしません。削除するとプラグインの保存データも消えるので、再インストール前に退避してください。
+
+```sh
+nib plugin browse
+nib plugin install daily-notes --dir ~/Notes
+nib plugin list --dir ~/Notes
+nib plugin enable daily-notes --dir ~/Notes --hash <確認したハッシュ>
+nib run daily-notes:today
+nib plugin disable daily-notes --dir ~/Notes
+```

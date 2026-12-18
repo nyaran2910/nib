@@ -1,6 +1,6 @@
 use crate::core::config::{
     folder_config_file, global_config_file, load_effective_config, local_state_file,
-    save_global_config as write_global_config, save_local_state as write_local_state, AppConfig,
+    save_global_config as write_global_config, AppConfig,
     ConfigPathsInfo, LocalState,
 };
 use crate::state::AppState;
@@ -49,24 +49,28 @@ pub fn get_config_paths(folder_path: Option<String>) -> ConfigPathsInfo {
 
 #[tauri::command]
 pub fn get_local_state(state: State<'_, AppState>) -> LocalState {
-    state
-        .local_state
-        .read()
-        .map(|s| s.clone())
-        .unwrap_or_default()
+    let fresh = crate::core::vault_ops::load_state();
+    if let Ok(mut guard) = state.local_state.write() {
+        *guard = fresh.clone();
+    }
+    let mut out = fresh;
+    for v in &mut out.vaults {
+        v.synced_blobs.clear();
+    }
+    out
 }
 
 #[tauri::command]
 pub fn save_local_state(state: State<'_, AppState>, local_state: LocalState) -> Result<(), String> {
-    let mut guard = state
-        .local_state
-        .write()
-        .map_err(|_| "Failed to lock local state".to_string())?;
-    // Preserve device-local vault sync state (managed exclusively by commands::sync)
-    guard.recent_paths = local_state.recent_paths;
-    guard.sidebar_visible = local_state.sidebar_visible;
-    guard.last_opened_file = local_state.last_opened_file;
-    write_local_state(&guard)?;
+    // Only what windows remember; vaults are changed by commands::sync (and the command line)
+    let (_, fresh) = crate::core::vault_ops::mutate_state(|s| {
+        s.recent_paths = local_state.recent_paths;
+        s.sidebar_visible = local_state.sidebar_visible;
+        s.last_opened_file = local_state.last_opened_file;
+    })?;
+    if let Ok(mut guard) = state.local_state.write() {
+        *guard = fresh;
+    }
     Ok(())
 }
 
@@ -78,4 +82,24 @@ pub fn set_menu_language(app: AppHandle, language: String) -> Result<(), String>
     #[cfg(mobile)]
     let _ = (app, language);
     Ok(())
+}
+
+#[tauri::command]
+pub fn custom_themes() -> std::collections::BTreeMap<String, serde_json::Value> {
+    let dir = crate::core::config::global_config_dir().join("themes");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut themes = std::collections::BTreeMap::new();
+    for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = file.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json")
+            || !file.file_type().is_ok_and(|t| t.is_file())
+            || !file.metadata().is_ok_and(|m| m.len() <= 65536) { continue; }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+        if !id.is_empty() && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+            if let Some(v) = std::fs::read(&path).ok().and_then(|s| serde_json::from_slice(&s).ok()) {
+                themes.insert(id.to_string(), v);
+            }
+        }
+    }
+    themes
 }

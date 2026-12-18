@@ -43,6 +43,7 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
   const widthOf = (at: number) => (at < 0 ? wraps.right : wraps.left)?.offsetWidth || 330;
 
   let start = { x: 0, y: 0, at: 0, edge: null as DrawerSide | null };
+  let side = 1;
   let last = { x: 0, time: 0, speed: 0 };
   let state: "idle" | "deciding" | "dragging" | "refused" = "idle";
 
@@ -73,6 +74,7 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
         state = "refused";
         return;
       }
+      side = closed ? Math.sign(dx) : Math.sign(start.at);
       state = "dragging";
       touching = true;
       position.stop();
@@ -85,7 +87,7 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
     last = { x, time: now, speed: last.speed * 0.4 + speed * 0.6 };
 
     // One gesture moves one panel; it does not run on into the other
-    const open = start.at || Math.sign(dx);
+    const open = side;
     const at = start.at + (x - start.x) / widthOf(open);
     position.set(open > 0 ? clamp(at, 0, 1) : clamp(at, -1, 0));
   };
@@ -95,11 +97,11 @@ export function SideDrawers(props: { store: WindowStore; blocked: () => boolean 
     state = "idle";
     touching = false;
     const at = position.get();
-    const width = widthOf(at || start.at);
+    const width = widthOf(side);
     const speed = performance.now() - last.time > 80 ? 0 : last.speed / width;
     const rest = at + speed * PROJECT_MS;
-    const goal = rest > 0.5 ? 1 : rest < -0.5 ? -1 : 0;
-    position.to(goal, speed, 0.001);
+    const goal = rest * side > 0.5 ? side : 0;
+    position.to(goal, goal === 0 ? 0 : speed, 0.001);
     props.store.setLeftVisible(goal === 1);
     props.store.setRightVisible(goal === -1);
   };

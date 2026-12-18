@@ -1,44 +1,57 @@
+//! Cloudflare R2 vault sync.
+//!
+//! Modelled on Obsidian Sync and Notion: an edit is sent a few seconds after typing stops, other
+//! devices notice it through a small change marker (`<prefix>/.nib-sync/head.json`) that they
+//! read with `If-None-Match`, so checking costs one cheap request and downloads nothing while
+//! nothing changed. Notes changed on two devices are merged line by line (diff3) against the
+//! text both started from, which this device keeps in a base cache; when the same lines changed
+//! differently a conflict copy keeps both. History can be kept in a GitHub repository.
+
+use crate::core::config::local_state_dir;
 use crate::core::git_sync::{
     check_missing_ref, compute_sync_plan, device_label, download_gh_blob, gh_client, gh_get_json,
     make_conflict_path, should_skip_rel_path, GhCommitResponse, GhRefResponse, GhTreeResponse,
     SyncResult,
 };
-use crate::providers::storage::R2StorageProvider;
-use base64::Engine;
+use crate::core::merge::{is_mergeable, merge3};
+use crate::providers::storage::{ConditionalObject, R2StorageProvider};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-pub const WORKFLOW_REL_PATH: &str = ".github/workflows/nib-r2-backup.yml";
+/// Folder inside the vault prefix that holds the change marker; never synced as a note.
+pub const SYNC_MARKER_DIR: &str = ".nib-sync";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct R2BackupSchedule {
-    /// "daily" | "weekly" | "monthly"
-    pub frequency: String,
-    /// Local hour of day (0..=23)
-    pub hour: u8,
-    /// Local day of week (0 = Sunday .. 6 = Saturday) for weekly backups
-    pub weekday: u8,
-    /// Local day of month (1..=28) for monthly backups
-    pub day: u8,
-    /// Minutes east of UTC (matches JS `-new Date().getTimezoneOffset()`, e.g. +540 for JST)
-    pub tz_offset_min: i32,
+fn is_sync_marker(rel: &str) -> bool {
+    rel == SYNC_MARKER_DIR || rel.starts_with(".nib-sync/")
+}
+
+pub fn head_key(prefix: &str) -> String {
+    key_for_rel(prefix, &format!("{SYNC_MARKER_DIR}/head.json"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GitHubBackupInitResult {
+pub struct GitHubSeedResult {
     pub deleted_r2_objects: usize,
     pub seeded_r2_objects: usize,
     pub repo_was_empty: bool,
-    pub workflow_committed: bool,
-    pub secrets_uploaded: bool,
-    pub secrets_warning: Option<String>,
     pub updated_blobs: HashMap<String, String>,
+}
+
+/// How a sync treats notes changed on both sides.
+#[derive(Debug, Clone, Default)]
+pub struct R2SyncOptions {
+    /// Key of the base cache (the vault ID); empty keeps no cache and never merges
+    pub vault_id: String,
+    /// Merge Markdown changed on both sides instead of keeping a conflict copy
+    pub merge: bool,
+    /// Change marker ETag seen last
+    pub head_etag: Option<String>,
 }
 
 /// Standard RFC 1321 MD5 digest in lowercase hex (used to match S3/R2 single-part ETags).
@@ -142,7 +155,7 @@ fn rel_from_key(prefix: &str, key: &str) -> Option<String> {
     } else {
         key.strip_prefix(&lp)?
     };
-    if is_safe_rel_path(rel) && !should_skip_rel_path(rel) {
+    if is_safe_rel_path(rel) && !should_skip_rel_path(rel) && !is_sync_marker(rel) {
         Some(rel.to_string())
     } else {
         None
@@ -243,12 +256,125 @@ fn remove_empty_parents(file_path: &Path, root: &Path) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Base cache: the text of each note as of the last sync, for three-way merges
+// ---------------------------------------------------------------------------
+
+fn base_cache_dir(vault_id: &str) -> PathBuf {
+    let safe: String = vault_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    local_state_dir().join("sync-base").join(safe)
+}
+
+/// Text the note had after the last sync, if this device kept it and it still matches `hash`.
+fn read_base_text(vault_id: &str, rel: &str, hash: &str) -> Option<String> {
+    if vault_id.is_empty() || !is_safe_rel_path(rel) {
+        return None;
+    }
+    let bytes = fs::read(base_cache_dir(vault_id).join("files").join(rel)).ok()?;
+    if md5_hex(&bytes) != hash {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Keeps the base cache in step with what was synced: every mergeable note whose text on disk is
+/// the synced one is copied, notes no longer synced are dropped.
+fn update_base_cache(vault_id: &str, vault_dir: &Path, synced: &HashMap<String, String>) {
+    if vault_id.is_empty() {
+        return;
+    }
+    let dir = base_cache_dir(vault_id);
+    let files = dir.join("files");
+    let index_path = dir.join("index.json");
+    let mut index: HashMap<String, String> = fs::read(&index_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    for (rel, hash) in synced {
+        if !is_mergeable(rel) || !is_safe_rel_path(rel) || index.get(rel) == Some(hash) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(vault_dir.join(rel)) else { continue };
+        if bytes.len() > 2 * 1024 * 1024 || md5_hex(&bytes) != *hash {
+            continue;
+        }
+        let target = files.join(rel);
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if fs::write(&target, &bytes).is_ok() {
+            index.insert(rel.clone(), hash.clone());
+        }
+    }
+    let gone: Vec<String> = index.keys().filter(|k| !synced.contains_key(*k)).cloned().collect();
+    for rel in gone {
+        index.remove(&rel);
+        let _ = fs::remove_file(files.join(&rel));
+    }
+    let _ = fs::create_dir_all(&dir);
+    if let Ok(json) = serde_json::to_vec(&index) {
+        let _ = fs::write(index_path, json);
+    }
+}
+
+/// Forgets the base cache of a vault (when it is removed or set up again).
+pub fn clear_base_cache(vault_id: &str) {
+    if !vault_id.is_empty() {
+        let _ = fs::remove_dir_all(base_cache_dir(vault_id));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Change marker
+// ---------------------------------------------------------------------------
+
+/// Tells other devices that the vault changed. Returns the marker's new ETag.
+pub async fn touch_head(r2: &R2StorageProvider, prefix: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "rev": uuid::Uuid::new_v4().simple().to_string(),
+        "at": Utc::now().to_rfc3339(),
+        "device": device_label(),
+    });
+    r2.put_object(&head_key(prefix), "application/json", body.to_string().into_bytes())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Whether the vault changed since `known` (the marker's ETag seen last). `Some(new)` when it did.
+/// One conditional GET: nothing is downloaded while nothing changed.
+pub async fn remote_changed(
+    r2: &R2StorageProvider,
+    prefix: &str,
+    known: Option<&str>,
+) -> Result<Option<String>, String> {
+    match r2
+        .get_object_if_changed(&head_key(prefix), known)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        ConditionalObject::NotModified => Ok(None),
+        ConditionalObject::Missing => Ok(known.map(|_| String::new())),
+        ConditionalObject::Found { etag, .. } => {
+            Ok((Some(etag.as_str()) != known).then_some(etag))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
 /// Runs bidirectional 3-way vault synchronization between `vault_dir` and Cloudflare R2 (`prefix`).
+/// `ref_etag` of the result is the change marker's ETag afterwards.
 pub async fn sync_r2_vault(
     r2: &R2StorageProvider,
     prefix: &str,
     vault_dir: &Path,
     base_blobs: &HashMap<String, String>,
+    opts: &R2SyncOptions,
 ) -> Result<SyncResult, String> {
     fs::create_dir_all(vault_dir)
         .map_err(|e| format!("Failed to create vault directory: {e}"))?;
@@ -288,55 +414,74 @@ pub async fn sync_r2_vault(
     }
     next_blobs.retain(|k, _| local_map.contains_key(k) || remote_map.contains_key(k));
 
-    let r2_arc = Arc::new(R2StorageProvider {
-        endpoint: r2.endpoint.clone(),
-        bucket: r2.bucket.clone(),
-        public_base_url: r2.public_base_url.clone(),
-        access_key_id: r2.access_key_id.clone(),
-        secret_access_key: r2.secret_access_key.clone(),
-    });
+    let r2_arc = Arc::new(r2.clone());
     let sem = Arc::new(Semaphore::new(12));
 
     let stamp = Utc::now().format("%Y%m%d-%H%M").to_string();
     let mut conflicts = Vec::new();
+    let mut merged = Vec::new();
     let mut pulled = 0usize;
     let mut pushed = 0usize;
     let mut deleted_local = 0usize;
     let mut deleted_remote = 0usize;
 
-    // 1. Resolve conflicts non-destructively (preserve local edit as conflict copy, accept remote)
+    // 1. Changed on both sides: merge Markdown against the shared base, else keep a conflict copy
     for rel in &plan.conflicts {
         if !is_safe_rel_path(rel) {
             continue;
         }
         let local_full = vault_dir.join(rel);
+        let local_bytes =
+            fs::read(&local_full).map_err(|e| format!("Failed to read {rel}: {e}"))?;
+        let remote_key = key_for_rel(&clean_prefix, rel);
+        let remote_bytes = r2_arc
+            .get_object(&remote_key)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let merged_text = if opts.merge && is_mergeable(rel) {
+            effective_base
+                .get(rel)
+                .and_then(|hash| read_base_text(&opts.vault_id, rel, hash))
+                .zip(String::from_utf8(local_bytes.clone()).ok())
+                .zip(String::from_utf8(remote_bytes.clone()).ok())
+                .and_then(|((base, local), remote)| merge3(&base, &local, &remote))
+        } else {
+            None
+        };
+
+        if let Some(text) = merged_text {
+            let bytes = text.into_bytes();
+            if !unchanged_since_scan_md5(&local_full, local_map.get(rel)) {
+                // Typed into meanwhile: the next sync merges again with the newer text
+                continue;
+            }
+            fs::write(&local_full, &bytes).map_err(|e| format!("Failed to write {rel}: {e}"))?;
+            let etag = r2_arc
+                .put_object(&remote_key, guess_content_type(rel), bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            next_blobs.insert(rel.clone(), etag);
+            merged.push(rel.clone());
+            continue;
+        }
+
         let conflict_rel = make_conflict_path(rel, device_label(), &stamp);
         let conflict_full = vault_dir.join(&conflict_rel);
         if let Some(parent) = conflict_full.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create folder for {conflict_rel}: {e}"))?;
         }
-        let local_bytes =
-            fs::read(&local_full).map_err(|e| format!("Failed to read {rel}: {e}"))?;
         fs::write(&conflict_full, &local_bytes)
             .map_err(|e| format!("Failed to write conflict copy {conflict_rel}: {e}"))?;
         let conflict_key = key_for_rel(&clean_prefix, &conflict_rel);
         let conflict_etag = r2_arc
-            .put_object(
-                &conflict_key,
-                guess_content_type(&conflict_rel),
-                local_bytes.clone(),
-            )
+            .put_object(&conflict_key, guess_content_type(&conflict_rel), local_bytes)
             .await
             .map_err(|e| e.to_string())?;
         next_blobs.insert(conflict_rel, conflict_etag);
         pushed += 1;
 
-        let remote_key = key_for_rel(&clean_prefix, rel);
-        let remote_bytes = r2_arc
-            .get_object(&remote_key)
-            .await
-            .map_err(|e| e.to_string())?;
         fs::write(&local_full, &remote_bytes)
             .map_err(|e| format!("Failed to write {rel}: {e}"))?;
         next_blobs.insert(rel.clone(), md5_hex(&remote_bytes));
@@ -453,8 +598,25 @@ pub async fn sync_r2_vault(
         }
     }
 
+    // 6. Tell other devices, or learn the marker another device left
+    let changed_remote = pushed > 0 || deleted_remote > 0 || !merged.is_empty();
+    let head_etag = if changed_remote {
+        Some(touch_head(r2, &clean_prefix).await?)
+    } else {
+        match remote_changed(r2, &clean_prefix, opts.head_etag.as_deref()).await {
+            Ok(Some(tag)) if tag.is_empty() => None,
+            Ok(Some(tag)) => Some(tag),
+            Ok(None) => opts.head_etag.clone(),
+            Err(_) => opts.head_etag.clone(),
+        }
+    };
+
+    update_base_cache(&opts.vault_id, vault_dir, &next_blobs);
+
     let message = if !conflicts.is_empty() {
         format!("Synced ({} conflict copy saved)", conflicts.len())
+    } else if !merged.is_empty() {
+        format!("Synced ({} merged)", merged.len())
     } else if pulled > 0 || pushed > 0 || deleted_local > 0 || deleted_remote > 0 {
         format!("Synced (↓{pulled} ↑{pushed})")
     } else {
@@ -462,381 +624,127 @@ pub async fn sync_r2_vault(
     };
 
     Ok(SyncResult {
-        pulled,
+        pulled: pulled + merged.len(),
         pushed,
         deleted_local,
         deleted_remote,
         conflicts,
+        merged,
         head_sha: None,
         synced_at: Utc::now().to_rfc3339(),
         message,
         updated_blobs: Some(next_blobs),
         warnings,
-        ref_etag: None,
+        ref_etag: head_etag,
     })
 }
 
-/// Converts user-selected frequency (`daily` | `weekly` | `monthly`) and local hour into a UTC cron expression.
-pub fn build_backup_cron(schedule: &R2BackupSchedule) -> Result<(String, String), String> {
-    if schedule.hour > 23 {
-        return Err("Backup hour must be between 0 and 23.".to_string());
-    }
-    if schedule.weekday > 6 {
-        return Err("Backup weekday must be between 0 (Sun) and 6 (Sat).".to_string());
-    }
-    if schedule.day == 0 || schedule.day > 28 {
-        return Err("Backup day of month must be between 1 and 28.".to_string());
-    }
-    let freq = schedule.frequency.trim().to_ascii_lowercase();
-    if !matches!(freq.as_str(), "daily" | "weekly" | "monthly") {
-        return Err(format!("Unsupported backup frequency: {}", schedule.frequency));
-    }
+// ---------------------------------------------------------------------------
+// Starting an R2 vault from a GitHub repository
+// ---------------------------------------------------------------------------
 
-    let total_utc_min = (schedule.hour as i32) * 60 - schedule.tz_offset_min;
-    let day_shift = total_utc_min.div_euclid(1440);
-    let rem = total_utc_min.rem_euclid(1440);
-    let utc_hour = rem / 60;
-    let utc_min = rem % 60;
-
-    let offset_sign = if schedule.tz_offset_min >= 0 { "+" } else { "-" };
-    let abs_off = schedule.tz_offset_min.abs();
-    let tz_label = format!("UTC{}{:02}:{:02}", offset_sign, abs_off / 60, abs_off % 60);
-
-    match freq.as_str() {
-        "daily" => Ok((
-            format!("{utc_min} {utc_hour} * * *"),
-            format!("Daily at {:02}:00 ({tz_label})", schedule.hour),
-        )),
-        "weekly" => {
-            let utc_dow = (schedule.weekday as i32 + day_shift).rem_euclid(7);
-            const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-            Ok((
-                format!("{utc_min} {utc_hour} * * {utc_dow}"),
-                format!(
-                    "Weekly ({}) at {:02}:00 ({tz_label})",
-                    DAYS[schedule.weekday as usize], schedule.hour
-                ),
-            ))
-        }
-        "monthly" => {
-            let utc_day = ((schedule.day as i32 - 1 + day_shift).rem_euclid(28)) + 1;
-            Ok((
-                format!("{utc_min} {utc_hour} {utc_day} * *"),
-                format!(
-                    "Monthly (day {}) at {:02}:00 ({tz_label})",
-                    schedule.day, schedule.hour
-                ),
-            ))
-        }
-        _ => unreachable!(),
-    }
+/// Whether the vault prefix in R2 holds any files (the change marker does not count). A vault that
+/// does is joined as it is; only an empty one may start from a history repository.
+pub async fn r2_vault_has_files(r2: &R2StorageProvider, prefix: &str) -> Result<bool, String> {
+    let clean = normalize_r2_prefix(prefix);
+    let lp = list_prefix_for(&clean);
+    let objects = r2.list_objects(&lp).await.map_err(|e| e.to_string())?;
+    Ok(objects.iter().any(|o| rel_from_key(&clean, &o.key).is_some()))
 }
 
-pub fn render_backup_workflow_yaml(
-    branch: &str,
-    r2_prefix: &str,
-    schedule: &R2BackupSchedule,
-) -> Result<String, String> {
-    let clean_branch = branch.trim();
-    if clean_branch.is_empty()
-        || clean_branch.contains(['\n', '\r', '\'', '"'])
-        || clean_branch.chars().any(char::is_whitespace)
-    {
-        return Err("Invalid branch name for GitHub Actions workflow.".to_string());
-    }
-    let clean_prefix = normalize_r2_prefix(r2_prefix);
-    if clean_prefix.contains(['\n', '\r', '\'', '"', '$', '`']) {
-        return Err("Invalid characters in R2 prefix for workflow.".to_string());
-    }
-    let (cron, summary) = build_backup_cron(schedule)?;
-
-    Ok(format!(
-        r#"# Managed by Nib — {summary}
-name: Nib R2 Backup
-
-on:
-  schedule:
-    - cron: "{cron}"
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-concurrency:
-  group: nib-r2-backup
-  cancel-in-progress: false
-
-jobs:
-  backup:
-    runs-on: ubuntu-latest
-    env:
-      AWS_ACCESS_KEY_ID: ${{{{ secrets.NIB_R2_ACCESS_KEY_ID }}}}
-      AWS_SECRET_ACCESS_KEY: ${{{{ secrets.NIB_R2_SECRET_ACCESS_KEY }}}}
-      AWS_DEFAULT_REGION: auto
-      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-      NIB_R2_ENDPOINT: ${{{{ secrets.NIB_R2_ENDPOINT }}}}
-      NIB_R2_BUCKET: ${{{{ secrets.NIB_R2_BUCKET }}}}
-      NIB_R2_PREFIX: "{clean_prefix}"
-    steps:
-      - name: Check out backup branch
-        uses: actions/checkout@v4
-        with:
-          ref: "{clean_branch}"
-
-      - name: Sync vault snapshot from Cloudflare R2
-        run: |
-          if [ -z "$NIB_R2_ENDPOINT" ] || [ -z "$NIB_R2_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
-            echo "::error::Missing R2 backup secrets (NIB_R2_ENDPOINT, NIB_R2_BUCKET, NIB_R2_ACCESS_KEY_ID, NIB_R2_SECRET_ACCESS_KEY)"
-            exit 1
-          fi
-          STAGE_DIR="$(mktemp -d)"
-          if [ -n "$NIB_R2_PREFIX" ]; then
-            SRC_URI="s3://${{NIB_R2_BUCKET}}/${{NIB_R2_PREFIX}}/"
-          else
-            SRC_URI="s3://${{NIB_R2_BUCKET}}/"
-          fi
-          aws s3 sync "$SRC_URI" "$STAGE_DIR/" --endpoint-url "$NIB_R2_ENDPOINT" --region auto --no-progress
-          rsync -a --delete --exclude='.git/' --exclude='.github/' "$STAGE_DIR/" ./
-
-      - name: Commit and push backup snapshot
-        run: |
-          git config user.name "nib-backup[bot]"
-          git config user.email "nib-backup[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "No changes to back up."
-            exit 0
-          fi
-          git commit -m "backup: R2 snapshot $(date -u +'%Y-%m-%d %H:%M UTC')"
-          git push origin "HEAD:{clean_branch}"
-"#
-    ))
+/// Whether the history repository has any files (outside `.github/`).
+pub async fn github_repo_has_files(repo_api: &str, branch: &str, token: &str) -> Result<bool, String> {
+    Ok(!fetch_github_files(repo_api, branch, token, false).await?.is_empty())
 }
 
-#[derive(Deserialize)]
-struct GhContentGetResp {
-    sha: Option<String>,
-}
-
-#[derive(Serialize)]
-struct GhUpsertContentReq {
-    message: String,
-    content: String,
-    branch: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    sha: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GhActionsPublicKeyResp {
-    key_id: String,
-    key: String,
-}
-
-#[derive(Serialize)]
-struct GhPutSecretReq {
-    encrypted_value: String,
-    key_id: String,
-}
-
-async fn upsert_github_file(
-    client: &reqwest::Client,
+/// Files of the branch's head (`download` false: names only, empty contents).
+async fn fetch_github_files(
     repo_api: &str,
     branch: &str,
-    rel_path: &str,
-    bytes: &[u8],
-    message: &str,
-) -> Result<(), String> {
-    let mut url = reqwest::Url::parse(&format!("{repo_api}/contents"))
-        .map_err(|e| format!("Invalid repository address: {e}"))?;
-    if let Ok(mut segments) = url.path_segments_mut() {
-        segments.extend(rel_path.split('/'));
+    token: &str,
+    download: bool,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let client = gh_client(Some(token))?;
+    let ref_url = format!("{repo_api}/git/ref/heads/{branch}");
+    let (ref_status, ref_opt, ref_err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
+    if ref_status == 404 || ref_status == 409 {
+        if ref_status == 404 {
+            check_missing_ref(&client, repo_api, branch).await?;
+        }
+        return Ok(Vec::new());
     }
-
-    let mut get_url = url.clone();
-    get_url.set_query(Some(&format!("ref={branch}")));
-    let (_, existing, _) = gh_get_json::<GhContentGetResp>(client, get_url.as_str()).await?;
-    let sha = existing.and_then(|e| e.sha);
-
-    let req = GhUpsertContentReq {
-        message: message.to_string(),
-        content: base64::engine::general_purpose::STANDARD.encode(bytes),
-        branch: branch.to_string(),
-        sha,
-    };
-    let payload = serde_json::to_vec(&req).map_err(|e| format!("JSON encode error: {e}"))?;
-    let resp = client
-        .put(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(payload)
-        .send()
-        .await
-        .map_err(|e| format!("GitHub network error: {e}"))?;
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let body = resp.text().await.unwrap_or_default();
-    if status.as_u16() == 403 || status.as_u16() == 404 {
-        return Err(format!(
-            "Failed to commit {rel_path} ({status}): {body}. Ensure your GitHub token has Contents + Workflows write permissions."
-        ));
-    }
-    Err(format!("Failed to commit {rel_path} ({status}): {body}"))
-}
-
-async fn upload_github_actions_secrets(
-    client: &reqwest::Client,
-    repo_api: &str,
-    r2: &R2StorageProvider,
-) -> Result<(), String> {
-    let pk_url = format!("{repo_api}/actions/secrets/public-key");
-    let (status, pk_opt, err) = gh_get_json::<GhActionsPublicKeyResp>(client, &pk_url).await?;
-    let pk_resp = pk_opt.ok_or_else(|| {
-        format!(
-            "Could not fetch GitHub Actions public key ({status}): {err}. Add secrets NIB_R2_ENDPOINT, NIB_R2_BUCKET, NIB_R2_ACCESS_KEY_ID, and NIB_R2_SECRET_ACCESS_KEY manually in GitHub Settings → Secrets and variables → Actions."
-        )
+    let head_ref = ref_opt.ok_or_else(|| {
+        format!("Failed to access GitHub branch \"{branch}\" ({ref_status}): {ref_err}")
     })?;
-
-    let pk_bytes = base64::engine::general_purpose::STANDARD
-        .decode(pk_resp.key.trim())
-        .map_err(|e| format!("Invalid GitHub public key base64: {e}"))?;
-    let pk_arr: [u8; 32] = pk_bytes
-        .try_into()
-        .map_err(|_| "Unexpected GitHub Actions public key length".to_string())?;
-    let pk = crypto_box::PublicKey::from(pk_arr);
-
-    let secrets = [
-        ("NIB_R2_ENDPOINT", r2.endpoint.as_str()),
-        ("NIB_R2_BUCKET", r2.bucket.as_str()),
-        ("NIB_R2_ACCESS_KEY_ID", r2.access_key_id.as_str()),
-        ("NIB_R2_SECRET_ACCESS_KEY", r2.secret_access_key.as_str()),
-    ];
-
-    for (name, val) in secrets {
-        let sealed = pk
-            .seal(&mut crypto_box::aead::OsRng, val.as_bytes())
-            .map_err(|_| format!("Failed to encrypt GitHub Actions secret {name}"))?;
-        let encrypted_value = base64::engine::general_purpose::STANDARD.encode(sealed);
-        let payload = serde_json::to_vec(&GhPutSecretReq {
-            encrypted_value,
-            key_id: pk_resp.key_id.clone(),
-        })
-        .map_err(|e| format!("JSON encode error: {e}"))?;
-
-        let secret_url = format!("{repo_api}/actions/secrets/{name}");
-        let resp = client
-            .put(&secret_url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(payload)
-            .send()
-            .await
-            .map_err(|e| format!("GitHub network error: {e}"))?;
-        if !resp.status().is_success() {
-            let st = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Could not upload secret {name} ({st}): {body}. Add secrets NIB_R2_ENDPOINT, NIB_R2_BUCKET, NIB_R2_ACCESS_KEY_ID, and NIB_R2_SECRET_ACCESS_KEY manually in GitHub Actions settings."
-            ));
-        }
+    let commit_url = format!("{repo_api}/git/commits/{}", head_ref.object.sha);
+    let (c_st, commit_opt, c_err) = gh_get_json::<GhCommitResponse>(&client, &commit_url).await?;
+    let tree_sha = commit_opt
+        .ok_or_else(|| format!("Failed to read GitHub commit ({c_st}): {c_err}"))?
+        .tree
+        .sha;
+    let tree_url = format!("{repo_api}/git/trees/{tree_sha}?recursive=1");
+    let (t_st, tree_opt, t_err) = gh_get_json::<GhTreeResponse>(&client, &tree_url).await?;
+    let tree = tree_opt.ok_or_else(|| format!("Failed to read GitHub tree ({t_st}): {t_err}"))?;
+    if tree.truncated {
+        return Err("GitHub repository has too many files to import cleanly.".to_string());
     }
-
-    Ok(())
+    let candidates: Vec<(String, String)> = tree
+        .tree
+        .into_iter()
+        .filter(|e| {
+            e.entry_type == "blob"
+                && is_safe_rel_path(&e.path)
+                && !should_skip_rel_path(&e.path)
+                && !e.path.starts_with(".github/")
+        })
+        .map(|e| (e.path, e.sha))
+        .collect();
+    if !download {
+        return Ok(candidates.into_iter().map(|(p, _)| (p, Vec::new())).collect());
+    }
+    let sem = Arc::new(Semaphore::new(12));
+    let mut set = JoinSet::new();
+    for (rel, sha) in candidates {
+        let sem = Arc::clone(&sem);
+        let client = client.clone();
+        let repo_api = repo_api.to_string();
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("Download semaphore error: {e}"))?;
+            let data = download_gh_blob(&client, &repo_api, &sha).await?;
+            Ok::<_, String>((rel, data))
+        });
+    }
+    let mut files = Vec::new();
+    while let Some(res) = set.join_next().await {
+        files.push(res.map_err(|e| format!("GitHub download failed: {e}"))??);
+    }
+    Ok(files)
 }
 
-/// Destructively initializes an R2 vault from a GitHub repository and configures `.github/workflows/nib-r2-backup.yml`.
-/// Existing R2 objects under `r2_prefix` are deleted; if the GitHub repo is empty, R2 is initialized as empty.
-pub async fn init_r2_from_github_and_install_workflow(
+/// Makes the repository's files the vault's starting point: everything under the vault prefix in
+/// R2 and in the local folder is replaced with them. Nothing is deleted before GitHub and R2 both
+/// answered.
+pub async fn init_r2_from_github(
     repo_api: &str,
     branch: &str,
     token: &str,
     r2: &R2StorageProvider,
     r2_prefix: &str,
     vault_dir: &Path,
-    schedule: &R2BackupSchedule,
-) -> Result<GitHubBackupInitResult, String> {
+) -> Result<GitHubSeedResult, String> {
     if token.trim().is_empty() {
-        return Err("GitHub Personal Access Token is required to configure backup.".to_string());
+        return Err("GitHub Personal Access Token is required to read the history repository.".to_string());
     }
     let clean_prefix = normalize_r2_prefix(r2_prefix);
-    let workflow_yaml = render_backup_workflow_yaml(branch, &clean_prefix, schedule)?;
-
-    // Validate both R2 connectivity and GitHub access BEFORE wiping any R2 objects
     r2.test_connection().await.map_err(|e| e.to_string())?;
-    let client = gh_client(Some(token))?;
-    let ref_url = format!("{repo_api}/git/ref/heads/{branch}");
-    let (ref_status, ref_opt, ref_err) = gh_get_json::<GhRefResponse>(&client, &ref_url).await?;
-    if ref_status == 404 {
-        check_missing_ref(&client, repo_api, branch).await?;
-    } else if !((200..300).contains(&ref_status) || ref_status == 409) {
-        return Err(format!(
-            "Failed to access GitHub branch \"{branch}\" ({ref_status}): {ref_err}"
-        ));
-    }
+    let gh_files = fetch_github_files(repo_api, branch, token, true).await?;
 
-    // Download all non-.github files from GitHub BEFORE deleting existing R2 objects
-    let mut gh_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if let Some(head_ref) = ref_opt {
-        let commit_url = format!("{repo_api}/git/commits/{}", head_ref.object.sha);
-        let (c_st, commit_opt, c_err) =
-            gh_get_json::<GhCommitResponse>(&client, &commit_url).await?;
-        let base_tree_sha = commit_opt
-            .ok_or_else(|| format!("Failed to read GitHub commit ({c_st}): {c_err}"))?
-            .tree
-            .sha;
-
-        let tree_url = format!("{repo_api}/git/trees/{base_tree_sha}?recursive=1");
-        let (t_st, tree_opt, t_err) = gh_get_json::<GhTreeResponse>(&client, &tree_url).await?;
-        let tree_resp = tree_opt
-            .ok_or_else(|| format!("Failed to read GitHub tree ({t_st}): {t_err}"))?;
-        if tree_resp.truncated {
-            return Err("GitHub repository has too many files to import cleanly.".to_string());
-        }
-
-        let candidates: Vec<(String, String)> = tree_resp
-            .tree
-            .into_iter()
-            .filter(|e| {
-                e.entry_type == "blob"
-                    && is_safe_rel_path(&e.path)
-                    && !should_skip_rel_path(&e.path)
-                    && e.path != ".github"
-                    && !e.path.starts_with(".github/")
-            })
-            .map(|e| (e.path, e.sha))
-            .collect();
-
-        let sem = Arc::new(Semaphore::new(12));
-        let mut set = JoinSet::new();
-        for (rel, sha) in candidates {
-            let sem = Arc::clone(&sem);
-            let client = client.clone();
-            let repo_api = repo_api.to_string();
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| format!("Download semaphore error: {e}"))?;
-                let data = download_gh_blob(&client, &repo_api, &sha).await?;
-                Ok::<_, String>((rel, data))
-            });
-        }
-        while let Some(res) = set.join_next().await {
-            gh_files.push(res.map_err(|e| format!("GitHub download failed: {e}"))??);
-        }
-    }
-
-    let r2_arc = Arc::new(R2StorageProvider {
-        endpoint: r2.endpoint.clone(),
-        bucket: r2.bucket.clone(),
-        public_base_url: r2.public_base_url.clone(),
-        access_key_id: r2.access_key_id.clone(),
-        secret_access_key: r2.secret_access_key.clone(),
-    });
+    let r2_arc = Arc::new(r2.clone());
     let sem = Arc::new(Semaphore::new(12));
 
-    // Destructively wipe all existing objects under `r2_prefix`
     let lp = list_prefix_for(&clean_prefix);
     let existing: Vec<_> = r2_arc
         .list_objects(&lp)
@@ -845,65 +753,60 @@ pub async fn init_r2_from_github_and_install_workflow(
         .into_iter()
         .filter(|obj| lp.is_empty() || obj.key.starts_with(&lp))
         .collect();
+    let keep: std::collections::HashSet<String> =
+        gh_files.iter().map(|(rel, _)| key_for_rel(&clean_prefix, rel)).collect();
     let mut deleted_r2_objects = 0usize;
-    if !existing.is_empty() {
-        let mut set = JoinSet::new();
-        for obj in existing {
-            let r2 = Arc::clone(&r2_arc);
-            let sem = Arc::clone(&sem);
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| format!("Delete semaphore error: {e}"))?;
-                r2.delete_object(&obj.key).await.map_err(|e| e.to_string())
-            });
-        }
-        while let Some(res) = set.join_next().await {
-            res.map_err(|e| format!("R2 delete task failed: {e}"))??;
-            deleted_r2_objects += 1;
-        }
+    let mut set = JoinSet::new();
+    for obj in existing.into_iter().filter(|o| !keep.contains(&o.key)) {
+        let r2 = Arc::clone(&r2_arc);
+        let sem = Arc::clone(&sem);
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("Delete semaphore error: {e}"))?;
+            r2.delete_object(&obj.key).await.map_err(|e| e.to_string())
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.map_err(|e| format!("R2 delete task failed: {e}"))??;
+        deleted_r2_objects += 1;
     }
 
-    // Seed R2 and mirror into local vault folder
-    fs::create_dir_all(vault_dir)
-        .map_err(|e| format!("Failed to create vault directory: {e}"))?;
+    fs::create_dir_all(vault_dir).map_err(|e| format!("Failed to create vault directory: {e}"))?;
     let mut new_blobs: HashMap<String, String> = HashMap::new();
     let repo_was_empty = gh_files.is_empty();
-
-    if !gh_files.is_empty() {
-        let mut set = JoinSet::new();
-        for (rel, bytes) in &gh_files {
-            let r2 = Arc::clone(&r2_arc);
-            let sem = Arc::clone(&sem);
-            let rel = rel.clone();
-            let bytes = bytes.clone();
-            let key = key_for_rel(&clean_prefix, &rel);
-            let full = vault_dir.join(&rel);
-            set.spawn(async move {
-                let _permit = sem
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| format!("Upload semaphore error: {e}"))?;
-                let hash = md5_hex(&bytes);
-                r2.put_object(&key, guess_content_type(&rel), bytes.clone())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if let Some(parent) = full.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed to create folder for {rel}: {e}"))?;
-                }
-                fs::write(&full, bytes).map_err(|e| format!("Failed to write {rel}: {e}"))?;
-                Ok::<_, String>((rel, hash))
-            });
-        }
-        while let Some(res) = set.join_next().await {
-            let (rel, hash) = res.map_err(|e| format!("R2 seed task failed: {e}"))??;
-            new_blobs.insert(rel, hash);
-        }
+    let mut set = JoinSet::new();
+    for (rel, bytes) in gh_files {
+        let r2 = Arc::clone(&r2_arc);
+        let sem = Arc::clone(&sem);
+        let key = key_for_rel(&clean_prefix, &rel);
+        let full = vault_dir.join(&rel);
+        set.spawn(async move {
+            let _permit = sem
+                .acquire_owned()
+                .await
+                .map_err(|e| format!("Upload semaphore error: {e}"))?;
+            let hash = md5_hex(&bytes);
+            r2.put_object(&key, guess_content_type(&rel), bytes.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create folder for {rel}: {e}"))?;
+            }
+            if fs::read(&full).ok().as_deref() != Some(bytes.as_slice()) {
+                fs::write(&full, &bytes).map_err(|e| format!("Failed to write {rel}: {e}"))?;
+            }
+            Ok::<_, String>((rel, hash))
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        let (rel, hash) = res.map_err(|e| format!("R2 seed task failed: {e}"))??;
+        new_blobs.insert(rel, hash);
     }
 
-    // Remove local vault files absent from GitHub seed so local vault matches R2 cleanly
+    // Local notes the repository does not have go, so folder, R2 and GitHub agree
     let local_after = scan_local_md5(vault_dir)?;
     for rel in local_after.keys() {
         if !new_blobs.contains_key(rel) {
@@ -914,90 +817,14 @@ pub async fn init_r2_from_github_and_install_workflow(
             }
         }
     }
+    touch_head(r2, &clean_prefix).await?;
 
-    upsert_github_file(
-        &client,
-        repo_api,
-        branch,
-        WORKFLOW_REL_PATH,
-        workflow_yaml.as_bytes(),
-        "chore: configure Nib R2 backup workflow",
-    )
-    .await?;
-
-    let (secrets_uploaded, secrets_warning) =
-        match upload_github_actions_secrets(&client, repo_api, r2).await {
-            Ok(()) => (true, None),
-            Err(msg) => (false, Some(msg)),
-        };
-
-    Ok(GitHubBackupInitResult {
+    Ok(GitHubSeedResult {
         deleted_r2_objects,
         seeded_r2_objects: new_blobs.len(),
         repo_was_empty,
-        workflow_committed: true,
-        secrets_uploaded,
-        secrets_warning,
         updated_blobs: new_blobs,
     })
-}
-
-/// Non-destructively updates `.github/workflows/nib-r2-backup.yml` (and refreshes secrets if permitted).
-pub async fn update_r2_backup_workflow(
-    repo_api: &str,
-    branch: &str,
-    token: &str,
-    r2: &R2StorageProvider,
-    r2_prefix: &str,
-    schedule: &R2BackupSchedule,
-) -> Result<(bool, Option<String>), String> {
-    if token.trim().is_empty() {
-        return Err("GitHub Personal Access Token is required to update the workflow.".to_string());
-    }
-    let clean_prefix = normalize_r2_prefix(r2_prefix);
-    let workflow_yaml = render_backup_workflow_yaml(branch, &clean_prefix, schedule)?;
-    let client = gh_client(Some(token))?;
-    upsert_github_file(
-        &client,
-        repo_api,
-        branch,
-        WORKFLOW_REL_PATH,
-        workflow_yaml.as_bytes(),
-        "chore: update Nib R2 backup schedule",
-    )
-    .await?;
-
-    match upload_github_actions_secrets(&client, repo_api, r2).await {
-        Ok(()) => Ok((true, None)),
-        Err(msg) => Ok((false, Some(msg))),
-    }
-}
-
-/// Dispatches `.github/workflows/nib-r2-backup.yml` immediately via `workflow_dispatch`.
-pub async fn trigger_r2_backup_workflow(
-    repo_api: &str,
-    branch: &str,
-    token: &str,
-) -> Result<(), String> {
-    if token.trim().is_empty() {
-        return Err("GitHub Personal Access Token is required to trigger backup.".to_string());
-    }
-    let client = gh_client(Some(token))?;
-    let url = format!("{repo_api}/actions/workflows/nib-r2-backup.yml/dispatches");
-    let payload = serde_json::json!({ "ref": branch.trim() });
-    let resp = client
-        .post(&url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(payload.to_string())
-        .send()
-        .await
-        .map_err(|e| format!("GitHub network error: {e}"))?;
-    let status = resp.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let body = resp.text().await.unwrap_or_default();
-    Err(format!("Failed to trigger backup workflow ({status}): {body}"))
 }
 
 #[cfg(test)]
@@ -1012,78 +839,17 @@ mod tests {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(
-            md5_hex(b"message digest"),
-            "f96b697d7cb7938d525a2f31aaf161d0"
-        );
+        assert_eq!(md5_hex(b"message digest"), "f96b697d7cb7938d525a2f31aaf161d0");
     }
 
-    #[test]
-    fn build_backup_cron_handles_frequencies_and_timezone_rollovers() {
-        // 03:00 JST (+540) -> 18:00 UTC previous day
-        let (cron, _) = build_backup_cron(&R2BackupSchedule {
-            frequency: "daily".into(),
-            hour: 3,
-            weekday: 0,
-            day: 1,
-            tz_offset_min: 540,
-        })
-        .unwrap();
-        assert_eq!(cron, "0 18 * * *");
-
-        // Weekly Sunday 03:00 JST -> Saturday (6) 18:00 UTC
-        let (cron, _) = build_backup_cron(&R2BackupSchedule {
-            frequency: "weekly".into(),
-            hour: 3,
-            weekday: 0,
-            day: 1,
-            tz_offset_min: 540,
-        })
-        .unwrap();
-        assert_eq!(cron, "0 18 * * 6");
-
-        // Monthly day 1 03:00 JST -> day 28 18:00 UTC
-        let (cron, _) = build_backup_cron(&R2BackupSchedule {
-            frequency: "monthly".into(),
-            hour: 3,
-            weekday: 0,
-            day: 1,
-            tz_offset_min: 540,
-        })
-        .unwrap();
-        assert_eq!(cron, "0 18 28 * *");
-
-        // PDT (-420) 21:00 -> 04:00 UTC next day
-        let (cron, _) = build_backup_cron(&R2BackupSchedule {
-            frequency: "weekly".into(),
-            hour: 21,
-            weekday: 6,
-            day: 15,
-            tz_offset_min: -420,
-        })
-        .unwrap();
-        assert_eq!(cron, "0 4 * * 0");
-    }
-
-    #[test]
-    fn workflow_yaml_contains_schedule_and_r2_sync_steps() {
-        let yaml = render_backup_workflow_yaml(
-            "main",
-            "vault",
-            &R2BackupSchedule {
-                frequency: "daily".into(),
-                hour: 2,
-                weekday: 0,
-                day: 1,
-                tz_offset_min: 0,
-            },
-        )
-        .unwrap();
-        assert!(yaml.contains("cron: \"0 2 * * *\""));
-        assert!(yaml.contains("workflow_dispatch:"));
-        assert!(yaml.contains("aws s3 sync"));
-        assert!(yaml.contains("--exclude='.git/' --exclude='.github/'"));
-        assert!(yaml.contains("NIB_R2_PREFIX: \"vault\""));
+    fn provider(endpoint: String) -> R2StorageProvider {
+        R2StorageProvider {
+            endpoint,
+            bucket: "test-bucket".into(),
+            public_base_url: None,
+            access_key_id: "AK".into(),
+            secret_access_key: "SK".into(),
+        }
     }
 
     fn spawn_mock_r2_store(
@@ -1223,282 +989,153 @@ mod tests {
         String::from_utf8_lossy(&bytes).to_string()
     }
 
+
     #[test]
-    fn sync_r2_vault_performs_three_way_sync_and_preserves_conflicts() {
+    fn three_way_sync_pushes_pulls_and_keeps_a_copy_of_conflicts() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let tmp = tempfile_dir("r2-sync-test");
-        let base_sha_shared = md5_hex(b"shared v1");
-        let base_sha_del = md5_hex(b"deleted on local");
-
         let (endpoint, remote_store) = spawn_mock_r2_store(vec![
             ("vault/from_remote.md", b"remote hello"),
             ("vault/conflict.md", b"remote conflict version"),
             ("vault/delete_remote.md", b"deleted on local"),
         ]);
-
         fs::write(tmp.join("from_local.md"), b"local hello").unwrap();
         fs::write(tmp.join("conflict.md"), b"local conflict version").unwrap();
-
         let mut base = HashMap::new();
-        base.insert("conflict.md".into(), base_sha_shared);
-        base.insert("delete_remote.md".into(), base_sha_del);
-
-        let r2 = R2StorageProvider {
-            endpoint,
-            bucket: "test-bucket".into(),
-            public_base_url: None,
-            access_key_id: "AK".into(),
-            secret_access_key: "SK".into(),
-        };
+        base.insert("conflict.md".into(), md5_hex(b"shared v1"));
+        base.insert("delete_remote.md".into(), md5_hex(b"deleted on local"));
 
         let res = rt
-            .block_on(sync_r2_vault(&r2, "vault", &tmp, &base))
+            .block_on(sync_r2_vault(&provider(endpoint), "vault", &tmp, &base, &R2SyncOptions::default()))
             .unwrap();
         assert_eq!(res.pulled, 2);
         assert_eq!(res.pushed, 2);
         assert_eq!(res.deleted_remote, 1);
         assert_eq!(res.conflicts, vec!["conflict.md".to_string()]);
-        assert_eq!(
-            fs::read_to_string(tmp.join("from_remote.md")).unwrap(),
-            "remote hello"
-        );
-        assert_eq!(
-            fs::read_to_string(tmp.join("conflict.md")).unwrap(),
-            "remote conflict version"
-        );
-        let r_guard = remote_store.lock().unwrap();
-        assert_eq!(r_guard.get("vault/from_local.md").unwrap(), b"local hello");
-        assert!(!r_guard.contains_key("vault/delete_remote.md"));
+        assert_eq!(fs::read_to_string(tmp.join("from_remote.md")).unwrap(), "remote hello");
+        assert_eq!(fs::read_to_string(tmp.join("conflict.md")).unwrap(), "remote conflict version");
+        let r = remote_store.lock().unwrap();
+        assert_eq!(r.get("vault/from_local.md").unwrap(), b"local hello");
+        assert!(!r.contains_key("vault/delete_remote.md"));
+        // Other devices learn about the change from the marker, which is never a note
+        assert!(r.contains_key("vault/.nib-sync/head.json"));
+        assert!(res.ref_etag.is_some());
+        assert!(!tmp.join(".nib-sync").exists());
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn init_r2_from_empty_github_repo_wipes_existing_r2_and_commits_workflow() {
+    fn notes_edited_on_both_sides_are_merged_against_the_cached_base() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let tmp = tempfile_dir("r2-gh-empty");
-        fs::write(tmp.join("old-local.md"), b"stale local note").unwrap();
+        let tmp = tempfile_dir("r2-merge-test");
+        let vault_id = format!("test-{}", uuid::Uuid::new_v4().simple());
+        let base_text = "# Plan\n\nmonday\ntuesday\nwednesday\n";
+        let (endpoint, remote_store) = spawn_mock_r2_store(vec![("vault/plan.md", base_text.as_bytes())]);
+        let r2 = provider(endpoint);
+        let opts = R2SyncOptions { vault_id: vault_id.clone(), merge: true, head_etag: None };
 
-        let (r2_endpoint, remote_store) =
-            spawn_mock_r2_store(vec![("vault/existing.md", b"should be wiped")]);
+        // First sync pulls the note and remembers its text as the base
+        let first = rt.block_on(sync_r2_vault(&r2, "vault", &tmp, &HashMap::new(), &opts)).unwrap();
+        let base = first.updated_blobs.unwrap();
 
-        // Mock GitHub API where branch ref returns 404 (empty repo, default_branch=main)
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let gh_api = format!("http://{}/repos/me/notes", listener.local_addr().unwrap());
-        let committed = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
-        let committed_bg = Arc::clone(&committed);
+        // The phone edits the first line, another device the last one
+        fs::write(tmp.join("plan.md"), "# Plan\n\nmonday (gym)\ntuesday\nwednesday\n").unwrap();
+        remote_store.lock().unwrap().insert(
+            "vault/plan.md".into(),
+            b"# Plan\n\nmonday\ntuesday\nwednesday (dentist)\n".to_vec(),
+        );
+        let res = rt.block_on(sync_r2_vault(&r2, "vault", &tmp, &base, &opts)).unwrap();
+        assert_eq!(res.merged, vec!["plan.md".to_string()]);
+        assert!(res.conflicts.is_empty());
+        let merged = "# Plan\n\nmonday (gym)\ntuesday\nwednesday (dentist)\n";
+        assert_eq!(fs::read_to_string(tmp.join("plan.md")).unwrap(), merged);
+        assert_eq!(remote_store.lock().unwrap().get("vault/plan.md").unwrap(), merged.as_bytes());
 
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten().take(6) {
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut req_line = String::new();
-                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-                    continue;
-                }
-                let mut len = 0usize;
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    if line.trim().is_empty() {
-                        break;
-                    }
-                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
-                        len = v.trim().parse().unwrap_or(0);
-                    }
-                }
-                let mut body = vec![0u8; len];
-                let _ = reader.read_exact(&mut body);
-                let mut parts = req_line.split_whitespace();
-                let method = parts.next().unwrap_or("");
-                let target = parts.next().unwrap_or("");
-
-                if method == "GET" && target.ends_with("/git/ref/heads/main") {
-                    let _ = write!(&stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
-                } else if method == "GET" && target == "/repos/me/notes" {
-                    let json = r#"{"default_branch":"main"}"#;
-                    let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
-                } else if method == "GET" && target.contains("/contents/.github/workflows/") {
-                    let _ = write!(&stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
-                } else if method == "PUT" && target.contains("/contents/.github/workflows/") {
-                    committed_bg
-                        .lock()
-                        .unwrap()
-                        .push((target.to_string(), String::from_utf8_lossy(&body).to_string()));
-                    let json = r#"{"content":{"sha":"abc"}}"#;
-                    let _ = write!(&stream, "HTTP/1.1 201 Created\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json);
-                } else if target.ends_with("/actions/secrets/public-key") {
-                    let _ = write!(&stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}");
-                }
-            }
-        });
-
-        let r2 = R2StorageProvider {
-            endpoint: r2_endpoint,
-            bucket: "test-bucket".into(),
-            public_base_url: None,
-            access_key_id: "AK".into(),
-            secret_access_key: "SK".into(),
-        };
-
-        let init = rt
-            .block_on(init_r2_from_github_and_install_workflow(
-                &gh_api,
-                "main",
-                "ghp_test",
-                &r2,
-                "vault",
-                &tmp,
-                &R2BackupSchedule {
-                    frequency: "weekly".into(),
-                    hour: 4,
-                    weekday: 1,
-                    day: 1,
-                    tz_offset_min: 540,
-                },
-            ))
-            .unwrap();
-
-        assert_eq!(init.deleted_r2_objects, 1);
-        assert_eq!(init.seeded_r2_objects, 0);
-        assert!(init.repo_was_empty);
-        assert!(init.workflow_committed);
-        assert!(!init.secrets_uploaded);
-        assert!(init.secrets_warning.is_some());
-        assert!(remote_store.lock().unwrap().is_empty());
-        assert!(!tmp.join("old-local.md").exists());
-        assert_eq!(committed.lock().unwrap().len(), 1);
+        // The same line changed differently keeps both versions
+        let base = res.updated_blobs.unwrap();
+        fs::write(tmp.join("plan.md"), "# Plan A\n").unwrap();
+        remote_store.lock().unwrap().insert("vault/plan.md".into(), b"# Plan B\n".to_vec());
+        let res = rt.block_on(sync_r2_vault(&r2, "vault", &tmp, &base, &opts)).unwrap();
+        assert_eq!(res.conflicts, vec!["plan.md".to_string()]);
+        assert_eq!(fs::read_to_string(tmp.join("plan.md")).unwrap(), "# Plan B\n");
+        clear_base_cache(&vault_id);
         let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn init_r2_from_non_empty_github_repo_replaces_r2_and_uploads_sealed_secrets() {
+    fn the_change_marker_tells_when_another_device_wrote() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (endpoint, _store) = spawn_mock_r2_store(vec![]);
+        let r2 = provider(endpoint);
+        assert_eq!(rt.block_on(remote_changed(&r2, "vault", None)).unwrap(), None);
+        let tag = rt.block_on(touch_head(&r2, "vault")).unwrap();
+        assert_eq!(rt.block_on(remote_changed(&r2, "vault", Some(&tag))).unwrap(), None);
+        let other = rt.block_on(touch_head(&r2, "vault")).unwrap();
+        assert_eq!(rt.block_on(remote_changed(&r2, "vault", Some(&tag))).unwrap(), Some(other));
+    }
+
+    #[test]
+    fn a_repository_with_notes_becomes_the_starting_point() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let tmp = tempfile_dir("r2-gh-seed");
         fs::write(tmp.join("stale.md"), b"old local").unwrap();
-
         let (r2_endpoint, remote_store) = spawn_mock_r2_store(vec![
             ("vault/old_only_in_r2.md", b"should disappear"),
             ("nib/2026/12/img.webp", b"unrelated media stays"),
         ]);
-
-        let recipient_sk =
-            crypto_box::SecretKey::generate(&mut crypto_box::aead::OsRng);
-        let recipient_pk_b64 = base64::engine::general_purpose::STANDARD
-            .encode(recipient_sk.public_key().as_bytes());
         let note_blob = "Note from GitHub";
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let gh_api = format!("http://{}/repos/me/notes", listener.local_addr().unwrap());
-        let put_secrets = Arc::new(Mutex::new(HashMap::<String, String>::new()));
-        let put_secrets_bg = Arc::clone(&put_secrets);
-
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten().take(12) {
+            for stream in listener.incoming().flatten() {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut req_line = String::new();
                 if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
                     continue;
                 }
-                let mut len = 0usize;
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
                     if line.trim().is_empty() {
                         break;
                     }
-                    if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
-                        len = v.trim().parse().unwrap_or(0);
-                    }
                 }
-                let mut body = vec![0u8; len];
-                let _ = reader.read_exact(&mut body);
                 let mut parts = req_line.split_whitespace();
-                let method = parts.next().unwrap_or("");
+                let _method = parts.next().unwrap_or("");
                 let target = parts.next().unwrap_or("");
-
-                let send_json = |st: &str, json: &str| {
+                let send = |st: &str, body: &str| {
                     let _ = write!(
                         &stream,
-                        "HTTP/1.1 {st}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
-                        json.len()
+                        "HTTP/1.1 {st}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
                     );
                 };
-
-                if method == "GET" && target.ends_with("/git/ref/heads/main") {
-                    send_json("200 OK", r#"{"object":{"sha":"commit1"}}"#);
-                } else if method == "GET" && target.ends_with("/git/commits/commit1") {
-                    send_json("200 OK", r#"{"tree":{"sha":"tree1"}}"#);
-                } else if method == "GET" && target.contains("/git/trees/tree1") {
-                    send_json(
-                        "200 OK",
-                        r#"{"tree":[{"path":"daily/hello.md","type":"blob","sha":"blob1"},{"path":".github/workflows/old.yml","type":"blob","sha":"blob2"}],"truncated":false}"#,
-                    );
-                } else if method == "GET" && target.ends_with("/git/blobs/blob1") {
-                    let _ = write!(
-                        &stream,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{note_blob}",
-                        note_blob.len()
-                    );
-                } else if method == "GET" && target.contains("/contents/.github/workflows/") {
-                    send_json("404 Not Found", "{}");
-                } else if method == "PUT" && target.contains("/contents/.github/workflows/") {
-                    send_json("201 Created", r#"{"content":{"sha":"wfsha"}}"#);
-                } else if method == "GET" && target.ends_with("/actions/secrets/public-key") {
-                    send_json(
-                        "200 OK",
-                        &format!(r#"{{"key_id":"kid1","key":"{recipient_pk_b64}"}}"#),
-                    );
-                } else if method == "PUT" && target.contains("/actions/secrets/") {
-                    let name = target.rsplit('/').next().unwrap_or("").to_string();
-                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-                    let enc = v["encrypted_value"].as_str().unwrap().to_string();
-                    put_secrets_bg.lock().unwrap().insert(name, enc);
-                    send_json("201 Created", "{}");
+                if target.ends_with("/git/ref/heads/main") {
+                    send("200 OK", r#"{"object":{"sha":"commit1"}}"#);
+                } else if target.ends_with("/git/commits/commit1") {
+                    send("200 OK", r#"{"tree":{"sha":"tree1"}}"#);
+                } else if target.contains("/git/trees/tree1") {
+                    send("200 OK", r#"{"tree":[{"path":"daily/hello.md","type":"blob","sha":"blob1"},{"path":".github/workflows/old.yml","type":"blob","sha":"blob2"}],"truncated":false}"#);
+                } else if target.ends_with("/git/blobs/blob1") {
+                    send("200 OK", note_blob);
+                } else {
+                    send("404 Not Found", "{}");
                 }
             }
         });
 
-        let r2 = R2StorageProvider {
-            endpoint: r2_endpoint,
-            bucket: "test-bucket".into(),
-            public_base_url: None,
-            access_key_id: "AK123".into(),
-            secret_access_key: "SK456".into(),
-        };
-
         let init = rt
-            .block_on(init_r2_from_github_and_install_workflow(
-                &gh_api,
-                "main",
-                "ghp_test",
-                &r2,
-                "vault",
-                &tmp,
-                &R2BackupSchedule {
-                    frequency: "monthly".into(),
-                    hour: 5,
-                    weekday: 0,
-                    day: 10,
-                    tz_offset_min: 0,
-                },
-            ))
+            .block_on(init_r2_from_github(&gh_api, "main", "ghp_test", &provider(r2_endpoint), "vault", &tmp))
             .unwrap();
-
-        assert_eq!(init.deleted_r2_objects, 1);
         assert_eq!(init.seeded_r2_objects, 1);
         assert!(!init.repo_was_empty);
-        assert!(init.secrets_uploaded);
-        assert!(init.secrets_warning.is_none());
-
-        let r_guard = remote_store.lock().unwrap();
-        assert!(!r_guard.contains_key("vault/old_only_in_r2.md"));
-        assert!(!r_guard.contains_key("vault/.github/workflows/old.yml"));
-        assert_eq!(r_guard.get("vault/daily/hello.md").unwrap(), note_blob.as_bytes());
-        assert_eq!(r_guard.get("nib/2026/12/img.webp").unwrap(), b"unrelated media stays");
+        let r = remote_store.lock().unwrap();
+        assert!(!r.contains_key("vault/old_only_in_r2.md"));
+        assert!(!r.contains_key("vault/.github/workflows/old.yml"));
+        assert_eq!(r.get("vault/daily/hello.md").unwrap(), note_blob.as_bytes());
+        assert_eq!(r.get("nib/2026/12/img.webp").unwrap(), b"unrelated media stays");
         assert!(!tmp.join("stale.md").exists());
         assert_eq!(fs::read_to_string(tmp.join("daily/hello.md")).unwrap(), note_blob);
-
-        let secs = put_secrets.lock().unwrap();
-        assert_eq!(secs.len(), 4);
-        assert!(secs.contains_key("NIB_R2_SECRET_ACCESS_KEY"));
         let _ = fs::remove_dir_all(&tmp);
     }
 

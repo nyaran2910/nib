@@ -111,10 +111,61 @@ pub struct R2ObjectEntry {
     pub key: String,
     pub etag: String,
     pub size: u64,
+    /// ISO 8601 time of the last write, as R2 reports it
+    pub last_modified: String,
+}
+
+/// What a conditional `GET` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionalObject {
+    NotModified,
+    Missing,
+    Found { bytes: Vec<u8>, etag: String },
+}
+
+/// The parts of an R2 S3 API address such as `https://<account>.r2.cloudflarestorage.com/<bucket>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R2Address {
+    pub account_id: Option<String>,
+    /// Kept only for endpoints the account ID cannot rebuild (jurisdictions such as `eu`)
+    pub endpoint: Option<String>,
+    pub bucket: Option<String>,
+}
+
+/// Reads an R2 S3 API URL (or a bare account ID). `None` when it is neither.
+pub fn parse_r2_address(input: &str) -> Option<R2Address> {
+    let raw = input.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let is_hex_id = |s: &str| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit());
+    if is_hex_id(raw) {
+        return Some(R2Address { account_id: Some(raw.to_ascii_lowercase()), ..Default::default() });
+    }
+    let without_scheme = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw);
+    let (host, path) = match without_scheme.find('/') {
+        Some(i) => (&without_scheme[..i], &without_scheme[i + 1..]),
+        None => (without_scheme, ""),
+    };
+    let host = host.to_ascii_lowercase();
+    let rest = host.strip_suffix(".r2.cloudflarestorage.com")?;
+    let mut parts = rest.split('.');
+    let account = parts.next().filter(|a| !a.is_empty())?.to_string();
+    let jurisdiction = parts.next();
+    let bucket = path.split(['/', '?', '#']).next().filter(|b| !b.is_empty()).map(str::to_string);
+    Some(R2Address {
+        account_id: Some(account),
+        endpoint: jurisdiction.map(|_| format!("https://{host}")),
+        bucket,
+    })
 }
 
 /// Cloudflare R2 / S3-compatible provider using AWS Signature Version 4 (`auto` region).
 /// Credentials are entered by the user in Settings and stored locally in `~/.local/state/nib/credentials.json`.
+#[derive(Clone)]
 pub struct R2StorageProvider {
     pub endpoint: String,
     pub bucket: String,
@@ -489,6 +540,78 @@ impl R2StorageProvider {
         Err(StorageError::DeleteFailed(format!("HTTP {status}: {body}")))
     }
 
+    /// `GET /{bucket}/{key}` with `If-None-Match`: nothing is downloaded while the object is unchanged.
+    pub async fn get_object_if_changed(
+        &self,
+        key: &str,
+        etag: Option<&str>,
+    ) -> Result<ConditionalObject, StorageError> {
+        let (canonical_uri, url) = self.encoded_object_paths(key.trim_start_matches('/'));
+        let headers = self.signed_headers("GET", &canonical_uri, None, &[])?;
+        let mut req = Self::http_client()?.get(&url).headers(headers);
+        if let Some(tag) = etag.map(str::trim).filter(|s| !s.is_empty()) {
+            req = req.header(reqwest::header::IF_NONE_MATCH, format!("\"{}\"", tag.trim_matches('"')));
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let new_etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().trim_matches('"').to_ascii_lowercase())
+            .unwrap_or_default();
+        match status {
+            304 => Ok(ConditionalObject::NotModified),
+            404 => Ok(ConditionalObject::Missing),
+            200..=299 => {
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?
+                    .to_vec();
+                let etag = if new_etag.is_empty() { crate::core::r2_sync::md5_hex(&bytes) } else { new_etag };
+                Ok(ConditionalObject::Found { bytes, etag })
+            }
+            code => {
+                let body = resp.text().await.unwrap_or_default();
+                Err(StorageError::ConnectionFailed(format!("HTTP {code}: {body}")))
+            }
+        }
+    }
+
+    /// Bucket names the keys can see (`GET /`). Keys made for one bucket get a 403 here.
+    pub async fn list_buckets(&self) -> Result<Vec<String>, StorageError> {
+        let headers = self.signed_headers("GET", "/", None, &[])?;
+        let resp = Self::http_client()?
+            .get(format!("{}/", self.endpoint))
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        let status = resp.status();
+        let xml = resp
+            .text()
+            .await
+            .map_err(|e| StorageError::ConnectionFailed(e.to_string()))?;
+        if !status.is_success() {
+            return Err(StorageError::ConnectionFailed(format!("HTTP {status}")));
+        }
+        let mut names = Vec::new();
+        let mut cursor = xml.as_str();
+        while let Some(start) = cursor.find("<Bucket>") {
+            let after = &cursor[start + "<Bucket>".len()..];
+            let Some(end) = after.find("</Bucket>") else { break };
+            if let Some(name) = extract_xml_tag(&after[..end], "Name") {
+                names.push(unescape_xml(name));
+            }
+            cursor = &after[end..];
+        }
+        Ok(names)
+    }
+
     /// Extracts the R2 object key if `url` belongs to this bucket's public base URL or endpoint.
     pub fn key_from_url(&self, url: &str) -> Option<String> {
         let base_url = url.trim().split(['?', '#']).next().unwrap_or("");
@@ -655,7 +778,10 @@ fn parse_list_objects_v2_xml(xml: &str) -> Result<ListObjectsPage, StorageError>
             let size = extract_xml_tag(block, "Size")
                 .and_then(|s| s.trim().parse::<u64>().ok())
                 .unwrap_or(0);
-            entries.push(R2ObjectEntry { key, etag, size });
+            let last_modified = extract_xml_tag(block, "LastModified")
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            entries.push(R2ObjectEntry { key, etag, size, last_modified });
         }
         cursor = &after_start[end + "</Contents>".len()..];
     }

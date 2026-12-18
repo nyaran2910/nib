@@ -132,6 +132,11 @@ pub struct AppConfig {
     pub last_tab_close: String,
     /// UI language: "system" | "en" | "ja"
     pub language: String,
+    /// How Open Note / Open Folder ask for a path: "prompt" (the input in the middle of the
+    /// window, with suggestions and Tab completion) or "dialog" (the system file dialog)
+    pub open_picker: String,
+    /// Where the prompt starts: "home" (`~/`) or "root" (`/`)
+    pub open_prompt_base: String,
     pub editor: EditorConfig,
     pub appearance: AppearanceConfig,
     pub ui: UiVisibilityConfig,
@@ -181,6 +186,8 @@ pub struct EditorConfig {
 pub struct AppearanceConfig {
     /// "system" | "light" | "dark"
     pub theme: String,
+    pub light_theme: String,
+    pub dark_theme: String,
     pub sidebar_width: u16,
     /// Pixel delta per panel resize step (e.g. 5px)
     pub panel_resize_step: u16,
@@ -295,6 +302,34 @@ pub struct StorageCredentials {
     pub r2_access_key_id: Option<String>,
     pub r2_secret_access_key: Option<String>,
     pub github_token: Option<String>,
+    /// Keys of one vault (by vault ID), used before the shared ones above
+    pub vaults: BTreeMap<String, VaultCredentials>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VaultCredentials {
+    pub r2_access_key_id: Option<String>,
+    pub r2_secret_access_key: Option<String>,
+    pub github_token: Option<String>,
+}
+
+fn non_empty(v: &Option<String>) -> Option<String> {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+impl StorageCredentials {
+    /// The keys a vault uses: its own, else the shared ones.
+    pub fn for_vault(&self, vault_id: &str) -> StorageCredentials {
+        let own = self.vaults.get(vault_id).cloned().unwrap_or_default();
+        StorageCredentials {
+            r2_access_key_id: non_empty(&own.r2_access_key_id).or_else(|| non_empty(&self.r2_access_key_id)),
+            r2_secret_access_key: non_empty(&own.r2_secret_access_key)
+                .or_else(|| non_empty(&self.r2_secret_access_key)),
+            github_token: non_empty(&own.github_token).or_else(|| non_empty(&self.github_token)),
+            vaults: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,11 +392,15 @@ pub struct AppearanceConfigOverride {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VaultSyncState {
-    /// Whether initial vault setup has been completed on this device (used by mobile onboarding)
+    /// Stable identifier of this vault on this device
+    pub id: String,
+    /// Display name (defaults to the folder name)
+    pub name: String,
+    /// Whether the vault has been set up (a vault in the list always is)
     pub initialized: bool,
     /// "local" | "icloud" | "github" | "r2"
     pub mode: String,
-    /// Base vault folder path on this device
+    /// The vault's root folder on this device. Sync runs only for windows opened exactly here.
     pub vault_path: Option<String>,
     /// Normalized GitHub repository ("owner/repo") when mode == "github"
     pub github_repo: Option<String>,
@@ -371,35 +410,43 @@ pub struct VaultSyncState {
     pub r2_account_id: Option<String>,
     /// Cloudflare R2 bucket name when mode == "r2"
     pub r2_bucket: Option<String>,
-    /// Optional custom Cloudflare R2 S3 endpoint when mode == "r2"
+    /// Optional custom Cloudflare R2 S3 endpoint (jurisdiction endpoints) when mode == "r2"
     pub r2_endpoint: Option<String>,
     /// Key prefix inside the R2 bucket for vault notes (default: "vault")
     pub r2_prefix: String,
-    /// Optional scheduled GitHub Actions backup for R2 vaults
-    pub r2_github_backup_enabled: bool,
-    /// Normalized GitHub backup repository ("owner/repo") when R2 -> GitHub backup is enabled
+    /// Seconds between cheap checks for changes made elsewhere (R2 only, 0 = only on focus)
+    pub r2_poll_sec: u32,
+    #[serde(default)]
+    pub r2_timing_migrated: bool,
+    /// Seconds of quiet after an edit before it is sent (R2 only)
+    pub r2_push_delay_sec: u32,
+    /// What happens when the same note changed on two devices: "merge" | "copy"
+    pub conflict_mode: String,
+    /// ETag of the remote change marker (`<prefix>/.nib-sync/head.json`) last seen
+    pub r2_head_etag: Option<String>,
+    /// R2 vaults: keep a history in GitHub. "off" | "periodic" | "manual"
+    pub history_mode: String,
+    /// GitHub repository ("owner/repo") that keeps the history of an R2 vault
     pub r2_github_repo: Option<String>,
-    /// Branch in the backup repository (default: "main")
+    /// Branch in the history repository (default: "main")
     pub r2_github_branch: String,
-    /// Backup frequency: "daily" | "weekly" | "monthly"
-    pub r2_backup_frequency: String,
-    /// Local backup hour of day (0..=23)
-    pub r2_backup_hour: u8,
-    /// Day of week for weekly backups (0 = Sunday .. 6 = Saturday)
-    pub r2_backup_weekday: u8,
-    /// Day of month for monthly backups (1..=28)
-    pub r2_backup_day: u8,
-    /// Local timezone offset in minutes east of UTC (e.g. +540 for JST)
-    pub r2_backup_tz_offset_min: i32,
-    /// Whether R2 has been destructively initialized from the linked GitHub repo
+    /// Whether R2 was set up from the history repository's files
     pub r2_github_initialized: bool,
-    /// Whether GitHub Actions secrets were uploaded for automated R2 backup
-    pub r2_github_secrets_configured: bool,
-    /// Auto-sync interval in minutes while app is open (default: 5; 0 disables timer)
+    /// Minutes between checks whether the history is due (periodic mode)
+    pub history_check_min: u32,
+    /// Hours since the last history commit before the next one is made (periodic mode)
+    pub history_every_hours: u32,
+    /// Commit message for history commits, with `{{date}}` and `{{device}}`
+    pub history_commit_template: String,
+    /// When the history was last saved (RFC 3339)
+    pub history_last_at: Option<String>,
+    /// The last history commit
+    pub history_last_sha: Option<String>,
+    /// Full sync interval in minutes while a window has the vault open (0 = never on a timer)
     pub sync_interval_min: u32,
-    /// Automatically sync on app launch / foreground return (default: true)
+    /// Sync when the vault is opened and when the app comes back to the front
     pub sync_on_startup: bool,
-    /// Commit message template supporting `{{date}}` and `{{device}}`
+    /// Commit message template supporting `{{date}}` and `{{device}}` (GitHub mode)
     pub commit_message_template: String,
     /// Last synced commit SHA (for status display & iOS GitHub API delta sync)
     pub last_sync_sha: Option<String>,
@@ -414,6 +461,8 @@ pub struct VaultSyncState {
 impl Default for VaultSyncState {
     fn default() -> Self {
         Self {
+            id: String::new(),
+            name: String::new(),
             initialized: false,
             mode: "local".to_string(),
             vault_path: None,
@@ -423,16 +472,20 @@ impl Default for VaultSyncState {
             r2_bucket: None,
             r2_endpoint: None,
             r2_prefix: "vault".to_string(),
-            r2_github_backup_enabled: false,
+            r2_poll_sec: 3,
+            r2_timing_migrated: true,
+            r2_push_delay_sec: 1,
+            conflict_mode: "merge".to_string(),
+            r2_head_etag: None,
+            history_mode: "off".to_string(),
             r2_github_repo: None,
             r2_github_branch: "main".to_string(),
-            r2_backup_frequency: "daily".to_string(),
-            r2_backup_hour: 3,
-            r2_backup_weekday: 0,
-            r2_backup_day: 1,
-            r2_backup_tz_offset_min: 540,
             r2_github_initialized: false,
-            r2_github_secrets_configured: false,
+            history_check_min: 5,
+            history_every_hours: 24,
+            history_commit_template: "history: {{date}} ({{device}})".to_string(),
+            history_last_at: None,
+            history_last_sha: None,
             sync_interval_min: 5,
             sync_on_startup: true,
             commit_message_template: "sync: {{date}} ({{device}})".to_string(),
@@ -444,6 +497,19 @@ impl Default for VaultSyncState {
     }
 }
 
+impl VaultSyncState {
+    pub fn is_remote(&self) -> bool {
+        self.mode == "github" || self.mode == "r2"
+    }
+
+    pub fn dir(&self) -> Option<PathBuf> {
+        self.vault_path
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(expand_tilde)
+    }
+}
+
 /// Device-local state stored strictly at `~/.local/state/nib/state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -451,9 +517,100 @@ pub struct LocalState {
     pub recent_paths: Vec<String>,
     pub sidebar_visible: bool,
     pub last_opened_file: Option<String>,
-    pub vault: VaultSyncState,
+    /// Every vault on this device. A vault is a folder with sync settings; opening that folder
+    /// as a window's root syncs it, opening one of its subfolders does not.
+    pub vaults: Vec<VaultSyncState>,
+    /// The vault opened last (the phone shows this one; new desktop windows start in it)
+    pub current_vault: Option<String>,
+    /// The desktop welcome guide was finished or skipped
+    pub onboarding_done: bool,
+    /// Single-vault state from before vaults were a list; moved into `vaults` on load
+    #[serde(skip_serializing)]
+    pub vault: Option<VaultSyncState>,
     /// Vault path -> plugin ID -> hash of the code allowed to run on this device
     pub allowed_plugins: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl LocalState {
+    pub fn vault_by_id(&self, id: &str) -> Option<&VaultSyncState> {
+        self.vaults.iter().find(|v| v.id == id)
+    }
+
+    pub fn vault_by_id_mut(&mut self, id: &str) -> Option<&mut VaultSyncState> {
+        self.vaults.iter_mut().find(|v| v.id == id)
+    }
+
+    /// The vault whose root is exactly `dir` (a subfolder of a vault is not that vault).
+    pub fn vault_for_dir(&self, dir: &Path) -> Option<&VaultSyncState> {
+        let want = normalize_dir(dir);
+        self.vaults
+            .iter()
+            .find(|v| v.dir().map(|d| normalize_dir(&d)) == Some(want.clone()))
+    }
+
+    /// The current vault, else the first one.
+    pub fn current(&self) -> Option<&VaultSyncState> {
+        self.current_vault
+            .as_deref()
+            .and_then(|id| self.vault_by_id(id))
+            .or_else(|| self.vaults.first())
+    }
+
+    /// Moves the old single vault into the list.
+    pub fn migrate(&mut self) {
+        if let Some(mut legacy) = self.vault.take() {
+            let has_path = legacy.vault_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+            if legacy.initialized && has_path && self.vaults.is_empty() {
+                if legacy.id.is_empty() {
+                    legacy.id = new_vault_id();
+                }
+                if legacy.name.trim().is_empty() {
+                    legacy.name = default_vault_name(legacy.vault_path.as_deref().unwrap_or(""));
+                }
+                self.current_vault = Some(legacy.id.clone());
+                self.vaults.push(legacy);
+            }
+        }
+        for v in &mut self.vaults {
+            if !v.r2_timing_migrated {
+                if v.mode == "r2" && (v.r2_poll_sec, v.r2_push_delay_sec) == (30, 3) {
+                    v.r2_poll_sec = 3;
+                    v.r2_push_delay_sec = 1;
+                }
+                v.r2_timing_migrated = true;
+            }
+            if v.id.is_empty() {
+                v.id = new_vault_id();
+            }
+            if v.name.trim().is_empty() {
+                v.name = default_vault_name(v.vault_path.as_deref().unwrap_or(""));
+            }
+            v.initialized = true;
+        }
+    }
+}
+
+pub fn new_vault_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+pub fn default_vault_name(path: &str) -> String {
+    let p = expand_tilde(path);
+    p.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "Vault".to_string())
+}
+
+/// A folder path compared as written by the user: `~` expanded, symlinks resolved when the folder
+/// exists, no trailing slash.
+pub fn normalize_dir(dir: &Path) -> PathBuf {
+    let raw = dir.to_string_lossy();
+    let expanded = expand_tilde(&raw);
+    let resolved = expanded.canonicalize().unwrap_or(expanded);
+    let text = resolved.to_string_lossy().to_string();
+    let trimmed = text.trim_end_matches('/');
+    PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -491,6 +648,8 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme: "system".to_string(),
+            light_theme: "default".into(),
+            dark_theme: "default".into(),
             sidebar_width: 248,
             panel_resize_step: 5,
             animations: true,
@@ -577,6 +736,8 @@ impl Default for AppConfig {
             startup_behavior: "close_window".to_string(),
             last_tab_close: "always".to_string(),
             language: "system".to_string(),
+            open_picker: "prompt".to_string(),
+            open_prompt_base: "home".to_string(),
             editor: EditorConfig::default(),
             appearance: AppearanceConfig::default(),
             ui: UiVisibilityConfig::default(),
@@ -696,7 +857,10 @@ impl Default for LocalState {
             recent_paths: Vec::new(),
             sidebar_visible: true,
             last_opened_file: None,
-            vault: VaultSyncState::default(),
+            vaults: Vec::new(),
+            current_vault: None,
+            onboarding_done: false,
+            vault: None,
             allowed_plugins: BTreeMap::new(),
         }
     }
@@ -917,7 +1081,14 @@ pub fn repair_container_paths() {
 pub fn load_local_state() -> LocalState {
     let path = local_state_file();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(state) = serde_json::from_str::<LocalState>(&raw) {
+        if let Ok(mut state) = serde_json::from_str::<LocalState>(&raw) {
+            let before = serde_json::to_string(&state.vaults).unwrap_or_default();
+            let had_legacy = state.vault.is_some();
+            state.migrate();
+            // IDs given while moving into the list must stay the same from now on
+            if had_legacy || serde_json::to_string(&state.vaults).unwrap_or_default() != before {
+                let _ = save_local_state(&state);
+            }
             return state;
         }
     }
@@ -1127,6 +1298,18 @@ pub fn save_vault_storage_config(vault_dir: &Path, storage: &StorageConfig) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moves_only_the_old_r2_timing_pair_once() {
+        let mut state: LocalState = serde_json::from_str(r#"{"vaults":[{"mode":"r2","r2_poll_sec":30,"r2_push_delay_sec":3},{"mode":"r2","r2_poll_sec":0,"r2_push_delay_sec":3}]}"#).unwrap();
+        state.migrate();
+        assert_eq!(state.vaults[0].r2_poll_sec, 3);
+        assert_eq!(state.vaults[1].r2_poll_sec, 0);
+        state.vaults[0].r2_poll_sec = 30;
+        state.vaults[0].r2_push_delay_sec = 3;
+        state.migrate();
+        assert_eq!(state.vaults[0].r2_poll_sec, 30);
+    }
 
     #[test]
     fn old_webp_default_is_raised_but_a_chosen_quality_stays() {
@@ -1339,6 +1522,7 @@ mod tests {
             r2_access_key_id: Some("abcd12345678wxyz".into()),
             r2_secret_access_key: Some("super-secret".into()),
             github_token: Some("github_pat_1234567890abcd".into()),
+            ..Default::default()
         };
         let status = credentials_status(&creds);
         assert!(status.has_access_key_id);

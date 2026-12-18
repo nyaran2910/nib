@@ -1,5 +1,13 @@
+#[cfg(desktop)]
+pub mod cli;
 mod commands;
+#[cfg(desktop)]
+mod control;
 mod core;
+#[cfg(target_os = "macos")]
+mod default_app;
+#[cfg(desktop)]
+mod remote_watch;
 #[cfg(target_os = "ios")]
 mod ios_chrome;
 #[cfg(target_os = "ios")]
@@ -18,10 +26,8 @@ use std::path::PathBuf;
 use tauri::Manager;
 
 fn resolve_cli_launch_target() -> Option<WindowLaunchTarget> {
-    let arg = std::env::args().nth(1)?;
-    if arg.starts_with('-') {
-        return None;
-    }
+    // `nib` starts the app as `--gui <path>` (see cli::launch_app)
+    let arg = std::env::args().skip(1).find(|a| !a.starts_with('-'))?;
     let path = PathBuf::from(&arg);
     let resolved = path.canonicalize().unwrap_or(path);
     if resolved.is_dir() {
@@ -82,6 +88,10 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             scripting::install(app.handle());
+            #[cfg(desktop)]
+            control::start(app.handle());
+            #[cfg(desktop)]
+            remote_watch::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -116,6 +126,9 @@ pub fn run() {
             commands::storage::encode_webp,
             commands::plugins::list_plugins,
             commands::plugins::list_included_plugins,
+            commands::plugins::community_plugins,
+            commands::plugins::install_community_plugin,
+            commands::config::custom_themes,
             commands::plugins::add_included_plugin,
             commands::plugins::remove_plugin,
             commands::plugins::allow_plugin,
@@ -160,14 +173,24 @@ pub fn run() {
             commands::storage::migrate_local_images_to_r2,
             commands::sync::get_vault_info,
             commands::sync::setup_vault,
-            commands::sync::update_vault_sync_settings,
+            commands::sync::update_vault_settings,
+            commands::sync::remove_vault,
+            commands::sync::set_current_vault,
+            commands::sync::set_onboarding_done,
             commands::sync::clear_github_token,
             commands::sync::sync_vault_now,
+            commands::sync::poll_vault,
+            commands::sync::save_vault_history,
             commands::sync::switch_branch,
-            commands::sync::init_r2_github_backup,
-            commands::sync::update_r2_github_backup_schedule,
-            commands::sync::disable_r2_github_backup,
-            commands::sync::trigger_r2_github_backup_now,
+            commands::sync::parse_r2_url,
+            commands::sync::list_r2_buckets,
+            commands::sync::test_vault_r2,
+            commands::sync::vault_setup_code,
+            commands::fs::suggest_paths,
+            commands::window::install_cli,
+            commands::window::report_commands,
+            commands::window::markdown_default_app,
+            commands::window::make_nib_default_for_markdown,
             commands::git::git_status,
             commands::git::git_history,
             commands::git::git_commit_files,
@@ -189,6 +212,17 @@ pub fn run() {
                 if let Ok(mut windows) = app_handle.state::<AppState>().windows.lock() {
                     let _ = windows.quit();
                 };
+                #[cfg(desktop)]
+                control::stop();
+            }
+            // Finder, `open note.md` and file associations
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                let paths: Vec<PathBuf> = urls.into_iter().filter_map(|u| u.to_file_path().ok()).collect();
+                if !paths.is_empty() {
+                    let app = app_handle.clone();
+                    std::thread::spawn(move || commands::window::open_paths(&app, paths));
+                }
             }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen {

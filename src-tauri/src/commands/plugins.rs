@@ -1,4 +1,4 @@
-use crate::core::config::{expand_tilde, save_local_state};
+use crate::core::config::expand_tilde;
 use crate::core::plugins::{self, PluginInfo, PluginManifest};
 use crate::core::search::NoteInfo;
 use crate::state::AppState;
@@ -64,16 +64,17 @@ pub fn allow_plugin(
     hash: Option<String>,
 ) -> Result<(), String> {
     let root = expand_tilde(&root_path);
-    let mut local = state
-        .local_state
-        .write()
-        .map_err(|_| "Failed to lock local state".to_string())?;
-    let allowed = local.allowed_plugins.entry(vault_key(&root)).or_default();
-    match hash {
-        Some(hash) => allowed.insert(id, hash),
-        None => allowed.remove(&id),
-    };
-    save_local_state(&local)
+    let (_, fresh) = crate::core::vault_ops::mutate_state(|local| {
+        let allowed = local.allowed_plugins.entry(vault_key(&root)).or_default();
+        match hash {
+            Some(hash) => allowed.insert(id, hash),
+            None => allowed.remove(&id),
+        };
+    })?;
+    if let Ok(mut guard) = state.local_state.write() {
+        *guard = fresh;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -115,4 +116,14 @@ pub async fn list_notes(
     })
     .await
     .map_err(|e| format!("Failed to list notes: {e}"))
+}
+
+#[tauri::command]
+pub async fn community_plugins() -> Result<Vec<crate::core::community::Entry>, String> {
+    crate::core::community::catalog().await
+}
+
+#[tauri::command]
+pub async fn install_community_plugin(root_path: String, id: String, sha256: String) -> Result<(), String> {
+    crate::core::community::install(&expand_tilde(&root_path), &id, Some(&sha256)).await
 }

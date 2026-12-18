@@ -30,3 +30,7 @@
 1. **Always Rebuild & Apply macOS App Every Turn**:
    - Whenever code changes are made to Nib, **always** rebuild the macOS app bundle (`pnpm tauri build --bundles app`), install/sync the updated `Nib.app` to the user's macOS app location (and `/Applications/Nib.app` if installed there), and relaunch it if it was running (or launch it cleanly) so the user immediately sees the latest changes on their machine without having to ask.
 
+
+## CLI parity
+
+Ship corresponding CLI commands and tests with every new GUI feature. Keep GUI and CLI behavior consistent through shared core logic and update CLI help.

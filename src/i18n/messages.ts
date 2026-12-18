@@ -7,6 +7,8 @@ export function describeSync(result: SyncResult): string {
   if (conflicts.length > 0) {
     return t("Synced. Both versions kept for {count}", { count: conflicts.length });
   }
+  const merged = result.merged?.length ?? 0;
+  if (merged > 0) return t("Synced. Edits from two devices merged in {count}", { count: merged });
   const received = pulled + deleted_local;
   const sent = pushed + deleted_remote;
   if (received > 0 && sent > 0) return t("Synced (↓{received} ↑{sent})", { received, sent });
@@ -28,6 +30,13 @@ const ERRORS: Array<[pattern: RegExp, text: string]> = [
     "{name} has no branch “{branch}”. Its default branch is “{actual}”",
   ],
   [/^GitHub network error/, "Could not reach GitHub. Check the connection"],
+  [/^This folder is not a vault/, "This folder is not a vault, so it does not sync"],
+  [/^“(?<name>.+)” already uses this folder\.$/, "“{name}” already uses this folder"],
+  [/^This vault no longer exists/, "This vault no longer exists"],
+  [/^No history repository is set/, "GitHub repository for the history is required."],
+  [/^A GitHub token is needed/, "A GitHub token is needed for the history repository."],
+  [/Invalid R2 credentials or insufficient bucket permissions/, "R2 refused the keys. Check them and their access to the bucket"],
+  [/^Connection failed: R2 bucket "(?<name>.+)" was not found/, "There is no R2 bucket “{name}”"],
   [/^GitHub repository URL is required/, "Enter the GitHub repository"],
   [/^GitHub Personal Access Token is required/, "A GitHub token is needed to send changes"],
   [/^The repository has too many files/, "The repository has too many files to sync on this device"],

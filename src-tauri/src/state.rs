@@ -41,6 +41,8 @@ pub struct AppState {
     pub image_refs: Mutex<ImageRefManager>,
     pub windows: Mutex<WindowStates>,
     pub window_targets: Mutex<HashMap<String, WindowLaunchTarget>>,
+    /// The first window asked what to open; later "open these files" events get windows of their own
+    pub main_target_taken: Mutex<bool>,
 }
 
 impl AppState {
@@ -57,6 +59,7 @@ impl AppState {
             image_refs: Mutex::new(ImageRefManager::new()),
             windows: Mutex::new(WindowStates::load()),
             window_targets: Mutex::new(HashMap::new()),
+            main_target_taken: Mutex::new(false),
         }
     }
 }

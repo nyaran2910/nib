@@ -1,5 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw, Trash2 } from "lucide-solid";
-import { For, Show, onMount } from "solid-js";
+import { For, Show, onMount, createSignal } from "solid-js";
 import { t } from "../../i18n";
 import type { PluginManifest, PluginStatus } from "../../state/ipc";
 import { PERMISSIONS, manifestText } from "./api";
@@ -69,6 +70,30 @@ function PluginRow(props: { manager: PluginManager; plugin: PluginStatus }) {
 }
 
 export function PluginSettings(props: { manager: PluginManager }) {
+  type Entry = { manifest: PluginManifest; sha256: string };
+  const [entries, setEntries] = createSignal<Entry[]>([]);
+  const [loading, setLoading] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [query, setQuery] = createSignal("");
+  const browse = async (entry?: Entry) => {
+    if (loading()) return;
+    setLoading(true);
+    setError("");
+    try {
+      if (entry) {
+        const rootPath = props.manager.rootDir();
+        if (!rootPath) return;
+        await invoke("install_community_plugin", { rootPath, id: entry.manifest.id, sha256: entry.sha256 });
+        await props.manager.refresh();
+      } else {
+        setEntries(await invoke<Entry[]>("community_plugins"));
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
   onMount(() => void props.manager.refresh());
   const notAdded = () =>
     props.manager
@@ -96,6 +121,32 @@ export function PluginSettings(props: { manager: PluginManager }) {
               >
                 {t("Add")}
               </button>
+            </div>
+          )}
+        </For>
+      </Show>
+      <div class="nib-setting-row">
+        <span>{t("Community plugins")}</span>
+        <button type="button" class="nib-secondary-btn" disabled={loading()} onClick={() => void browse()}>
+          {loading() ? "…" : t("Browse plugins")}
+        </button>
+      </div>
+      <Show when={error()}><div class="nib-plugin-note">{error()}</div></Show>
+      <Show when={entries().length}>
+        <input class="nib-input" type="search" placeholder={t("Search plugins")} onInput={e => setQuery(e.currentTarget.value)} />
+        <For each={entries().filter(({manifest: m}) =>
+          [m.id, m.name, m.author, summary(m)].join(" ").toLowerCase().includes(query().trim().toLowerCase()))}>
+          {entry => (
+            <div data-setting-row class="nib-setting-row nib-plugin-row">
+              <div class="nib-plugin-info">
+                <span>{manifestText(entry.manifest, "name")} · {entry.manifest.version}</span>
+                <span class="nib-plugin-note">{entry.manifest.author} · {summary(entry.manifest)}</span>
+              </div>
+              <Show when={!props.manager.plugins().some(p => p.id === entry.manifest.id)} fallback={<span>{t("Installed")}</span>}>
+                <button type="button" class="nib-secondary-btn" disabled={loading() || !props.manager.rootDir()} onClick={() => void browse(entry)}>
+                  {t("Add")}
+                </button>
+              </Show>
             </div>
           )}
         </For>

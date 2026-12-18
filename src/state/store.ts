@@ -1,3 +1,4 @@
+import { applyPalettes } from "./themes";
 import { indentLess, indentMore, moveLineDown, moveLineUp, redo, undo } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 import { createMemo, createSignal } from "solid-js";
@@ -28,14 +29,15 @@ import {
   createFolder,
   createNote,
   deleteNote,
-  disableR2GithubBackup,
   getConfig,
   getConfigPaths,
   getLocalState,
   getStorageCredentialsStatus,
   getVaultInfo,
   getWindowLaunchTarget,
-  initR2GithubBackup,
+  HISTORY_REPO_HAS_FILES,
+  installCli,
+  makeNibDefaultForMarkdown,
   isTauriRuntime,
   keepWindowState,
   listTrashedImages,
@@ -44,6 +46,13 @@ import {
   openInDefaultApp,
   openNewWindow,
   pickFolderDialog,
+  pickNoteDialog,
+  pollVault,
+  removeVault,
+  reportCommands,
+  saveVaultHistory,
+  setCurrentVault,
+  setOnboardingDone,
   purgeExpiredTrash,
   readDirectoryTree,
   readNote,
@@ -59,17 +68,14 @@ import {
   syncVaultNow,
   takeIntents,
   takeWindowState,
-  triggerR2GithubBackupNow,
   unwatchDirectory,
-  updateR2GithubBackupSchedule,
-  updateVaultSyncSettings,
+  updateVaultSettings,
   updateWindowState,
   writeNote,
   type AppConfig,
   type ConfigPathsInfo,
   type FileNode,
   type InheritedPanelLayout,
-  type InitR2GithubBackupPayload,
   type LineNumberMode,
   type R2MigrationResult,
   type RenderMode,
@@ -78,6 +84,7 @@ import {
   type StorageCredentialsStatus,
   type SyncResult,
   type VaultInfo,
+  type VaultSettingsPatch,
   type WindowState,
 } from "./ipc";
 import { createNoteCommands, type QuickPickRequest } from "./noteCommands";
@@ -284,6 +291,10 @@ const PANEL_TITLES: Record<PanelId, string> = {
   bottom: "Bottom Panel",
 };
 
+/** The window's folder is the root of a vault that syncs with GitHub or R2. */
+const isRemoteVault = (info: VaultInfo): boolean =>
+  info.state.initialized && (info.state.mode === "github" || info.state.mode === "r2");
+
 const DESKTOP_CATEGORIES = new Set(["Pane", "Panel", "Window"]);
 const DESKTOP_COMMANDS = new Set([
   "nib:move-container-next-pane",
@@ -292,6 +303,10 @@ const DESKTOP_COMMANDS = new Set([
   "nib:open-note-external",
   "nib:open-note-window",
   "nib:open-folder",
+  "nib:open-note",
+  "nib:install-cli",
+  "nib:default-markdown-app",
+  "nib:welcome",
   "nib:toggle-topbar",
   "nib:toggle-statusbar",
   "nib:toggle-vim",
@@ -318,6 +333,12 @@ export function createWindowStore() {
   });
   const [vaultInfo, setVaultInfo] = createSignal<VaultInfo>(structuredClone(DEFAULT_VAULT_INFO));
   const [vaultSetupOpen, setVaultSetupOpen] = createSignal<boolean>(false);
+  /** The vault the setup screen changes; `null` adds a new one */
+  const [vaultSetupTarget, setVaultSetupTarget] = createSignal<string | null>(null);
+  /** The Open prompt in the middle of the window: a note, or a folder */
+  const [pathPrompt, setPathPrompt] = createSignal<"file" | "folder" | null>(null);
+  /** Desktop welcome guide in the top-left corner */
+  const [onboardingOpen, setOnboardingOpen] = createSignal<boolean>(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal<boolean>(false);
   const [changeDirModalOpen, setChangeDirModalOpen] = createSignal<boolean>(false);
   const [contextMenu, setContextMenu] = createSignal<ContextMenuState | null>(null);
@@ -681,7 +702,27 @@ export function createWindowStore() {
     canRedo: false,
   });
 
+  let followingSystemTheme = false;
+  const followSystemTheme = () => {
+    const root = document.documentElement;
+    const win = getCurrentWindow();
+    void win
+      .theme()
+      .then((theme) => {
+        if (theme && root.hasAttribute("data-theme-auto")) root.setAttribute("data-theme", theme);
+      })
+      .catch(() => {});
+    if (followingSystemTheme) return;
+    followingSystemTheme = true;
+    void win
+      .onThemeChanged(({ payload }) => {
+        if (root.hasAttribute("data-theme-auto")) root.setAttribute("data-theme", payload);
+      })
+      .catch(() => {});
+  };
+
   const applyThemeTokens = (cfg: AppConfig) => {
+    void applyPalettes(cfg.appearance);
     setLanguageSetting(cfg.language);
     try {
       localStorage.setItem("nib:theme", cfg.appearance.theme);
@@ -691,8 +732,16 @@ export function createWindowStore() {
     const root = document.documentElement;
     if (cfg.appearance.theme === "light" || cfg.appearance.theme === "dark") {
       root.setAttribute("data-theme", cfg.appearance.theme);
+      root.removeAttribute("data-theme-auto");
+    } else if (isTauriRuntime() && !isMobile()) {
+      // "System": follow the window's own appearance, set explicitly so the page never depends on
+      // a web view that has not learnt the system appearance yet
+      root.setAttribute("data-theme-auto", "1");
+      followSystemTheme();
     } else {
+      // WKWebView tracks live iOS appearance through prefers-color-scheme.
       root.removeAttribute("data-theme");
+      root.removeAttribute("data-theme-auto");
     }
     if (isTauriRuntime()) {
       const nativeTheme =
@@ -708,26 +757,36 @@ export function createWindowStore() {
     root.style.setProperty("--nib-editor-line-height", String(cfg.editor.line_height));
   };
 
-  const loadFolder = async (folder: string) => {
+  /** Makes `folder` the window's root. When it is a vault's root the vault syncs; a subfolder of a
+   * vault is just a folder. */
+  const loadFolder = async (folder: string, opts: { sync?: boolean } = {}) => {
     const prev = rootDir();
     if (prev && prev !== folder) {
       await unwatchDirectory(prev);
     }
     try {
-      const [tree, effConfig, paths, local] = await Promise.all([
+      const [tree, effConfig, paths, local, info] = await Promise.all([
         readDirectoryTree(folder),
         getConfig(folder),
         getConfigPaths(folder),
         getLocalState(),
+        getVaultInfo(folder),
       ]);
       setRootDir(folder);
       setFileTree(tree);
       setConfig(effConfig);
       setConfigPaths(paths);
       applyThemeTokens(effConfig);
+      setVaultInfo(info);
+      setSyncStatus("idle");
+      setSyncMessage(null);
 
       const recent = [folder, ...local.recent_paths.filter((p) => p !== folder)].slice(0, 10);
       await saveLocalState({ ...local, recent_paths: recent });
+      if (info.state.initialized && info.state.id) {
+        void setCurrentVault(info.state.id);
+        if (opts.sync !== false && isRemoteVault(info) && info.state.sync_on_startup) void syncNow(true);
+      }
     } catch (err) {
       showToast(translateError(err));
     }
@@ -841,6 +900,7 @@ export function createWindowStore() {
     }
     pluginRegistry.emit("file:save", { path: savedPath });
     pluginRegistry.emit("notes:change", {});
+    scheduleVaultPush();
     if (!silent) showToast(t("Saved"));
   };
 
@@ -2409,11 +2469,6 @@ export function createWindowStore() {
     }
   };
 
-  const openFolderPicker = async () => {
-    const picked = await pickFolderDialog();
-    if (!picked) return;
-    await loadFolder(picked);
-  };
 
   const openAnotherWindow = async (dir?: string | null, file?: string | null) => {
     await openNewWindow(dir ?? rootDir(), file ?? null, {
@@ -2639,31 +2694,44 @@ export function createWindowStore() {
     setShortcutsOpen((prev) => !prev);
   };
 
-  const openVaultSetup = () => {
+  /** Opens the vault setup: to change `vaultId`, or with `null` to add a vault. */
+  const openVaultSetup = (vaultId: string | null = vaultInfo().state.initialized ? vaultInfo().state.id : null) => {
     setSearchModalOpen(false);
     setCommandPaletteOpen(false);
     setSettingsOpen(false);
     setShortcutsOpen(false);
     setMobileTabsOpen(false);
+    setVaultSetupTarget(vaultId);
     setVaultSetupOpen(true);
   };
 
   const refreshVaultInfo = async () => {
-    const info = await getVaultInfo();
+    const info = await getVaultInfo(rootDir());
     setVaultInfo(info);
     return info;
   };
 
+  /** Adds or changes a vault and opens it in this window. Throws HISTORY_REPO_HAS_FILES when the
+   * history repository has notes and the user has not agreed to start from them. */
   const runVaultSetup = async (payload: SetupVaultPayload) => {
     setSyncStatus("syncing");
     try {
+      await flushOpenNotes();
       const res = await setupVault(payload);
-      setVaultInfo(res.info);
       await refreshR2CredsStatus();
-      if (res.info.state.vault_path) {
-        await loadFolder(res.info.state.vault_path);
+      const path = res.info.state.vault_path;
+      if (path) {
+        await loadFolder(path, { sync: false });
+        await reconcileOpenNotes();
+      } else {
+        setVaultInfo(res.info);
       }
-      if (res.sync_result) {
+      if (res.seeded_from_history != null) {
+        const msg = t("Started from the history repository ({count} files)", { count: res.seeded_from_history });
+        setSyncStatus("ok");
+        setSyncMessage(msg);
+        showToast(msg);
+      } else if (res.sync_result) {
         setSyncStatus("ok");
         setSyncMessage(describeSync(res.sync_result));
         showToast(describeSync(res.sync_result));
@@ -2674,78 +2742,174 @@ export function createWindowStore() {
       }
       return res;
     } catch (err) {
-      setSyncStatus("error");
-      setSyncMessage(translateError(err));
+      if (String(err).includes(HISTORY_REPO_HAS_FILES)) {
+        setSyncStatus("idle");
+      } else {
+        setSyncStatus("error");
+        setSyncMessage(translateError(err));
+      }
       throw err;
     }
   };
 
-  const linkR2GithubBackup = async (payload: InitR2GithubBackupPayload) => {
-    setSyncStatus("syncing");
+  const updateVault = async (vaultId: string, patch: VaultSettingsPatch) => {
+    await updateVaultSettings(vaultId, patch);
+    return refreshVaultInfo();
+  };
+
+  /** Takes a vault off the list after asking; its notes stay where they are. */
+  const forgetVault = async (vaultId: string) => {
+    const vault = vaultInfo().vaults.find((v) => v.id === vaultId);
+    if (!vault) return false;
+    const ok = await confirmDialog(
+      t("Remove “{name}” from Nib? Its notes stay in the folder, in R2 and in GitHub.", { name: vault.name }),
+      t("Remove Vault"),
+    );
+    if (!ok) return false;
+    await removeVault(vaultId);
+    await refreshVaultInfo();
+    showToast(t("Removed “{name}”", { name: vault.name }));
+    return true;
+  };
+
+  /** Opens a vault's root in this window (it syncs there). */
+  const openVault = async (vaultId: string) => {
+    const vault = vaultInfo().vaults.find((v) => v.id === vaultId);
+    if (!vault?.vault_path) return;
+    await flushOpenNotes();
+    await loadFolder(vault.vault_path);
+  };
+
+  const pickVault = (placeholder: string, onPick: (id: string) => void) => {
+    const vaults = vaultInfo().vaults;
+    if (vaults.length === 0) {
+      showToast(t("No vaults yet"));
+      openVaultSetup(null);
+      return;
+    }
+    setQuickPick({
+      placeholder,
+      items: vaults.map((v) => ({
+        id: v.id,
+        label: v.name,
+        detail: v.vault_path ?? "",
+        keywords: `${v.mode} ${v.r2_bucket ?? ""} ${v.github_repo ?? ""}`,
+      })),
+      onPick,
+    });
+  };
+
+  const openVaultPicker = () => pickVault(t("Open vault…"), (id) => void openVault(id));
+  const removeVaultPicker = () => pickVault(t("Remove vault…"), (id) => void forgetVault(id));
+
+  /** R2 vaults: saves the history to GitHub now. */
+  const saveHistoryNow = async () => {
+    if (!isRemoteVault(vaultInfo()) || vaultInfo().state.mode !== "r2") {
+      showToast(t("History in GitHub is for Cloudflare R2 vaults"));
+      return;
+    }
     try {
       await flushOpenNotes();
-      const res = await initR2GithubBackup(payload);
-      setVaultInfo(res.info);
-      if (res.info.state.vault_path) {
-        await loadFolder(res.info.state.vault_path);
-        await reconcileOpenNotes();
-      }
-      setSyncStatus("ok");
-      const msg = res.result.repo_was_empty
-        ? t("Initialized empty R2 vault from GitHub")
-        : t("Initialized R2 from GitHub ({count} files)", { count: res.result.seeded_r2_objects });
-      setSyncMessage(msg);
-      showToast(msg);
-      return res;
+      const res = await saveVaultHistory(rootDir(), false);
+      await refreshVaultInfo();
+      if (!res || res.added_or_changed + res.deleted === 0) showToast(t("History is up to date"));
+      else showToast(t("Saved history ({count} files)", { count: res.added_or_changed + res.deleted }));
     } catch (err) {
-      setSyncStatus("error");
-      setSyncMessage(translateError(err));
-      throw err;
+      showToast(t("History failed: {reason}", { reason: translateError(err) }));
     }
   };
 
-  const saveR2GithubBackupSchedule = async (payload: {
-    frequency: "daily" | "weekly" | "monthly" | string;
-    hour: number;
-    weekday: number;
-    day: number;
-    tzOffsetMin: number;
-    githubToken?: string | null;
-  }) => {
-    const res = await updateR2GithubBackupSchedule(payload);
-    setVaultInfo(res.info);
-    showToast(t("Backup schedule updated"));
-    return res;
+  /** Periodic history: commits when the chosen hours have passed since the last one. */
+  const historyTick = async () => {
+    const st = vaultInfo().state;
+    if (!isRemoteVault(vaultInfo()) || st.mode !== "r2" || st.history_mode !== "periodic") return;
+    try {
+      await flushOpenNotes();
+      const res = await saveVaultHistory(rootDir(), true);
+      if (res) await refreshVaultInfo();
+    } catch {
+      // Tried again at the next check
+    }
   };
 
-  const turnOffR2GithubBackup = async () => {
-    const info = await disableR2GithubBackup();
-    setVaultInfo(info);
-    showToast(t("GitHub backup disabled"));
+  const clearGithubPat = async (vaultId: string = vaultInfo().state.id) => {
+    const info = await clearGithubToken(vaultId);
+    await refreshVaultInfo();
     return info;
   };
 
-  const runR2GithubBackupNow = async () => {
-    await triggerR2GithubBackupNow();
-    showToast(t("GitHub Actions backup triggered"));
+  // ---- Opening notes, folders and vaults ----
+
+  /** Opens a note: in this window when it is inside the window's folder (or the window has none),
+   * else in a new window rooted at the note's folder. */
+  const openNotePath = async (path: string) => {
+    const root = rootDir()?.replace(/\/+$/, "") ?? null;
+    if (!root || path.startsWith(`${root}/`)) {
+      await openFile(path);
+      return;
+    }
+    const folder = path.slice(0, path.lastIndexOf("/")) || "/";
+    await openNewWindow(folder, path);
   };
 
-  const saveVaultSyncSettings = async (payload: {
-    syncIntervalMin: number;
-    syncOnStartup: boolean;
-    commitMessageTemplate: string;
-    githubBranch?: string | null;
-    githubToken?: string | null;
-  }) => {
-    const info = await updateVaultSyncSettings(payload);
-    setVaultInfo(info);
-    return info;
+  const openFolderPath = async (dir: string) => {
+    const clean = dir.replace(/\/+$/, "") || "/";
+    await flushOpenNotes();
+    await loadFolder(clean);
   };
 
-  const clearGithubPat = async () => {
-    const info = await clearGithubToken();
-    setVaultInfo(info);
-    return info;
+  const usesDialog = () => config().open_picker === "dialog";
+
+  const openNotePicker = async () => {
+    if (usesDialog()) {
+      const picked = await pickNoteDialog();
+      if (picked) await openNotePath(picked);
+      return;
+    }
+    setPathPrompt("file");
+  };
+
+  const openFolderPicker = async () => {
+    if (usesDialog()) {
+      const picked = await pickFolderDialog();
+      if (picked) await openFolderPath(picked);
+      return;
+    }
+    setPathPrompt("folder");
+  };
+
+  const finishOnboarding = () => {
+    setOnboardingOpen(false);
+    void setOnboardingDone(true);
+  };
+
+  const installCommandLine = async () => {
+    try {
+      const link = await installCli();
+      showToast(t("Installed {path}", { path: link }));
+    } catch (err) {
+      showToast(translateError(err));
+    }
+  };
+
+  const makeDefaultMarkdownApp = async () => {
+    try {
+      await makeNibDefaultForMarkdown();
+      showToast(t("Nib now opens Markdown files"));
+    } catch (err) {
+      showToast(translateError(err));
+    }
+  };
+
+  /** Tells the app's command line which commands there are, with their keys. */
+  const publishCommands = () => {
+    const list = pluginRegistry.getCommands().map((c) => ({
+      id: c.id,
+      title: c.title,
+      category: c.category ?? "",
+      keys: [keymap.keyOf(c.id)].filter(Boolean),
+    }));
+    void reportCommands(list).catch(() => {});
   };
 
   let syncInFlight = false;
@@ -2767,10 +2931,34 @@ export function createWindowStore() {
     await reconcileOpenNotes();
   };
 
-  const syncNow = (silent = false, message?: string) =>
-    syncWith(silent, () => syncVaultNow(rootDir(), message));
+  /** Syncs the vault rooted at this window's folder. Other folders, subfolders of a vault among
+   * them, do not sync. */
+  const syncNow = (silent = false, message?: string): Promise<SyncResult | null> => {
+    if (!isRemoteVault(vaultInfo())) {
+      if (!silent) showToast(t("This folder is not a vault, so it does not sync"));
+      return Promise.resolve(null);
+    }
+    return syncWith(silent, () => syncVaultNow(rootDir(), message));
+  };
   const switchToBranch = (name: string, create: boolean) =>
     syncWith(false, () => switchBranch(rootDir(), name, create));
+
+  /** What every sync does with its result. */
+  const afterSync = async (res: SyncResult, silent: boolean) => {
+    setSyncStatus("ok");
+    setSyncMessage(describeSync(res));
+    await refreshVaultInfo();
+    const merged = res.merged?.length ?? 0;
+    if (res.pulled > 0 || res.deleted_local > 0 || res.conflicts.length > 0 || merged > 0) {
+      await refreshTree();
+    }
+    if (res.warnings && res.warnings.length > 0) {
+      const suffix = res.warnings.length > 1 ? ` (+${res.warnings.length - 1})` : "";
+      showToast(`${translateError(res.warnings[0])}${suffix}`);
+    } else if (!silent || res.conflicts.length > 0 || res.pulled > 0 || merged > 0) {
+      showToast(describeSync(res));
+    }
+  };
 
   const syncWith = async (
     silent: boolean,
@@ -2782,20 +2970,7 @@ export function createWindowStore() {
     try {
       await flushOpenNotes();
       const res = await run();
-      setSyncStatus("ok");
-      setSyncMessage(describeSync(res));
-      await refreshVaultInfo();
-
-      if (res.pulled > 0 || res.deleted_local > 0 || res.conflicts.length > 0) {
-        await refreshTree();
-      }
-
-      if (res.warnings && res.warnings.length > 0) {
-        const suffix = res.warnings.length > 1 ? ` (+${res.warnings.length - 1})` : "";
-        showToast(`${translateError(res.warnings[0])}${suffix}`);
-      } else if (!silent || res.conflicts.length > 0 || res.pulled > 0 || res.pushed > 0) {
-        showToast(describeSync(res));
-      }
+      await afterSync(res, silent);
       return res;
     } catch (err) {
       const msg = translateError(err);
@@ -2811,6 +2986,41 @@ export function createWindowStore() {
       await reconcileOpenNotes();
       syncInFlight = false;
     }
+  };
+
+  /** R2: one cheap request; pulls only when another device changed the vault. */
+  const pollRemote = async () => {
+    const info = vaultInfo();
+    if (syncInFlight || !isRemoteVault(info) || info.state.mode !== "r2") return;
+    syncInFlight = true;
+    try {
+      const res = await pollVault(rootDir());
+      if (res) {
+        await afterSync(res, true);
+        await reconcileOpenNotes();
+      }
+    } catch {
+      // Offline or the bucket is away: the next check tries again
+    } finally {
+      syncInFlight = false;
+    }
+  };
+
+  let pushTimer: number | undefined;
+  /** R2: sends edits a few seconds after the last save, like Obsidian Sync. */
+  const scheduleVaultPush = () => {
+    const info = vaultInfo();
+    if (!isRemoteVault(info) || info.state.mode !== "r2") return;
+    if (pushTimer !== undefined) window.clearTimeout(pushTimer);
+    const delay = Math.max(1, info.state.r2_push_delay_sec || 1) * 1000;
+    pushTimer = window.setTimeout(() => {
+      pushTimer = undefined;
+      if (syncInFlight) {
+        scheduleVaultPush();
+        return;
+      }
+      void syncNow(true);
+    }, delay);
   };
 
   const refreshTrashCount = async () => {
@@ -2917,7 +3127,16 @@ export function createWindowStore() {
       { id: "nib:focus-pane-up", title: "Focus Pane Up", category: "Pane", run: () => focusPaneDirection("up") },
       { id: "nib:focus-pane-down", title: "Focus Pane Down", category: "Pane", run: () => focusPaneDirection("down") },
       { id: "nib:new-window", title: "New Window", category: "Window", defaultKeybinding: "Mod-Shift-n", noRepeat: true, run: () => void openAnotherWindow() },
-      { id: "nib:open-folder", title: "Open Folder", category: "File", defaultKeybinding: "Mod-o", noRepeat: true, run: () => void openFolderPicker() },
+      { id: "nib:open-note", title: "Open Note…", category: "File", defaultKeybinding: "Mod-o", noRepeat: true, run: () => void openNotePicker() },
+      { id: "nib:open-folder", title: "Open Folder…", category: "File", defaultKeybinding: "Mod-Shift-o", noRepeat: true, run: () => void openFolderPicker() },
+      { id: "nib:open-vault", title: "Open Vault…", category: "Vault", defaultKeybinding: "Mod-Ctrl-o", noRepeat: true, run: () => openVaultPicker() },
+      { id: "nib:vault-add", title: "Vault: Add Vault…", category: "Vault", run: () => openVaultSetup(null) },
+      { id: "nib:vault-remove", title: "Vault: Remove Vault…", category: "Vault", run: () => removeVaultPicker() },
+      { id: "nib:vault-settings", title: "Vault: Sync Settings", category: "Vault", run: () => openSettings({ section: "sync" }) },
+      { id: "nib:vault-history-now", title: "Vault: Save History to GitHub Now", category: "Vault", run: () => void saveHistoryNow() },
+      { id: "nib:install-cli", title: "Install Command Line Tool", category: "App", run: () => void installCommandLine() },
+      { id: "nib:default-markdown-app", title: "Make Nib the Default App for Markdown", category: "App", run: () => void makeDefaultMarkdownApp() },
+      { id: "nib:welcome", title: "Show Welcome Guide", category: "App", run: () => setOnboardingOpen(true) },
       { id: "nib:toggle-left-panel", title: "Toggle Left Side Panel", category: "Panel", defaultKeybinding: "Mod-Shift-s", run: () => void togglePanel("left") },
       { id: "nib:toggle-right-panel", title: "Toggle Right Side Panel", category: "Panel", defaultKeybinding: "Mod-Shift-.", run: () => void togglePanel("right") },
       { id: "nib:toggle-bottom-panel", title: "Toggle Bottom Panel", category: "Panel", defaultKeybinding: "Mod-Shift-b", run: () => void togglePanel("bottom") },
@@ -2945,11 +3164,11 @@ export function createWindowStore() {
       { id: "nib:open-settings", title: "Settings", category: "App", defaultKeybinding: "Mod-,", run: () => openSettings() },
       { id: "nib:command-palette", title: "Command Palette", category: "App", defaultKeybinding: "Mod-Shift-p", run: () => openCommandPalette() },
       { id: "nib:search-omni", title: "Omni Search", category: "Search", defaultKeybinding: "Mod-k", run: () => openSearch("omni") },
-      { id: "nib:search-files", title: "Find File", category: "Search", defaultKeybinding: "Mod-Shift-o", run: () => openSearch("files") },
+      { id: "nib:search-files", title: "Find File", category: "Search", defaultKeybinding: "Mod-p", run: () => openSearch("files") },
       { id: "nib:search-content", title: "Search Content", category: "Search", defaultKeybinding: "Mod-Shift-f", run: () => openSearch("content") },
       { id: "nib:search-tags", title: "Search Tags", category: "Search", defaultKeybinding: "Mod-Shift-t", run: () => openSearch("tags") },
-      { id: "nib:sync-now", title: "Git: Sync Now", category: "Sync", defaultKeybinding: "Mod-Shift-g", run: () => void syncNow(false) },
-      { id: "nib:vault-setup", title: "Vault: Setup / Sync", category: "Sync", run: () => openVaultSetup() },
+      { id: "nib:sync-now", title: "Sync Now", category: "Sync", defaultKeybinding: "Mod-Shift-g", run: () => void syncNow(false) },
+      { id: "nib:vault-setup", title: "Vault: Set Up This Vault…", category: "Sync", run: () => openVaultSetup() },
       { id: "nib:shortcuts", title: "Keyboard Shortcuts", category: "App", defaultKeybinding: "Mod-/", run: () => openShortcuts() },
     ];
 
@@ -3003,14 +3222,17 @@ export function createWindowStore() {
 
     // On mobile (iOS), run Obsidian-style first-launch vault setup if uninitialized
     if (vInfo.platform === "mobile" && !vInfo.state.initialized) {
+      setVaultSetupTarget(null);
       setVaultSetupOpen(true);
       return;
     }
+    // The desktop works without a vault; a guide in the corner offers one the first time
+    if (!mobilePlatform && !vInfo.onboarding_done) setOnboardingOpen(true);
 
-    const initialRoot = target.root_dir ?? vInfo.state.vault_path ?? null;
+    const initialRoot = target.root_dir ?? (mobilePlatform ? vInfo.state.vault_path : null) ?? null;
     if (initialRoot) {
       try {
-        await loadFolder(initialRoot);
+        await loadFolder(initialRoot, { sync: false });
       } catch {
         // Folder may have been moved or not yet created
       }
@@ -3141,11 +3363,7 @@ export function createWindowStore() {
       }
     }
 
-    if (
-      (vInfo.state.mode === "github" || vInfo.state.mode === "r2") &&
-      vInfo.state.initialized &&
-      vInfo.state.sync_on_startup
-    ) {
+    if (isRemoteVault(vaultInfo()) && vaultInfo().state.sync_on_startup) {
       void syncNow(true);
     }
     scheduleWindowStateSync();
@@ -3220,11 +3438,29 @@ export function createWindowStore() {
     runIntents,
     searchSeed,
     runVaultSetup,
-    linkR2GithubBackup,
-    saveR2GithubBackupSchedule,
-    turnOffR2GithubBackup,
-    runR2GithubBackupNow,
-    saveVaultSyncSettings,
+    vaultSetupTarget,
+    setVaultSetupTarget,
+    updateVault,
+    forgetVault,
+    openVault,
+    openVaultPicker,
+    removeVaultPicker,
+    saveHistoryNow,
+    historyTick,
+    pollRemote,
+    scheduleVaultPush,
+    isVaultWindow: () => isRemoteVault(vaultInfo()),
+    pathPrompt,
+    setPathPrompt,
+    openNotePicker,
+    openNotePath,
+    openFolderPath,
+    onboardingOpen,
+    setOnboardingOpen,
+    finishOnboarding,
+    installCommandLine,
+    makeDefaultMarkdownApp,
+    publishCommands,
     clearGithubPat,
     syncStatus,
     syncMessage,

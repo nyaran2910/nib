@@ -1,29 +1,29 @@
+import { revealInFileManager } from "../state/ipc";
+import { themes } from "../state/themes";
 import {
   Code2,
-  FolderOpen,
   FolderTree,
   GitBranch,
   Image as ImageIcon,
   Keyboard,
   Layout,
   Puzzle,
-  RefreshCw,
   Search,
   Sliders,
   Smartphone,
   X,
 } from "lucide-solid";
 import ModalDragStrip from "./ModalDragStrip";
-import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { VaultSettings } from "./VaultSettings";
+import { For, Show, createEffect, createMemo, createSignal, createResource, untrack } from "solid-js";
 import { ContainerSettings, containerSettingsText } from "../containers/ContainerSettings";
-import { LANGUAGES, language, t } from "../i18n";
-import { describeSync, translateError } from "../i18n/messages";
+import { LANGUAGES, t } from "../i18n";
+import { translateError } from "../i18n/messages";
 import { KeymapSettings, keymapMatches } from "../keymap/KeymapSettings";
 import type { KeyScope } from "../keymap/resolve";
 import {
   DEFAULT_CONFIG,
   confirmDialog,
-  pickFolderDialog,
   saveVaultStorageSettings,
   scanVaultLocalImages,
   suggestDirectories,
@@ -33,7 +33,6 @@ import {
   type StatusBarAlign,
   type StatusBarItemConfig,
   type StatusBarVisibility,
-  type VaultMode,
 } from "../state/ipc";
 import { PluginSettings } from "../plugins/sandbox/PluginSettings";
 import type { PluginManager } from "../plugins/sandbox/manager";
@@ -104,6 +103,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
   let sheetRef: HTMLDivElement | undefined;
   let backdropRef: HTMLDivElement | undefined;
 
+  const [palettes] = createResource(() => props.store.settingsOpen(), themes);
   const [draft, setDraft] = createSignal<AppConfig>(structuredClone(props.store.config()));
   const [activeSection, setActiveSection] = createSignal<SectionId>("general");
   const [search, setSearch] = createSignal("");
@@ -122,54 +122,6 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
   const [localImages, setLocalImages] = createSignal<LocalImageSummary | null>(null);
   const [migrateMsg, setMigrateMsg] = createSignal<string | null>(null);
   const [keyScope, setKeyScope] = createSignal<KeyScope | null>(null);
-
-  // Device-local Vault & Sync draft state (stored in state.json / credentials.json, never in config.toml)
-  const [vaultMode, setVaultMode] = createSignal<VaultMode>("local");
-  const [vaultPathDraft, setVaultPathDraft] = createSignal("");
-  const [githubRepoDraft, setGithubRepoDraft] = createSignal("");
-  const [githubBranchDraft, setGithubBranchDraft] = createSignal("main");
-  const [githubTokenDraft, setGithubTokenDraft] = createSignal("");
-  const [syncIntervalDraft, setSyncIntervalDraft] = createSignal(5);
-  const [syncOnStartupDraft, setSyncOnStartupDraft] = createSignal(true);
-  const [commitTemplateDraft, setCommitTemplateDraft] = createSignal("sync: {{date}} ({{device}})");
-  const [vaultStatusMsg, setVaultStatusMsg] = createSignal<string | null>(null);
-  const [vaultBusy, setVaultBusy] = createSignal(false);
-  // Cloudflare R2 vault draft & optional scheduled GitHub backup
-  const [r2VaultAccountIdDraft, setR2VaultAccountIdDraft] = createSignal("");
-  const [r2VaultBucketDraft, setR2VaultBucketDraft] = createSignal("");
-  const [r2VaultPrefixDraft, setR2VaultPrefixDraft] = createSignal("vault");
-  const [r2VaultAccessKeyDraft, setR2VaultAccessKeyDraft] = createSignal("");
-  const [r2VaultSecretKeyDraft, setR2VaultSecretKeyDraft] = createSignal("");
-  const [r2BackupEnabledDraft, setR2BackupEnabledDraft] = createSignal(false);
-  const [r2BackupRepoDraft, setR2BackupRepoDraft] = createSignal("");
-  const [r2BackupBranchDraft, setR2BackupBranchDraft] = createSignal("main");
-  const [r2BackupTokenDraft, setR2BackupTokenDraft] = createSignal("");
-  const [r2BackupFreqDraft, setR2BackupFreqDraft] = createSignal<"daily" | "weekly" | "monthly">("daily");
-  const [r2BackupHourDraft, setR2BackupHourDraft] = createSignal(3);
-  const [r2BackupWeekdayDraft, setR2BackupWeekdayDraft] = createSignal(0);
-  const [r2BackupDayDraft, setR2BackupDayDraft] = createSignal(1);
-  const [r2BackupConfirmWipe, setR2BackupConfirmWipe] = createSignal(false);
-  const [r2BackupForceReinit, setR2BackupForceReinit] = createSignal(false);
-  const [r2BackupBusy, setR2BackupBusy] = createSignal(false);
-  const [r2BackupMsg, setR2BackupMsg] = createSignal<string | null>(null);
-
-  const HOURS_24 = Array.from({ length: 24 }, (_, i) => i);
-  const DAYS_28 = Array.from({ length: 28 }, (_, i) => i + 1);
-  const weekdayLabels = () => [
-    t("Sunday"),
-    t("Monday"),
-    t("Tuesday"),
-    t("Wednesday"),
-    t("Thursday"),
-    t("Friday"),
-    t("Saturday"),
-  ];
-  const localTzOffsetMin = () => -new Date().getTimezoneOffset();
-  const formatUtcOffsetLabel = (offsetMin: number) => {
-    const sign = offsetMin >= 0 ? "+" : "-";
-    const abs = Math.abs(offsetMin);
-    return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
-  };
 
   createEffect(() => {
     if (props.store.settingsOpen()) {
@@ -190,56 +142,10 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
       setCredMessage(null);
       setR2Busy(false);
       setMigrateMsg(null);
-      setVaultStatusMsg(null);
-      setGithubTokenDraft("");
-      setR2VaultAccessKeyDraft("");
-      setR2VaultSecretKeyDraft("");
-      setR2BackupTokenDraft("");
-      setR2BackupConfirmWipe(false);
-      setR2BackupForceReinit(false);
-      setR2BackupMsg(null);
       void props.store.refreshR2CredsStatus();
       void props.store.refreshTrashCount();
       refreshLocalImages();
-      void props.store.refreshVaultInfo().then((info) => {
-        const m =
-          info.state.mode === "github" ||
-          info.state.mode === "r2" ||
-          info.state.mode === "icloud" ||
-          info.state.mode === "local"
-            ? info.state.mode
-            : "local";
-        const storage = props.store.config().storage;
-        setVaultMode(m);
-        setVaultPathDraft(info.state.vault_path ?? "");
-        setGithubRepoDraft(info.state.github_repo ?? "");
-        setGithubBranchDraft(info.state.github_branch || "main");
-        setSyncIntervalDraft(info.state.sync_interval_min ?? 5);
-        setSyncOnStartupDraft(info.state.sync_on_startup ?? true);
-        setCommitTemplateDraft(info.state.commit_message_template || "sync: {{date}} ({{device}})");
-        setR2VaultAccountIdDraft(info.state.r2_account_id ?? storage.r2_account_id ?? "");
-        setR2VaultBucketDraft(info.state.r2_bucket ?? storage.r2_bucket ?? "");
-        setR2VaultPrefixDraft(info.state.r2_prefix || "vault");
-        setR2BackupEnabledDraft(Boolean(info.state.r2_github_backup_enabled));
-        setR2BackupRepoDraft(info.state.r2_github_repo ?? "");
-        setR2BackupBranchDraft(info.state.r2_github_branch || "main");
-        setR2BackupFreqDraft(
-          info.state.r2_backup_frequency === "weekly" || info.state.r2_backup_frequency === "monthly"
-            ? info.state.r2_backup_frequency
-            : "daily",
-        );
-        setR2BackupHourDraft(
-          Number.isFinite(info.state.r2_backup_hour) ? info.state.r2_backup_hour : 3,
-        );
-        setR2BackupWeekdayDraft(
-          Number.isFinite(info.state.r2_backup_weekday) ? info.state.r2_backup_weekday : 0,
-        );
-        setR2BackupDayDraft(
-          info.state.r2_backup_day >= 1 && info.state.r2_backup_day <= 28
-            ? info.state.r2_backup_day
-            : 1,
-        );
-      });
+      void props.store.refreshVaultInfo();
       if (typeof window === "undefined" || window.innerWidth > 768) {
         queueMicrotask(() => searchInputRef?.focus());
       }
@@ -343,237 +249,13 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
 
   const handleSave = async () => {
     await props.store.updateConfig(draft());
-    const ak = r2AccessKey().trim() || r2VaultAccessKeyDraft().trim() || null;
-    const sk = r2SecretKey().trim() || r2VaultSecretKeyDraft().trim() || null;
+    const ak = r2AccessKey().trim() || null;
+    const sk = r2SecretKey().trim() || null;
     if (ak || sk) {
       await props.store.saveR2Creds(ak, sk);
     }
-    await props.store.saveVaultSyncSettings({
-      syncIntervalMin: Math.max(0, Number(syncIntervalDraft()) || 0),
-      syncOnStartup: syncOnStartupDraft(),
-      commitMessageTemplate: commitTemplateDraft().trim() || "sync: {{date}} ({{device}})",
-      githubBranch: githubBranchDraft().trim() || "main",
-      githubToken: githubTokenDraft().trim() || null,
-    });
     props.store.setSettingsOpen(false);
     props.store.focusEditor();
-  };
-
-  const applyR2VaultSetup = async () => {
-    const res = await props.store.runVaultSetup({
-      mode: "r2",
-      vaultPath: vaultPathDraft().trim() || null,
-      r2AccountId: r2VaultAccountIdDraft().trim(),
-      r2Bucket: r2VaultBucketDraft().trim(),
-      r2Prefix: r2VaultPrefixDraft().trim() || "vault",
-      r2AccessKeyId: r2VaultAccessKeyDraft().trim() || null,
-      r2SecretAccessKey: r2VaultSecretKeyDraft().trim() || null,
-      syncIntervalMin: Math.max(0, Number(syncIntervalDraft()) || 0),
-      syncOnStartup: syncOnStartupDraft(),
-      commitMessageTemplate: commitTemplateDraft().trim() || "sync: {{date}} ({{device}})",
-    });
-    setVaultPathDraft(res.info.state.vault_path ?? "");
-    setR2VaultAccountIdDraft(res.info.state.r2_account_id ?? r2VaultAccountIdDraft());
-    setR2VaultBucketDraft(res.info.state.r2_bucket ?? r2VaultBucketDraft());
-    setR2VaultPrefixDraft(res.info.state.r2_prefix || "vault");
-    setR2VaultAccessKeyDraft("");
-    setR2VaultSecretKeyDraft("");
-    return res;
-  };
-
-  const handleApplyVault = async () => {
-    if (vaultBusy()) return;
-    setVaultBusy(true);
-    setVaultStatusMsg(null);
-    try {
-      const res =
-        vaultMode() === "r2"
-          ? await applyR2VaultSetup()
-          : await props.store.runVaultSetup({
-              mode: vaultMode(),
-              vaultPath: vaultPathDraft().trim() || null,
-              githubRepo: vaultMode() === "github" ? githubRepoDraft().trim() : null,
-              githubBranch: githubBranchDraft().trim() || "main",
-              githubToken: githubTokenDraft().trim() || null,
-              syncIntervalMin: Math.max(0, Number(syncIntervalDraft()) || 0),
-              syncOnStartup: syncOnStartupDraft(),
-              commitMessageTemplate: commitTemplateDraft().trim() || "sync: {{date}} ({{device}})",
-            });
-      setVaultPathDraft(res.info.state.vault_path ?? "");
-      setGithubRepoDraft(res.info.state.github_repo ?? "");
-      setGithubTokenDraft("");
-      setVaultStatusMsg(
-        res.sync_result ? describeSync(res.sync_result) : t("Vault is ready"),
-      );
-    } catch (err) {
-      setVaultStatusMsg(translateError(err));
-    } finally {
-      setVaultBusy(false);
-    }
-  };
-
-  const r2VaultFieldsReady = () => {
-    const info = props.store.vaultInfo();
-    const creds = props.store.r2CredsStatus();
-    const hasAk = Boolean(
-      r2VaultAccessKeyDraft().trim() || info.r2_access_key_id_preview || creds.has_access_key_id,
-    );
-    const hasSk = Boolean(
-      r2VaultSecretKeyDraft().trim() || info.has_r2_secret_key || creds.has_secret_access_key,
-    );
-    return Boolean(r2VaultAccountIdDraft().trim() && r2VaultBucketDraft().trim() && hasAk && hasSk);
-  };
-
-  const r2BackupNeedsInit = () => {
-    const st = props.store.vaultInfo().state;
-    if (!st.r2_github_initialized || r2BackupForceReinit()) return true;
-    const norm = (s: string) => s.trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").toLowerCase();
-    return (
-      norm(r2BackupRepoDraft()) !== norm(st.r2_github_repo ?? "") ||
-      (r2BackupBranchDraft().trim() || "main") !== (st.r2_github_branch || "main")
-    );
-  };
-
-  const handleTestVaultR2 = async () => {
-    if (vaultBusy()) return;
-    setVaultBusy(true);
-    setVaultStatusMsg(t("Testing connection…"));
-    try {
-      await testR2Connection({
-        rootDir: props.store.rootDir(),
-        accountId: r2VaultAccountIdDraft().trim() || null,
-        bucket: r2VaultBucketDraft().trim() || null,
-        accessKeyId: r2VaultAccessKeyDraft().trim() || null,
-        secretAccessKey: r2VaultSecretKeyDraft().trim() || null,
-      });
-      setVaultStatusMsg(t("R2 connection succeeded"));
-    } catch (err) {
-      setVaultStatusMsg(translateError(err));
-    } finally {
-      setVaultBusy(false);
-    }
-  };
-
-  const handleInitR2GithubBackup = async () => {
-    if (r2BackupBusy()) return;
-    setR2BackupMsg(null);
-    if (!r2BackupRepoDraft().trim()) {
-      setR2BackupMsg(t("GitHub repository URL (or owner/repo) is required."));
-      return;
-    }
-    if (!r2BackupTokenDraft().trim() && !props.store.vaultInfo().has_github_token) {
-      setR2BackupMsg(t("A GitHub token is needed to send changes"));
-      return;
-    }
-    if (!r2BackupConfirmWipe()) {
-      setR2BackupMsg(t("Confirm that existing R2 data can be overwritten before linking GitHub."));
-      return;
-    }
-    const ok = await confirmDialog(
-      t(
-        "Linking GitHub will delete all existing data currently in this R2 vault and initialize R2 from the GitHub repository. If the repository is empty, R2 will also become empty. Continue?",
-      ),
-      t("Initialize R2 from GitHub"),
-    );
-    if (!ok) return;
-
-    setR2BackupBusy(true);
-    try {
-      const st = props.store.vaultInfo().state;
-      if (st.mode !== "r2" || !st.initialized) {
-        await applyR2VaultSetup();
-      }
-      const res = await props.store.linkR2GithubBackup({
-        githubRepo: r2BackupRepoDraft().trim(),
-        githubBranch: r2BackupBranchDraft().trim() || "main",
-        githubToken: r2BackupTokenDraft().trim() || null,
-        frequency: r2BackupFreqDraft(),
-        hour: r2BackupHourDraft(),
-        weekday: r2BackupWeekdayDraft(),
-        day: r2BackupDayDraft(),
-        tzOffsetMin: localTzOffsetMin(),
-        confirmedWipe: true,
-      });
-      setR2BackupTokenDraft("");
-      setR2BackupConfirmWipe(false);
-      setR2BackupForceReinit(false);
-      setR2BackupMsg(
-        res.result.secrets_warning
-          ? translateError(res.result.secrets_warning)
-          : res.result.repo_was_empty
-            ? t("Initialized empty R2 vault from GitHub")
-            : t("Initialized R2 from GitHub ({count} files)", {
-                count: res.result.seeded_r2_objects,
-              }),
-      );
-    } catch (err) {
-      setR2BackupMsg(translateError(err));
-    } finally {
-      setR2BackupBusy(false);
-    }
-  };
-
-  const handleUpdateR2BackupSchedule = async () => {
-    if (r2BackupBusy()) return;
-    setR2BackupBusy(true);
-    setR2BackupMsg(null);
-    try {
-      const res = await props.store.saveR2GithubBackupSchedule({
-        frequency: r2BackupFreqDraft(),
-        hour: r2BackupHourDraft(),
-        weekday: r2BackupWeekdayDraft(),
-        day: r2BackupDayDraft(),
-        tzOffsetMin: localTzOffsetMin(),
-        githubToken: r2BackupTokenDraft().trim() || null,
-      });
-      setR2BackupTokenDraft("");
-      setR2BackupMsg(
-        res.secrets_warning ? res.secrets_warning : t("Backup schedule updated"),
-      );
-    } catch (err) {
-      setR2BackupMsg(translateError(err));
-    } finally {
-      setR2BackupBusy(false);
-    }
-  };
-
-  const handleRunR2BackupNow = async () => {
-    if (r2BackupBusy()) return;
-    setR2BackupBusy(true);
-    setR2BackupMsg(null);
-    try {
-      await props.store.runR2GithubBackupNow();
-      setR2BackupMsg(t("GitHub Actions backup triggered"));
-    } catch (err) {
-      setR2BackupMsg(translateError(err));
-    } finally {
-      setR2BackupBusy(false);
-    }
-  };
-
-  const handleDisableR2Backup = async () => {
-    if (r2BackupBusy()) return;
-    setR2BackupBusy(true);
-    try {
-      await props.store.turnOffR2GithubBackup();
-      setR2BackupEnabledDraft(false);
-      setR2BackupMsg(t("GitHub backup disabled"));
-    } catch (err) {
-      setR2BackupMsg(translateError(err));
-    } finally {
-      setR2BackupBusy(false);
-    }
-  };
-
-  const handleClearGithubToken = async () => {
-    await props.store.clearGithubPat();
-    setGithubTokenDraft("");
-    setVaultStatusMsg(t("Token cleared"));
-  };
-
-  const handleBrowseVaultPath = async () => {
-    const picked = await pickFolderDialog();
-    if (picked) setVaultPathDraft(picked);
   };
 
   const refreshLocalImages = () => {
@@ -1136,6 +818,85 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                       <option value="dark">{t("Dark")}</option>
                     </select>
                   </div>
+                  <For each={["light", "dark"] as const}>
+                    {(mode) => {
+                      const key = mode === "light" ? "light_theme" : "dark_theme";
+                      return (
+                        <div data-setting-row class="nib-setting-row">
+                          <span>{mode === "light" ? t("Light theme") : t("Dark theme")}</span>
+                          <select class="nib-input" value={draft().appearance[key]}
+                            onChange={e => {
+                              const value = e.currentTarget.value;
+                              setDraft(p => ({ ...p, appearance: { ...p.appearance, [key]: value } }));
+                            }}>
+                            <option value="default">{t("Default")}</option>
+                            <For each={Object.entries(palettes() ?? {}).filter(([, theme]) => theme[mode])}>
+                              {([id, theme]) => <option value={id} selected={draft().appearance[key] === id}>{theme.name}</option>}
+                            </For>
+                          </select>
+                        </div>
+                      );
+                    }}
+                  </For>
+                  <Show when={!isMobileSettings()}>
+                    <div data-setting-row class="nib-setting-row">
+                      <span>{t("Custom themes")}</span>
+                      <button type="button" class="nib-secondary-btn" onClick={() => {
+                        const file = props.store.configPaths().global_config_file;
+                        void revealInFileManager(file.replace(/config\.toml$/, "themes"));
+                      }}>{t("Show themes folder")}</button>
+                    </div>
+                  </Show>
+                  <div
+                    data-setting-row
+                    class={`nib-setting-row ${rowMatches("open note folder prompt dialog finder explorer cmd o") ? "is-search-match" : ""}`}
+                  >
+                    <span>{t("Open Note / Open Folder asks in")}</span>
+                    <select
+                      class="nib-input"
+                      value={draft().open_picker ?? "prompt"}
+                      onChange={(e) => setDraft((p) => ({ ...p, open_picker: e.currentTarget.value }))}
+                    >
+                      <option value="prompt" selected={(draft().open_picker ?? "prompt") === "prompt"}>{t("The prompt in the window")}</option>
+                      <option value="dialog" selected={draft().open_picker === "dialog"}>{t("The system file dialog")}</option>
+                    </select>
+                  </div>
+                  <Show when={(draft().open_picker ?? "prompt") === "prompt"}>
+                    <div
+                      data-setting-row
+                      class={`nib-setting-row ${rowMatches("open prompt start home root folder") ? "is-search-match" : ""}`}
+                    >
+                      <span>{t("The prompt starts at")}</span>
+                      <select
+                        class="nib-input"
+                        value={draft().open_prompt_base ?? "home"}
+                        onChange={(e) => setDraft((p) => ({ ...p, open_prompt_base: e.currentTarget.value }))}
+                      >
+                        <option value="home" selected={(draft().open_prompt_base ?? "home") === "home"}>{t("Home folder (~/)")}</option>
+                        <option value="root" selected={draft().open_prompt_base === "root"}>{t("Root of the disk (/)")}</option>
+                      </select>
+                    </div>
+                  </Show>
+                  <Show when={!isMobileSettings()}>
+                    <div
+                      data-setting-row
+                      class={`nib-setting-row ${rowMatches("default app markdown md finder double click open with") ? "is-search-match" : ""}`}
+                    >
+                      <span>{t("Open Markdown files with Nib")}</span>
+                      <button type="button" class="nib-secondary-btn" onClick={() => void props.store.makeDefaultMarkdownApp()}>
+                        {t("Make Default")}
+                      </button>
+                    </div>
+                    <div
+                      data-setting-row
+                      class={`nib-setting-row ${rowMatches("command line cli terminal nib install mcp") ? "is-search-match" : ""}`}
+                    >
+                      <span>{t("Command line tool (nib)")}</span>
+                      <button type="button" class="nib-secondary-btn" onClick={() => void props.store.installCommandLine()}>
+                        {t("Install")}
+                      </button>
+                    </div>
+                  </Show>
 
                   <div
                     data-setting-row
@@ -1641,700 +1402,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
               </Show>
 
               <Show when={showSection("sync")}>
-                <section class="nib-settings-section">
-                  <div
-                    data-setting-row
-                    class={`nib-setting-row ${rowMatches("vault storage mode github r2 cloudflare icloud local") ? "is-search-match" : ""}`}
-                  >
-                    <span>{t("Vault mode")}</span>
-                    <select
-                      class="nib-input"
-                      value={vaultMode()}
-                      onChange={(e) => setVaultMode(e.currentTarget.value as VaultMode)}
-                    >
-                      <option value="github">{t("GitHub Sync")}</option>
-                      <option value="r2">{t("Cloudflare R2")}</option>
-                      <option value="icloud">{t("iCloud Drive")}</option>
-                      <option value="local">{t("Local folder")}</option>
-                    </select>
-                  </div>
-
-                  <Show when={props.store.vaultInfo().platform !== "mobile" && vaultMode() !== "icloud"}>
-                    <div
-                      data-setting-row
-                      class={`nib-setting-row ${rowMatches("vault folder path local") ? "is-search-match" : ""}`}
-                    >
-                      <span>{t("Vault folder")}</span>
-                      <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          style={{ width: "210px" }}
-                          placeholder={props.store.vaultInfo().suggested_local_path}
-                          value={vaultPathDraft()}
-                          onInput={(e) => setVaultPathDraft(e.currentTarget.value)}
-                        />
-                        <button
-                          type="button"
-                          class="nib-secondary-btn"
-                          title={t("Choose Folder")}
-                          onClick={() => void handleBrowseVaultPath()}
-                        >
-                          <FolderOpen size={13} />
-                        </button>
-                      </div>
-                    </div>
-                  </Show>
-
-                  <Show when={vaultMode() === "icloud"}>
-                    <div class="nib-setting-row">
-                      <span class="nib-setting-hint">
-                        {props.store.vaultInfo().icloud_available
-                          ? props.store.vaultInfo().suggested_icloud_path
-                          : t("iCloud Drive requires an iCloud-signed build on iOS (personal sideloads use GitHub or Local).")}
-                      </span>
-                    </div>
-                  </Show>
-
-                  <Show when={vaultMode() === "github"}>
-                    <div class="nib-r2-panel">
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("github repo url repository") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Repository URL")}</span>
-                        <input
-                          class="nib-input"
-                          type="url"
-                          inputmode="url"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck={false}
-                          style={{ width: "240px" }}
-                          placeholder="https://github.com/owner/repo"
-                          value={githubRepoDraft()}
-                          onInput={(e) => setGithubRepoDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("github branch main") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Branch")}</span>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck={false}
-                          style={{ width: "130px" }}
-                          placeholder="main"
-                          value={githubBranchDraft()}
-                          onInput={(e) => setGithubBranchDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("github token pat auth") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Personal Access Token")}</span>
-                        <div class="nib-setting-inline-group" style={{ display: "flex", gap: "6px", "align-items": "center" }}>
-                          <input
-                            class="nib-input"
-                            type="password"
-                            autocapitalize="none"
-                            autocorrect="off"
-                            spellcheck={false}
-                            style={{ width: "184px" }}
-                            placeholder={
-                              props.store.vaultInfo().has_github_token
-                                ? props.store.vaultInfo().github_token_preview ?? t("Stored")
-                                : t("ghp_… / github_pat_…")
-                            }
-                            value={githubTokenDraft()}
-                            onInput={(e) => setGithubTokenDraft(e.currentTarget.value)}
-                          />
-                          <Show when={props.store.vaultInfo().has_github_token}>
-                            <button
-                              type="button"
-                              class="nib-secondary-btn"
-                              onClick={() => void handleClearGithubToken()}
-                            >
-                              {t("Clear")}
-                            </button>
-                          </Show>
-                        </div>
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("auto sync interval minutes") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Auto-sync interval (min)")}</span>
-                        <input
-                          class="nib-input"
-                          type="number"
-                          min="0"
-                          max="1440"
-                          style={{ width: "86px" }}
-                          value={syncIntervalDraft()}
-                          onInput={(e) =>
-                            setSyncIntervalDraft(Math.max(0, Number(e.currentTarget.value) || 0))
-                          }
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("sync on startup launch") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Sync on startup")}</span>
-                        <input
-                          type="checkbox"
-                          checked={syncOnStartupDraft()}
-                          onChange={(e) => setSyncOnStartupDraft(e.currentTarget.checked)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("commit message template") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Commit message")}</span>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          style={{ width: "240px" }}
-                          placeholder={t("sync: {{date}} ({{device}})")}
-                          value={commitTemplateDraft()}
-                          onInput={(e) => setCommitTemplateDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <Show
-                        when={
-                          draft().storage.provider !== "r2" &&
-                          ((localImages()?.image_count ?? 0) > 0 ||
-                            (localImages()?.large_files.length ?? 0) > 0)
-                        }
-                      >
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("r2 images large files offload") ? "is-search-match" : ""}`}
-                        >
-                          <span class="nib-setting-hint">
-                            {localImages()!.large_files.length > 0
-                              ? t("{count} local images ({size}), including {large} large files (>5 MB)", {
-                                  count: localImages()!.image_count,
-                                  size: formatBytes(localImages()!.total_bytes),
-                                  large: localImages()!.large_files.length,
-                                })
-                              : t("{count} local images in vault ({size})", {
-                                  count: localImages()!.image_count,
-                                  size: formatBytes(localImages()!.total_bytes),
-                                })}
-                          </span>
-                          <button
-                            type="button"
-                            class="nib-secondary-btn"
-                            onClick={() => {
-                              setDraft((p) => ({
-                                ...p,
-                                storage: { ...p.storage, provider: "r2" },
-                              }));
-                              setActiveSection("storage");
-                            }}
-                          >
-                            {t("Use Cloudflare R2")}
-                          </button>
-                        </div>
-                      </Show>
-                    </div>
-                  </Show>
-
-                  <Show when={vaultMode() === "r2"}>
-                    <div class="nib-r2-panel">
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("r2 account id cloudflare vault") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Account ID")}</span>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          style={{ width: "220px" }}
-                          value={r2VaultAccountIdDraft()}
-                          onInput={(e) => setR2VaultAccountIdDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("r2 bucket cloudflare vault") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Bucket")}</span>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          style={{ width: "220px" }}
-                          value={r2VaultBucketDraft()}
-                          onInput={(e) => setR2VaultBucketDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("r2 access key id cloudflare") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Access Key ID")}</span>
-                        <input
-                          class="nib-input"
-                          type="password"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck={false}
-                          style={{ width: "220px" }}
-                          placeholder={
-                            props.store.vaultInfo().r2_access_key_id_preview ??
-                            props.store.r2CredsStatus().access_key_id_preview ??
-                            ""
-                          }
-                          value={r2VaultAccessKeyDraft()}
-                          onInput={(e) => setR2VaultAccessKeyDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("r2 secret key cloudflare") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Secret Key")}</span>
-                        <input
-                          class="nib-input"
-                          type="password"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck={false}
-                          style={{ width: "220px" }}
-                          placeholder={
-                            props.store.vaultInfo().has_r2_secret_key ||
-                            props.store.r2CredsStatus().has_secret_access_key
-                              ? t("Stored")
-                              : ""
-                          }
-                          value={r2VaultSecretKeyDraft()}
-                          onInput={(e) => setR2VaultSecretKeyDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("r2 prefix vault path") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Vault Prefix")}</span>
-                        <input
-                          class="nib-input"
-                          type="text"
-                          autocapitalize="none"
-                          autocorrect="off"
-                          spellcheck={false}
-                          style={{ width: "160px" }}
-                          placeholder="vault"
-                          value={r2VaultPrefixDraft()}
-                          onInput={(e) => setR2VaultPrefixDraft(e.currentTarget.value)}
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("auto sync interval minutes r2") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Auto-sync interval (min)")}</span>
-                        <input
-                          class="nib-input"
-                          type="number"
-                          min="0"
-                          max="1440"
-                          style={{ width: "86px" }}
-                          value={syncIntervalDraft()}
-                          onInput={(e) =>
-                            setSyncIntervalDraft(Math.max(0, Number(e.currentTarget.value) || 0))
-                          }
-                        />
-                      </div>
-
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("sync on startup launch r2") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Sync on startup")}</span>
-                        <input
-                          type="checkbox"
-                          checked={syncOnStartupDraft()}
-                          onChange={(e) => setSyncOnStartupDraft(e.currentTarget.checked)}
-                        />
-                      </div>
-
-                      <div class="nib-setting-row">
-                        <span class="nib-setting-hint">{t("Verify R2 access before syncing")}</span>
-                        <div style={{ display: "flex", gap: "8px" }}>
-                          <button
-                            type="button"
-                            class="nib-secondary-btn"
-                            disabled={vaultBusy()}
-                            onClick={() => void handleTestVaultR2()}
-                          >
-                            {t("Test Connection")}
-                          </button>
-                          <button
-                            type="button"
-                            class="nib-secondary-btn"
-                            onClick={() => void handleClearCreds()}
-                          >
-                            {t("Clear")}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div class="nib-r2-panel" style={{ "margin-top": "8px" }}>
-                      <div
-                        data-setting-row
-                        class={`nib-setting-row ${rowMatches("github backup actions history r2 daily weekly monthly") ? "is-search-match" : ""}`}
-                      >
-                        <span>{t("Back up R2 history to GitHub (GitHub Actions)")}</span>
-                        <input
-                          type="checkbox"
-                          disabled={!r2VaultFieldsReady()}
-                          checked={r2BackupEnabledDraft()}
-                          onChange={(e) => {
-                            const next = e.currentTarget.checked;
-                            setR2BackupEnabledDraft(next);
-                            setR2BackupConfirmWipe(false);
-                            setR2BackupMsg(null);
-                            if (!next && props.store.vaultInfo().state.r2_github_backup_enabled) {
-                              void handleDisableR2Backup();
-                            }
-                          }}
-                        />
-                      </div>
-
-                      <Show when={!r2VaultFieldsReady()}>
-                        <div class="nib-setting-hint">
-                          {t("Fill in the 4 Cloudflare R2 fields above to configure optional scheduled GitHub backup.")}
-                        </div>
-                      </Show>
-
-                      <Show when={r2VaultFieldsReady() && r2BackupEnabledDraft()}>
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("github backup repository url") ? "is-search-match" : ""}`}
-                        >
-                          <span>{t("Repository URL")}</span>
-                          <input
-                            class="nib-input"
-                            type="url"
-                            inputmode="url"
-                            autocapitalize="none"
-                            autocorrect="off"
-                            spellcheck={false}
-                            style={{ width: "240px" }}
-                            placeholder="https://github.com/owner/repo"
-                            value={r2BackupRepoDraft()}
-                            onInput={(e) => {
-                              setR2BackupRepoDraft(e.currentTarget.value);
-                              setR2BackupConfirmWipe(false);
-                            }}
-                          />
-                        </div>
-
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("github backup branch") ? "is-search-match" : ""}`}
-                        >
-                          <span>{t("Branch")}</span>
-                          <input
-                            class="nib-input"
-                            type="text"
-                            autocapitalize="none"
-                            autocorrect="off"
-                            spellcheck={false}
-                            style={{ width: "130px" }}
-                            placeholder="main"
-                            value={r2BackupBranchDraft()}
-                            onInput={(e) => {
-                              setR2BackupBranchDraft(e.currentTarget.value);
-                              setR2BackupConfirmWipe(false);
-                            }}
-                          />
-                        </div>
-
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("github backup token pat") ? "is-search-match" : ""}`}
-                        >
-                          <span>{t("Personal Access Token")}</span>
-                          <div class="nib-setting-inline-group" style={{ display: "flex", gap: "6px", "align-items": "center" }}>
-                            <input
-                              class="nib-input"
-                              type="password"
-                              autocapitalize="none"
-                              autocorrect="off"
-                              spellcheck={false}
-                              style={{ width: "184px" }}
-                              placeholder={
-                                props.store.vaultInfo().has_github_token
-                                  ? props.store.vaultInfo().github_token_preview ?? t("Stored")
-                                  : t("ghp_… / github_pat_…")
-                              }
-                              value={r2BackupTokenDraft()}
-                              onInput={(e) => setR2BackupTokenDraft(e.currentTarget.value)}
-                            />
-                            <Show when={props.store.vaultInfo().has_github_token}>
-                              <button
-                                type="button"
-                                class="nib-secondary-btn"
-                                onClick={() => void handleClearGithubToken()}
-                              >
-                                {t("Clear")}
-                              </button>
-                            </Show>
-                          </div>
-                        </div>
-
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("backup schedule frequency daily weekly monthly") ? "is-search-match" : ""}`}
-                        >
-                          <span>{t("Frequency")}</span>
-                          <select
-                            class="nib-input"
-                            value={r2BackupFreqDraft()}
-                            onChange={(e) =>
-                              setR2BackupFreqDraft(
-                                e.currentTarget.value as "daily" | "weekly" | "monthly",
-                              )
-                            }
-                          >
-                            <option value="daily">{t("Daily")}</option>
-                            <option value="weekly">{t("Weekly")}</option>
-                            <option value="monthly">{t("Monthly")}</option>
-                          </select>
-                        </div>
-
-                        <div
-                          data-setting-row
-                          class={`nib-setting-row ${rowMatches("backup time hour schedule") ? "is-search-match" : ""}`}
-                        >
-                          <span>
-                            {t("Backup time ({tz})", {
-                              tz: formatUtcOffsetLabel(localTzOffsetMin()),
-                            })}
-                          </span>
-                          <select
-                            class="nib-input"
-                            value={String(r2BackupHourDraft())}
-                            onChange={(e) => setR2BackupHourDraft(Number(e.currentTarget.value) || 0)}
-                          >
-                            <For each={HOURS_24}>
-                              {(h) => (
-                                <option value={String(h)}>
-                                  {`${String(h).padStart(2, "0")}:00`}
-                                </option>
-                              )}
-                            </For>
-                          </select>
-                        </div>
-
-                        <Show when={r2BackupFreqDraft() === "weekly"}>
-                          <div class="nib-setting-row">
-                            <span>{t("Day of week")}</span>
-                            <select
-                              class="nib-input"
-                              value={String(r2BackupWeekdayDraft())}
-                              onChange={(e) =>
-                                setR2BackupWeekdayDraft(Number(e.currentTarget.value) || 0)
-                              }
-                            >
-                              <For each={weekdayLabels()}>
-                                {(label, idx) => <option value={String(idx())}>{label}</option>}
-                              </For>
-                            </select>
-                          </div>
-                        </Show>
-
-                        <Show when={r2BackupFreqDraft() === "monthly"}>
-                          <div class="nib-setting-row">
-                            <span>{t("Day of month")}</span>
-                            <select
-                              class="nib-input"
-                              value={String(r2BackupDayDraft())}
-                              onChange={(e) => setR2BackupDayDraft(Number(e.currentTarget.value) || 1)}
-                            >
-                              <For each={DAYS_28}>
-                                {(d) => <option value={String(d)}>{String(d)}</option>}
-                              </For>
-                            </select>
-                          </div>
-                        </Show>
-
-                        <Show
-                          when={r2BackupNeedsInit()}
-                          fallback={
-                            <div class="nib-setting-row" style={{ "flex-wrap": "wrap", gap: "8px" }}>
-                              <span class="nib-setting-hint">
-                                {props.store.vaultInfo().state.r2_github_secrets_configured
-                                  ? t("Workflow: .github/workflows/nib-r2-backup.yml")
-                                  : t(
-                                      "Workflow ready; add NIB_R2_* repository secrets if Actions lack access",
-                                    )}
-                              </span>
-                              <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
-                                <button
-                                  type="button"
-                                  class="nib-secondary-btn"
-                                  disabled={r2BackupBusy()}
-                                  onClick={() => void handleUpdateR2BackupSchedule()}
-                                >
-                                  {t("Update Schedule")}
-                                </button>
-                                <Show when={props.store.vaultInfo().state.r2_github_backup_enabled}>
-                                  <button
-                                    type="button"
-                                    class="nib-secondary-btn"
-                                    disabled={r2BackupBusy()}
-                                    onClick={() => void handleRunR2BackupNow()}
-                                  >
-                                    {t("Run Backup Now")}
-                                  </button>
-                                </Show>
-                                <button
-                                  type="button"
-                                  class="nib-secondary-btn"
-                                  disabled={r2BackupBusy()}
-                                  onClick={() => {
-                                    setR2BackupForceReinit(true);
-                                    setR2BackupConfirmWipe(false);
-                                  }}
-                                >
-                                  {t("Re-initialize from GitHub")}
-                                </button>
-                              </div>
-                            </div>
-                          }
-                        >
-                          <div class="nib-sync-warning">
-                            <div>
-                              {t(
-                                "Warning: Linking GitHub deletes all existing data currently in this R2 vault and initializes R2 from the linked GitHub repository. If the repository has an empty body/branch, R2 will also become empty — back up or evacuate your existing data first.",
-                              )}
-                            </div>
-                          </div>
-                          <label class="nib-sync-confirm-label">
-                            <input
-                              type="checkbox"
-                              checked={r2BackupConfirmWipe()}
-                              onChange={(e) => setR2BackupConfirmWipe(e.currentTarget.checked)}
-                            />
-                            <span>
-                              {t(
-                                "I have backed up any existing R2 data and understand it will be overwritten by GitHub.",
-                              )}
-                            </span>
-                          </label>
-                          <div class="nib-setting-row">
-                            <span class="nib-setting-hint">{r2BackupMsg() ?? ""}</span>
-                            <div style={{ display: "flex", gap: "8px" }}>
-                              <Show when={r2BackupForceReinit()}>
-                                <button
-                                  type="button"
-                                  class="nib-secondary-btn"
-                                  disabled={r2BackupBusy()}
-                                  onClick={() => {
-                                    setR2BackupForceReinit(false);
-                                    setR2BackupConfirmWipe(false);
-                                  }}
-                                >
-                                  {t("Cancel")}
-                                </button>
-                              </Show>
-                              <button
-                                type="button"
-                                class="nib-primary-btn"
-                                disabled={r2BackupBusy() || !r2BackupConfirmWipe()}
-                                onClick={() => void handleInitR2GithubBackup()}
-                              >
-                                {r2BackupBusy()
-                                  ? t("Applying…")
-                                  : t("Initialize R2 from GitHub & Enable Backup")}
-                              </button>
-                            </div>
-                          </div>
-                        </Show>
-
-                        <Show when={!r2BackupNeedsInit() && r2BackupMsg()}>
-                          <div class="nib-setting-row">
-                            <span class="nib-setting-hint">{r2BackupMsg()}</span>
-                          </div>
-                        </Show>
-                      </Show>
-                    </div>
-                  </Show>
-
-                  <div class="nib-setting-row">
-                    <span class="nib-setting-hint">
-                      {vaultStatusMsg() ??
-                        (props.store.vaultInfo().state.last_synced_at
-                          ? t("Last synced: {time}", {
-                            time: new Date(
-                              props.store.vaultInfo().state.last_synced_at!,
-                            ).toLocaleTimeString(language()),
-                          })
-                          : t("Stored locally in state.json (not in config.toml)"))}
-                    </span>
-                    <div style={{ display: "flex", gap: "8px" }}>
-                      <Show
-                        when={
-                          (props.store.vaultInfo().state.mode === "github" ||
-                            props.store.vaultInfo().state.mode === "r2") &&
-                          props.store.vaultInfo().state.initialized
-                        }
-                      >
-                        <button
-                          type="button"
-                          class="nib-secondary-btn"
-                          disabled={props.store.syncStatus() === "syncing"}
-                          onClick={() => void props.store.syncNow(false)}
-                        >
-                          <span style={{ display: "inline-flex", "align-items": "center", gap: "5px" }}>
-                            <RefreshCw
-                              size={12}
-                              class={props.store.syncStatus() === "syncing" ? "nib-spin" : ""}
-                            />
-                            {t("Sync Now")}
-                          </span>
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="nib-primary-btn"
-                        disabled={
-                          vaultBusy() ||
-                          (vaultMode() === "icloud" && !props.store.vaultInfo().icloud_available)
-                        }
-                        onClick={() => void handleApplyVault()}
-                      >
-                        {vaultBusy()
-                          ? t("Applying…")
-                          : vaultMode() === "github" || vaultMode() === "r2"
-                            ? t("Connect & Sync")
-                            : t("Apply Vault")}
-                      </button>
-                    </div>
-                  </div>
-                </section>
+                <VaultSettings store={props.store} rowMatches={rowMatches} />
               </Show>
 
               <Show when={showSection("storage")}>
