@@ -15,3 +15,4 @@ pub mod watcher;
 pub mod webp;
 pub mod window_state;
 pub mod community;
+pub mod remote_mcp;

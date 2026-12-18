@@ -68,8 +68,14 @@ enum Command {
     /// Read, write, search and organise notes
     #[command(subcommand)]
     Note(NoteCmd),
-    /// Serve the vault to AI assistants over the Model Context Protocol (stdio)
+    /// Serve MCP over stdio, or get connection details for the hosted server
     Mcp {
+        /// Show the remote MCP URL for this vault
+        #[arg(long, conflicts_with_all = ["dir", "local", "copy_key"])]
+        url: bool,
+        /// Copy the owner login key to the Mac clipboard without printing it
+        #[arg(long, conflicts_with_all = ["dir", "local"])]
+        copy_key: bool,
         #[command(flatten)]
         target: Target,
     },
@@ -1029,7 +1035,17 @@ fn run(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Command::Note(c) => note_cmd(c),
-        Command::Mcp { target } => mcp::serve(store_for(&target)?),
+        Command::Mcp { target, url, copy_key } => {
+            if url || copy_key {
+                let v = resolve_vault(target.vault.as_deref())?;
+                let endpoint = crate::core::remote_mcp::endpoint(&v, copy_key)?;
+                if copy_key { println!("Key copied. Paste only on the Nib authorization page."); }
+                else { println!("{endpoint}"); }
+                Ok(())
+            } else {
+                mcp::serve(store_for(&target)?)
+            }
+        }
         Command::ThemesDir => {
             let dir = crate::core::config::global_config_dir().join("themes");
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

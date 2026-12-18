@@ -186,6 +186,7 @@ pub fn run() {
             commands::sync::list_r2_buckets,
             commands::sync::test_vault_r2,
             commands::sync::vault_setup_code,
+            commands::sync::remote_mcp_endpoint,
             commands::fs::suggest_paths,
             commands::window::install_cli,
             commands::window::report_commands,

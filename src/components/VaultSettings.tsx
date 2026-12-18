@@ -1,4 +1,5 @@
-import { For, Show, createEffect, createMemo, createSignal, type JSX } from "solid-js";
+import { invoke } from "@tauri-apps/api/core";
+import { For, Show, createEffect, createMemo, createResource, createSignal, type JSX } from "solid-js";
 import { t } from "../i18n";
 import { describeSync, translateError } from "../i18n/messages";
 import {
@@ -41,6 +42,11 @@ export function VaultSettings(props: { store: WindowStore; rowMatches: (text: st
   });
 
   const vault = createMemo<VaultSyncState | null>(() => vaults().find((v) => v.id === selectedId()) ?? null);
+
+  const [endpoint] = createResource(selectedId, async (vaultId) =>
+    invoke<string>("remote_mcp_endpoint", { vaultId, copyKey: false })
+      .then(url => ({ vaultId, url })).catch(() => null),
+  );
 
   const patch = async (p: VaultSettingsPatch) => {
     const v = vault();
@@ -200,6 +206,22 @@ export function VaultSettings(props: { store: WindowStore; rowMatches: (text: st
             </Show>
 
             <Show when={v().mode === "r2"}>
+              <Show when={endpoint()?.vaultId === v().id}>
+                {row(
+                  "mcp remote ai oauth",
+                  t("Remote MCP"),
+                  <div class="nib-setting-inline">
+                    <button type="button" class="nib-secondary-btn" onClick={() => void run(async () => {
+                      await navigator.clipboard.writeText(endpoint()!.url);
+                      return t("MCP URL copied");
+                    })}>{t("Copy URL")}</button>
+                    <button type="button" class="nib-secondary-btn" onClick={() => void run(async () => {
+                      await invoke("remote_mcp_endpoint", { vaultId: v().id, copyKey: true });
+                      return t("Paste the key only on the Nib authorization page.");
+                    })}>{t("Copy connection key")}</button>
+                  </div>,
+                )}
+              </Show>
               {row(
                 "send edits push delay seconds",
                 t("Send edits after typing stops (seconds)"),

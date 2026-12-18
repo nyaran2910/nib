@@ -355,3 +355,10 @@ pub async fn test_vault_r2(
 pub fn vault_setup_code(vault_id: String) -> Result<String, String> {
     vault_ops::setup_code(&vault_id)
 }
+
+#[tauri::command]
+pub fn remote_mcp_endpoint(vault_id: String, copy_key: bool) -> Result<String, String> {
+    let state = vault_ops::load_state();
+    let vault = state.vault_by_id(&vault_id).ok_or("Unknown vault")?;
+    crate::core::remote_mcp::endpoint(vault, copy_key)
+}

@@ -762,4 +762,9 @@ export const ja: Record<string, string> = {
   "Browse plugins": "一覧を見る",
   "Search plugins": "プラグインを検索",
   "Installed": "追加済み",
+  "Remote MCP": "リモートMCP",
+  "MCP URL copied": "MCPのURLをコピーしました",
+  "Copy URL": "URLをコピー",
+  "Copy connection key": "接続キーをコピー",
+  "Paste the key only on the Nib authorization page.": "接続キーはNibの認可画面だけに貼り付けてください。",
 };
