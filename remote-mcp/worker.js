@@ -4,6 +4,7 @@ import { makeServer } from "./tools.js";
 
 const escape = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const fail = status => new Response(null, {status, headers:{"Cache-Control":"no-store"}});
+const authError = (status, message) => new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nib · 接続できませんでした</title><body><h1>接続できませんでした</h1><p>${escape(message)}</p><p>ブラウザの戻るボタンで認可画面に戻り、もう一度お試しください。画面の有効期限が切れた場合は、AIアプリから接続をやり直してください。</p></body></html>`, {status, headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"}});
 async function owner(env, value) {
   if (!env.OWNER_HASH || typeof value !== "string" || value.length !== 43) return false;
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -47,14 +48,15 @@ const consent = {
 <p><label>Nib 接続キー<input type="password" name="key" required autocomplete="current-password"></label></p>
 <button name="decision" value="approve">許可</button><button formnovalidate name="decision" value="deny">キャンセル</button></form></html>`,{headers});
     }
-    if (req.method !== "POST" || req.headers.get("origin") !== env.ORIGIN) return fail(403);
+    if (req.method !== "POST") return authError(405, "この操作は受け付けられません。");
+    if (req.headers.get("origin") !== env.ORIGIN) return authError(403, "送信元を確認できませんでした。Nibの認可画面からやり直してください。");
     const form = await req.formData();
     const handle = String(form.get("handle"));
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(req, handle);
       return new Response(null,{status:302, headers:denied.headers});
     }
-    if (!await owner(env,form.get("key"))) return fail(403);
+    if (!await owner(env,form.get("key"))) return authError(403, "接続キーが一致しません。Nibの設定から接続キーをコピーし直してください。");
     const scope = form.get("write")==="yes" ? ["read","write"] : ["read"];
     const approved = await oauth.approveConsent(req, handle, {scope});
     const {redirectTo} = await oauth.completeAuthorization({
@@ -79,6 +81,9 @@ const mcp = {
 export default {
   async fetch(req,env,ctx) {
     if (!env.OWNER_HASH || new URL(req.url).origin !== env.ORIGIN) return fail(403);
+    if (new URL(req.url).pathname === "/authorize" && req.method === "POST" && req.headers.get("origin") !== env.ORIGIN) {
+      return authError(403, "送信元を確認できませんでした。Nibの認可画面からやり直してください。");
+    }
     const provider = new OAuthProvider({
       apiRoute:"/mcp", apiHandler:mcp, defaultHandler:consent,
       authorizeEndpoint:"/authorize",tokenEndpoint:"/token",clientRegistrationEndpoint:"/register",
