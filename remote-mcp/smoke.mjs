@@ -17,16 +17,17 @@ const {client_id}=await (await request("/register",{method:"POST",headers:{"cont
 async function authorize(write) {
  const code_verifier=randomBytes(32).toString("base64url"),state=randomBytes(16).toString("hex");
  const query=new URLSearchParams({client_id,redirect_uri,state,resource,response_type:"code",code_challenge_method:"S256",code_challenge:createHash("sha256").update(code_verifier).digest("base64url"),scope:"read"});
- const page=await request("/authorize?"+query);
+ const lang=write ? "en-US,en;q=0.9" : "ja-JP,ja;q=0.9";
+ const page=await request("/authorize?"+query,{headers:{"accept-language":lang}});
  const html=await page.text();
- assert.match(html, /Nib 接続キー/);
- assert.match(html, /ノートの作成・編集/);
+ assert.match(html, write ? /Nib connection key/ : /Nib 接続キー/);
+ assert.match(html, write ? /creating and editing notes/ : /ノートの作成・編集/);
  const handle=html.match(/name="handle" value="([^"]+)"/)[1];
  const cookie=page.headers.getSetCookie().map(value=>value.split(";")[0]).join("; ");
- const wrongOrigin=await request("/authorize",{method:"POST",headers:{origin:"https://invalid.example",cookie},body:new URLSearchParams({handle,key,decision:"approve"})},403);
- assert.match(await wrongOrigin.text(),/送信元を確認できません/);
- const wrongKey=await request("/authorize",{method:"POST",headers:{origin,cookie},body:new URLSearchParams({handle,key:"wrong",decision:"approve"})},403);
- assert.match(await wrongKey.text(),/接続キーが一致しません/);
+ const wrongOrigin=await request("/authorize",{method:"POST",headers:{origin:"https://invalid.example",cookie,"accept-language":lang},body:new URLSearchParams({handle,key,decision:"approve"})},403);
+ assert.match(await wrongOrigin.text(),write ? /origin could not be verified/ : /送信元を確認できません/);
+ const wrongKey=await request("/authorize",{method:"POST",headers:{origin,cookie,"accept-language":lang},body:new URLSearchParams({handle,key:"wrong",decision:"approve"})},403);
+ assert.match(await wrongKey.text(),write ? /connection key does not match/ : /接続キーが一致しません/);
  const consent=await request("/authorize",{method:"POST",headers:{origin,cookie},body:new URLSearchParams({handle,key,decision:"approve",write:write?"yes":"no"})},302);
  const back=new URL(consent.headers.get("location"));
  assert.equal(back.searchParams.get("state"),state);
