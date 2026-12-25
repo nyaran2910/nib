@@ -138,6 +138,11 @@ pub fn spawn_window_with_options(
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        builder = builder.decorations(false);
+    }
+
     #[cfg(target_os = "macos")]
     {
         builder = builder

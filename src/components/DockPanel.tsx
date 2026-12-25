@@ -25,6 +25,7 @@ import type {
 import { formatShortcutInline } from "../utils/keybinds";
 import { createListCursor, isComposingKey } from "../utils/listCursor";
 import { isMobileUI } from "../utils/longPress";
+import { isWindowsPlatform } from "../utils/platform";
 import type { ContextMenuItem } from "./ContextMenu";
 
 /** Shown in an empty pane: choose what goes in it. */
@@ -105,6 +106,8 @@ function PaneView(props: {
   store: WindowStore;
   paneId: string;
   paneIndex: () => number;
+  isTopEdge: () => boolean;
+  isTopRight: () => boolean;
   totalPanes: () => number;
 }) {
   const panel = createMemo(() => props.store.panelOfPane(props.paneId));
@@ -119,15 +122,24 @@ function PaneView(props: {
   const isDragTarget = () => props.store.dragState()?.hoverPaneId === props.paneId;
   const dropPosition = () => (isDragTarget() ? props.store.dragState()?.dropPosition ?? null : null);
   const ui = () => props.store.config().ui;
-  const showHeader = () =>
-    panel() === "center" ? ui().show_topbar : tabIds().length > 1 || props.totalPanes() > 1;
+  const windowsChrome = () => isWindowsPlatform() && isTauriRuntime() && !props.store.isMobile();
+  const hasWindowControls = () => windowsChrome() && props.isTopRight() && (
+    (panel() === "right" && props.store.isPanelVisible("right")) ||
+    (panel() === "center" && !props.store.isPanelVisible("right"))
+  );
+  const showTabs = () =>
+    panel() === "center" ? ui().show_topbar :
+      tabIds().length > 1 || props.totalPanes() > 1 ||
+      (windowsChrome() && props.isTopEdge());
+  const showHeader = () => showTabs() || hasWindowControls();
   const isVerticalTabs = () => panel() === "bottom" && showHeader();
   const canSplitHere = () => props.store.canSplitPanel(panel());
   const needsTrafficLightPad = () =>
-    props.paneIndex() === 0 &&
+    !isWindowsPlatform() && props.paneIndex() === 0 &&
     (panel() === "left" || (panel() === "center" && !props.store.isPanelVisible("left")));
-  const allowWindowDrag = () =>
-    panel() === "center" || (props.paneIndex() === 0 && (panel() === "left" || panel() === "right"));
+  const allowWindowDrag = () => windowsChrome()
+    ? props.isTopEdge()
+    : panel() === "center" || (props.paneIndex() === 0 && (panel() === "left" || panel() === "right"));
 
   const handleWindowDragMouseDown = (e: MouseEvent) => {
     if (!allowWindowDrag() || !isTauriRuntime() || e.button !== 0) return;
@@ -361,7 +373,7 @@ function PaneView(props: {
         }
       }}
     >
-      <Show when={!showHeader() && panel() === "left" && props.paneIndex() === 0}>
+      <Show when={!windowsChrome() && !showHeader() && panel() === "left" && props.paneIndex() === 0}>
         <div
           class="nib-left-traffic-pad nib-desktop-only"
           data-tauri-drag-region=""
@@ -371,13 +383,13 @@ function PaneView(props: {
 
       <Show when={showHeader()}>
         <header
-          class={`nib-dock-header ${needsTrafficLightPad() ? "is-left-chrome" : ""} ${isVerticalTabs() ? "is-vertical-tabs" : ""}`}
-          data-tauri-drag-region={allowWindowDrag() ? "" : undefined}
+          class={`nib-dock-header ${needsTrafficLightPad() ? "is-left-chrome" : ""} ${isVerticalTabs() ? "is-vertical-tabs" : ""} ${hasWindowControls() ? "has-window-controls" : ""}`}
+          data-tauri-drag-region={allowWindowDrag() && !windowsChrome() ? "" : undefined}
           onMouseDown={handleWindowDragMouseDown}
           onContextMenu={openHeaderContextMenu}
         >
           <div class="nib-tabs-strip" role="tablist" ref={tabStripRef}>
-            <For each={tabIds()}>
+            <For each={showTabs() ? tabIds() : []}>
               {(tabId) => {
                 const entry = () => getTab(tabId);
                 const isActive = () => activeTab()?.id === tabId;
@@ -438,11 +450,11 @@ function PaneView(props: {
             {/* Dedicated window drag spacer so macOS titlebar dragging NEVER hijacks container tabs */}
             <div
               class="nib-drag-spacer"
-              data-tauri-drag-region={allowWindowDrag() ? "" : undefined}
+              data-tauri-drag-region={allowWindowDrag() && !windowsChrome() ? "" : undefined}
             />
           </div>
 
-          <Show when={panel() === "center" && tabIds().length > 0}>
+          <Show when={showTabs() && panel() === "center" && tabIds().length > 0}>
             <button
               class="nib-icon-btn nib-tab-new"
               title={t("New Tab")}
@@ -453,6 +465,10 @@ function PaneView(props: {
             >
               <Plus size={14} />
             </button>
+          </Show>
+          {/* Keep a small draggable target outside the overflowing editor tabs. */}
+          <Show when={windowsChrome() && props.isTopEdge() && panel() === "center"}>
+            <div class="nib-window-drag-grip" aria-hidden="true" />
           </Show>
         </header>
       </Show>
@@ -483,6 +499,8 @@ function CenterLayoutView(props: {
   store: WindowStore;
   node: CenterLayoutNode;
   isTopLeft: () => boolean;
+  isTopEdge: () => boolean;
+  isTopRight: () => boolean;
   totalPanes: () => number;
 }) {
   return (
@@ -493,6 +511,8 @@ function CenterLayoutView(props: {
           store={props.store}
           paneId={(props.node as { type: "leaf"; paneId: string }).paneId}
           paneIndex={() => (props.isTopLeft() ? 0 : 1)}
+          isTopEdge={props.isTopEdge}
+          isTopRight={props.isTopRight}
           totalPanes={props.totalPanes}
         />
       }
@@ -510,6 +530,10 @@ function CenterLayoutView(props: {
                   store={props.store}
                   node={child}
                   isTopLeft={() => props.isTopLeft() && idx() === 0}
+                  isTopEdge={() => props.isTopEdge() && (split().direction === "horizontal" || idx() === 0)}
+                  isTopRight={() => props.isTopRight() && (
+                    split().direction === "horizontal" ? idx() === split().children.length - 1 : idx() === 0
+                  )}
                   totalPanes={props.totalPanes}
                 />
               )}
@@ -641,6 +665,8 @@ export function DockPanel(props: { store: WindowStore; panel: PanelId }) {
                       store={props.store}
                       paneId={paneId}
                       paneIndex={idx}
+                      isTopEdge={() => props.panel !== "bottom" && idx() === 0}
+                      isTopRight={() => props.panel === "right" && idx() === 0}
                       totalPanes={() => paneIds().length}
                     />
                   )}
@@ -654,6 +680,8 @@ export function DockPanel(props: { store: WindowStore; panel: PanelId }) {
           store={props.store}
           node={props.store.centerLayout()}
           isTopLeft={() => true}
+          isTopEdge={() => true}
+          isTopRight={() => true}
           totalPanes={() => paneIds().length}
         />
       </Show>

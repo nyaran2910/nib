@@ -1,3 +1,5 @@
+import { isWindowsPlatform } from "./platform";
+
 export function isMobileUI(): boolean {
   if (typeof document === "undefined") return false;
   if (document.documentElement.dataset.platform === "mobile") return true;
@@ -19,6 +21,8 @@ export function areAnimationsEnabled(): boolean {
 
 export function detectInitialMobilePlatform(): boolean {
   if (typeof navigator === "undefined") return false;
+  // A Windows touchscreen still uses desktop chrome.
+  if (isWindowsPlatform()) return false;
   const ua = navigator.userAgent || "";
   if (/iPhone|iPad|iPod|Android|Mobile/i.test(ua)) return true;
   // iPadOS / iOS WKWebView may report MacIntel with multi-touch points

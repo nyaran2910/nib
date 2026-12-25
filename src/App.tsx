@@ -21,6 +21,7 @@ import { ChangeDirModal } from "./components/ChangeDirModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DockPanel } from "./components/DockPanel";
+import { WindowControls } from "./components/WindowControls";
 import { QuickPick } from "./components/QuickPick";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal } from "./components/SettingsModal";
@@ -46,6 +47,7 @@ import { pluginRegistry } from "./plugins/registry";
 import { createPluginManager } from "./plugins/sandbox/manager";
 import {
   getConfig,
+  isTauriRuntime,
   listenEvent,
   setMenuLanguage,
   unwatchDirectory,
@@ -55,10 +57,12 @@ import { ARCHIVE_TAG } from "./state/noteCommands";
 import { createWindowStore, type PanelId } from "./state/store";
 import { hasTag } from "./utils/frontmatter";
 import { dismissKeyboard } from "./utils/keyboard";
+import { isWindowsPlatform } from "./utils/platform";
 
 export function App() {
   onCleanup(registerBuiltinContainers());
   const store = createWindowStore();
+  const usesWindowsChrome = () => isWindowsPlatform() && isTauriRuntime() && !store.isMobile();
   const gitSynced = createMemo(store.gitSynced);
   createEffect(() => {
     if (gitSynced()) onCleanup(registerGitContainer(() => store.focusKind("git")));
@@ -327,7 +331,7 @@ export function App() {
 
   return (
     <div
-      class={`nib-shell ${booted() ? "" : "is-booting"}`}
+      class={`nib-shell ${booted() ? "" : "is-booting"} ${usesWindowsChrome() ? "is-windows-chrome" : ""}`}
       onContextMenu={(e) => {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
@@ -391,6 +395,10 @@ export function App() {
         {/* Right Side Panel */}
         <Show when={!store.isMobile()}>
           <DockPanel store={store} panel="right" />
+        </Show>
+
+        <Show when={usesWindowsChrome()}>
+          <WindowControls showError={store.showToast} />
         </Show>
 
         {/* Sleek frosted drag-to-dock zones when dragging any Container tab */}

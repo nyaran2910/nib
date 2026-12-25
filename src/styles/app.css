@@ -633,6 +633,67 @@ body.nib-resizing-row * {
   padding-left: 78px;
 }
 
+/* Windows uses the existing dock/tab row as its titlebar, not a second strip. */
+.nib-shell.is-windows-chrome {
+  --nib-window-controls-width: 108px;
+}
+
+.is-windows-chrome .nib-dock-header:not(.is-vertical-tabs) {
+  padding-left: 4px;
+}
+
+.is-windows-chrome .nib-dock-header:not(.is-vertical-tabs) .nib-tabs-strip {
+  padding-inline: 0;
+}
+
+/* Only the pane at the upper-right window edge reserves space for caption controls. */
+.is-windows-chrome .nib-dock-header.has-window-controls {
+  padding-right: calc(var(--nib-window-controls-width) + 4px);
+}
+
+.nib-window-drag-grip {
+  flex: 0 0 18px;
+  height: 100%;
+}
+
+.nib-window-controls {
+  position: absolute;
+  inset: 0 0 auto auto;
+  z-index: 401;
+  display: flex;
+  width: var(--nib-window-controls-width);
+  height: var(--nib-titlebar-height);
+  background: var(--nib-sidebar-bg);
+  border-bottom: 1px solid var(--nib-border);
+  user-select: none;
+}
+
+.nib-window-controls button {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--nib-text-secondary);
+  cursor: default;
+}
+
+.nib-window-controls button:hover,
+.nib-window-controls button:active {
+  color: var(--nib-text);
+  background: var(--nib-sidebar-hover);
+}
+
+.nib-window-controls button:focus-visible {
+  outline: 1px solid var(--nib-border-strong);
+  outline-offset: -3px;
+}
+
 /* Vertical Tab Rail for Bottom Panel when 2+ containers are present */
 .nib-dock-header.is-vertical-tabs {
   width: 38px;
