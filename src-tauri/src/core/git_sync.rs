@@ -388,6 +388,15 @@ pub(crate) fn run_git(
     token: Option<&str>,
 ) -> Result<std::process::Output, String> {
     let mut cmd = std::process::Command::new("git");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Nib is a GUI process. Git is a noninteractive console helper whose
+        // stdout/stderr are captured below. Do not let Windows open a terminal
+        // window for each invocation (including startup sync and status polling).
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -1805,6 +1814,17 @@ pub fn follow_history_in_local_clone(vault_dir: &Path, branch: &str, token: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn git_cli_captures_success_and_error_output() {
+        let output = run_git(None, &["--version"], None).unwrap();
+        assert!(output.status.success());
+        assert!(git_stdout(&output).starts_with("git version "));
+        let invalid = run_git(None, &["--nib-test-invalid-option"], None).unwrap();
+        assert!(!invalid.status.success());
+        assert!(!git_stderr(&invalid).is_empty());
+    }
 
     #[test]
     fn history_commits_the_folder_as_it_is_and_leaves_github_folder_alone() {

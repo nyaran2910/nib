@@ -103,6 +103,9 @@ jobs:
       - name: Build Tauri app (NSIS, unsigned)
         run: pnpm tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
+      - name: Test headless Git execution
+        run: cargo test --manifest-path src-tauri/Cargo.toml --release --target x86_64-pc-windows-msvc --lib git_cli_captures_success_and_error_output
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
