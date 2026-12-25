@@ -74,12 +74,14 @@ pub fn save_local_state(state: State<'_, AppState>, local_state: LocalState) -> 
     Ok(())
 }
 
-/// Shows the menu bar in the interface language, which the frontend resolves from the system.
+/// Updates the native menu's language on platforms that show one.
 #[tauri::command]
 pub fn set_menu_language(app: AppHandle, language: String) -> Result<(), String> {
-    #[cfg(desktop)]
+    #[cfg(all(desktop, not(target_os = "windows")))]
     crate::menu::set_menu(&app, &language).map_err(|e| format!("Failed to update the menu: {e}"))?;
-    #[cfg(mobile)]
+    // The frontend calls this on language changes on all platforms. It must not recreate
+    // the Windows native menu after startup.
+    #[cfg(any(mobile, target_os = "windows"))]
     let _ = (app, language);
     Ok(())
 }

@@ -2,7 +2,9 @@ use crate::core::config::expand_tilde;
 use crate::core::window_state::WindowState;
 use crate::state::{AppState, InheritedPanelLayout, WindowLaunchTarget};
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+#[cfg(all(desktop, not(target_os = "windows")))]
+use tauri::Emitter;
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 #[cfg(desktop)]
 pub(crate) fn resolve_window_theme_and_bg(
@@ -194,7 +196,7 @@ pub fn get_window_launch_target(
     }
 }
 
-#[cfg_attr(mobile, allow(dead_code))]
+#[cfg(all(desktop, not(target_os = "windows")))]
 pub fn emit_to_focused_window(app: &AppHandle, event: &str) {
     for (_label, win) in app.webview_windows() {
         if win.is_focused().unwrap_or(false) {

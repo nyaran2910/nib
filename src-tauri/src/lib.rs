@@ -14,7 +14,7 @@ mod ios_chrome;
 mod ios_intents;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "windows")))]
 mod menu;
 mod providers;
 #[cfg(target_os = "macos")]
@@ -82,7 +82,12 @@ pub fn run() {
                     let _ = window.set_theme(theme);
                     let _ = window.set_background_color(bg);
                 }
-                // The window asks for its own language as soon as it knows it
+            }
+            #[cfg(all(desktop, not(target_os = "windows")))]
+            {
+                // The window asks for its own language as soon as it knows it.
+                // On Windows a native menu takes up an extra row in every window.
+                // Nib's commands and configurable shortcuts live in the webview.
                 menu::set_menu(app.handle(), "en")?;
                 app.on_menu_event(|app, event| menu::handle_event(app, event.id().as_ref()));
             }
