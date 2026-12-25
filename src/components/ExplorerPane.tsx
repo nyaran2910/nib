@@ -768,7 +768,7 @@ export function ExplorerPane(props: { store: WindowStore; paneId: string }) {
         when={props.store.explorerDir()}
         fallback={
           <div class="nib-sidebar-empty">
-            <button class="nib-primary-btn" onClick={() => void props.store.openFolderPicker()}>
+            <button type="button" class="nib-secondary-btn" onClick={() => void props.store.openFolderPicker()}>
               {t("Open Folder…")}
             </button>
           </div>

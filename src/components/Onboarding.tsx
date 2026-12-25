@@ -7,7 +7,7 @@ import { formatShortcutInline } from "../utils/keybinds";
 interface Step {
   icon: () => JSX.Element;
   title: string;
-  body: string;
+  body?: string;
   action: string;
   run: () => void;
 }
@@ -21,14 +21,14 @@ export function Onboarding(props: { store: WindowStore }) {
     {
       icon: () => <Vault size={15} />,
       title: t("Set up a vault"),
-      body: t("A vault is a folder that syncs with GitHub or Cloudflare R2. Any folder works without one."),
+      body: t("Optional sync with GitHub or R2."),
       action: t("Set Up Vault"),
       run: () => props.store.openVaultSetup(null),
     },
     {
       icon: () => <Keyboard size={15} />,
       title: t("See the commands"),
-      body: t("{shortcuts} lists every key and lets you change it. {palette} runs any command.", {
+      body: t("{shortcuts} Shortcuts · {palette} Commands", {
         shortcuts: key("nib:shortcuts") || "⌘/",
         palette: key("nib:command-palette") || "⇧⌘P",
       }),
@@ -38,7 +38,6 @@ export function Onboarding(props: { store: WindowStore }) {
     {
       icon: () => <Settings2 size={15} />,
       title: t("Adjust settings"),
-      body: t("Theme, editor, keys and how Open asks for a path."),
       action: t("Open Settings"),
       run: () => props.store.openSettings(),
     },
@@ -61,7 +60,9 @@ export function Onboarding(props: { store: WindowStore }) {
             <X size={13} />
           </button>
         </div>
-        <div class="nib-onboarding-body">{step().body}</div>
+        <Show when={step().body}>
+          <div class="nib-onboarding-body">{step().body}</div>
+        </Show>
         <div class="nib-onboarding-actions">
           <button class="nib-secondary-btn" onClick={() => props.store.finishOnboarding()}>
             {t("Skip")}

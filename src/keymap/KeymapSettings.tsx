@@ -303,8 +303,8 @@ export function KeymapSettings(props: {
         <Show when={listed().length === 0}>
           <div class="nib-keyscope-empty">
             {followsGlobal(props.config, scope())
-              ? t("No keys of its own. Global keys work here.")
-              : t("No keys work here.")}
+              ? t("Global shortcuts only")
+              : t("No shortcuts")}
           </div>
         </Show>
         <KeybindList
@@ -319,7 +319,7 @@ export function KeymapSettings(props: {
         />
         <Show when={addable().length > 0}>
           <div data-setting-row class="nib-setting-row">
-            <span>{t("Give a global command keys here")}</span>
+            <span>{t("Add local shortcut")}</span>
             <select
               class="nib-input"
               value=""

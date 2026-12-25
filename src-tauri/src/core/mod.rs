@@ -11,6 +11,7 @@ pub mod r2_sync;
 pub mod repo;
 pub mod search;
 pub mod vault_ops;
+pub mod vault_setup_code;
 pub mod watcher;
 pub mod webp;
 pub mod window_state;

@@ -69,6 +69,8 @@ export function VaultSetupModal(props: { store: WindowStore }) {
   const [error, setError] = createSignal<string | null>(null);
   const [setupCode, setSetupCode] = createSignal("");
   const [codeNote, setCodeNote] = createSignal<string | null>(null);
+  const [codeStatus, setCodeStatus] = createSignal<"idle" | "loading" | "valid" | "invalid">("idle");
+  let codeSeq = 0;
 
   const info = () => props.store.vaultInfo();
   const isMobile = () => info().platform === "mobile";
@@ -104,36 +106,49 @@ export function VaultSetupModal(props: { store: WindowStore }) {
     setHistoryEvery(v?.history_every_hours ?? 24);
     setError(null);
     setBusy(false);
+    ++codeSeq;
     setSetupCode("");
     setCodeNote(null);
+    setCodeStatus("idle");
   };
 
   /** A setup code from another device fills in everything, keys included. */
-  const takeSetupCode = (text: string) => {
+  const takeSetupCode = async (text: string) => {
+    const mine = ++codeSeq;
     setSetupCode(text);
-    const code = parseVaultSetupCode(text);
-    if (!code) {
-      setCodeNote(text.trim() ? t("This is not a setup code") : null);
+    setCodeNote(null);
+    setError(null);
+    if (!text.trim()) {
+      setCodeStatus("idle");
       return;
     }
-    if (code.mode === "r2" || code.mode === "github") setMode(code.mode);
-    if (code.name && !name()) setName(code.name);
-    setRepoUrl(code.github_repo ?? "");
-    setBranch(code.github_branch || "main");
-    setR2AccountId(code.r2_account_id ?? "");
-    setR2Endpoint(code.r2_endpoint ?? "");
-    setR2Bucket(code.r2_bucket ?? "");
-    setR2Prefix(code.r2_prefix || "vault");
-    setR2AccessKey(code.r2_access_key_id ?? "");
-    setR2SecretKey(code.r2_secret_access_key ?? "");
-    setToken(code.github_token ?? "");
-    const h = code.history_mode === "periodic" || code.history_mode === "manual" ? code.history_mode : "off";
-    setHistory(h);
-    setHistoryRepo(code.history_repo ?? "");
-    setHistoryBranch(code.history_branch || "main");
-    if (code.history_every_hours) setHistoryEvery(code.history_every_hours);
-    setCodeNote(t("Filled in from the setup code of “{name}”", { name: code.name ?? "" }));
-    setError(null);
+    setCodeStatus("loading");
+    try {
+      const code = await parseVaultSetupCode(text);
+      if (mine !== codeSeq) return;
+      setMode(code.mode);
+      if (code.name && (!editing() || !name())) setName(code.name);
+      setRepoUrl(code.github_repo ?? "");
+      setBranch(code.github_branch || "main");
+      setR2AccountId(code.r2_account_id ?? "");
+      setR2Endpoint(code.r2_endpoint ?? "");
+      setR2Bucket(code.r2_bucket ?? "");
+      setR2Prefix(code.r2_prefix || "vault");
+      setR2AccessKey(code.r2_access_key_id ?? "");
+      setR2SecretKey(code.r2_secret_access_key ?? "");
+      setToken(code.github_token ?? "");
+      const h = code.history_mode === "periodic" || code.history_mode === "manual" ? code.history_mode : "off";
+      setHistory(h);
+      setHistoryRepo(code.history_repo ?? "");
+      setHistoryBranch(code.history_branch || "main");
+      setHistoryEvery(code.history_every_hours || 24);
+      setCodeNote(t("Imported: {name}", { name: code.name ?? "" }));
+      setCodeStatus("valid");
+    } catch (err) {
+      if (mine !== codeSeq) return;
+      setCodeNote(translateError(err));
+      setCodeStatus("invalid");
+    }
   };
 
   // Untracked: vault updates arriving while the form is open must not wipe what was typed
@@ -191,7 +206,14 @@ export function VaultSetupModal(props: { store: WindowStore }) {
   };
 
   const validate = (): string | null => {
+    if (mode() === "r2" || mode() === "github") {
+      if (codeStatus() === "invalid") return codeNote() ?? t("Invalid or incomplete setup code. Copy it again.");
+      if (codeStatus() === "loading") return t("Checking setup code…");
+    }
     if (mode() === "github" && !repoUrl().trim()) return t("GitHub repository URL (or owner/repo) is required.");
+    if (mode() === "github" && isMobile() && !token().trim() && !info().has_github_token) {
+      return t("A GitHub token is needed to send changes");
+    }
     if (mode() === "r2") {
       if (!r2AccountId().trim() && !r2Endpoint().trim()) return t("Enter the Cloudflare R2 Account ID or S3 API URL");
       if (!r2Bucket().trim()) return t("Enter the Cloudflare R2 bucket name");
@@ -224,12 +246,9 @@ export function VaultSetupModal(props: { store: WindowStore }) {
       historyMode: mode() === "r2" ? history() : null,
       historyRepo: mode() === "r2" && history() !== "off" ? historyRepo().trim() : null,
       historyBranch: historyBranch().trim() || "main",
+      historyEveryHours: historyEvery(),
       startFromHistory,
     });
-    if (mode() === "r2" && history() === "periodic" && editing()?.history_every_hours !== historyEvery()) {
-      const id = props.store.vaultInfo().state.id;
-      if (id) await props.store.updateVault(id, { historyEveryHours: historyEvery() });
-    }
   };
 
   const handleSubmit = async (e?: Event) => {
@@ -310,7 +329,6 @@ export function VaultSetupModal(props: { store: WindowStore }) {
         <div class="nib-setup-title">
           {isFirstLaunchRequired() ? t("Welcome to Nib") : editing() ? t("Vault: {name}", { name: editing()!.name }) : t("Add Vault")}
         </div>
-        <div class="nib-setup-subtitle">{t("A vault is a folder with sync. Opening it at its root syncs it.")}</div>
       </div>
       <Show when={!isFirstLaunchRequired()}>
         <button type="button" class="nib-icon-btn" title={t("Close")} onClick={closeIfAllowed}>
@@ -320,7 +338,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
     </div>
   );
 
-  const renderModeCard = (id: VaultMode, icon: JSX.Element, title: string, desc: string) => (
+  const renderModeCard = (id: VaultMode, icon: JSX.Element, title: string, desc?: string) => (
     <button
       type="button"
       class={`nib-setup-mode-card ${mode() === id ? "is-selected" : ""}`}
@@ -333,7 +351,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
       <div class="nib-setup-mode-icon">{icon}</div>
       <div class="nib-setup-mode-body">
         <div class="nib-setup-mode-title">{title}</div>
-        <div class="nib-setup-mode-desc">{desc}</div>
+        <Show when={desc}><div class="nib-setup-mode-desc">{desc}</div></Show>
       </div>
       <span class="nib-setup-mode-check">
         <Check size={16} />
@@ -364,6 +382,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
       class="nib-input nib-setup-input"
       type={opts.type ?? "text"}
       autocapitalize="none"
+      autocomplete="off"
       autocorrect="off"
       spellcheck={false}
       placeholder={opts.placeholder}
@@ -418,12 +437,12 @@ export function VaultSetupModal(props: { store: WindowStore }) {
             <div class="nib-setup-step" ref={modeScrollRef} inert={isMobile() && step() !== "mode"}>
               <Show when={isMobile()}>{renderHeader()}</Show>
               <div class="nib-setup-modes">
-                {renderModeCard("r2", <Database size={18} />, t("Cloudflare R2"), t("Syncs within seconds, optional history in GitHub"))}
-                {renderModeCard("github", <GitBranch size={18} />, t("GitHub Sync"), t("Sync notes with a GitHub repository"))}
+                {renderModeCard("r2", <Database size={18} />, t("Cloudflare R2"), t("Optional GitHub history"))}
+                {renderModeCard("github", <GitBranch size={18} />, t("GitHub Sync"))}
                 <Show when={info().icloud_available}>
-                  {renderModeCard("icloud", <Cloud size={18} />, t("iCloud Drive"), t("Sync with iCloud Drive"))}
+                  {renderModeCard("icloud", <Cloud size={18} />, t("iCloud Drive"))}
                 </Show>
-                {renderModeCard("local", <HardDrive size={18} />, isMobile() ? t("On This iPhone") : t("Local Folder"), t("Save notes on this device"))}
+                {renderModeCard("local", <HardDrive size={18} />, isMobile() ? t("On This iPhone") : t("Local Folder"))}
               </div>
             </div>
 
@@ -441,8 +460,19 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                 <Show when={mode() === "r2" || mode() === "github"}>
                   <div class="nib-setup-group">
                     {field(
-                      t("Setup code from another device (optional)"),
-                      textInput({ value: setupCode, set: takeSetupCode, type: "password", placeholder: "nib-vault:…" }),
+                      t("Setup code (optional)"),
+                      textInput({
+                        value: setupCode,
+                        set: (text) => void takeSetupCode(text),
+                        type: "password",
+                        placeholder: "nib-vault:…",
+                        onPaste: (e) => {
+                          const text = e.clipboardData?.getData("text");
+                          if (text == null) return;
+                          e.preventDefault();
+                          void takeSetupCode(text);
+                        },
+                      }),
                     )}
                     <Show when={codeNote()}>
                       <span class="nib-setting-hint">{codeNote()}</span>
@@ -583,14 +613,14 @@ export function VaultSetupModal(props: { store: WindowStore }) {
                               type="number"
                               min="1"
                               value={historyEvery()}
-                              onInput={(e) => setHistoryEvery(Math.max(1, Number(e.currentTarget.value) || 24))}
+                              onInput={(e) => setHistoryEvery(Math.min(4294967295, Math.max(1, Math.trunc(Number(e.currentTarget.value)) || 24)))}
                             />,
                             true,
                           )}
                         </Show>
                       </div>
                       <div class="nib-setting-hint">
-                        {t("If R2 is still empty and the repository has notes, they become the starting point and replace this folder. An R2 vault that already has notes keeps them.")}
+                        {t("If R2 is empty, GitHub history replaces this folder. Existing R2 notes are kept.")}
                       </div>
                     </Show>
                   </div>
@@ -632,7 +662,7 @@ export function VaultSetupModal(props: { store: WindowStore }) {
               <button
                 type="submit"
                 class="nib-primary-btn nib-setup-submit"
-                disabled={busy() || (mode() === "icloud" && !info().icloud_available)}
+                disabled={busy() || ((mode() === "r2" || mode() === "github") && codeStatus() === "loading") || (mode() === "icloud" && !info().icloud_available)}
               >
                 <Show when={busy()} fallback={submitLabel()}>
                   <span class="nib-btn-spinner">

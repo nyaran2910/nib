@@ -1056,6 +1056,7 @@ export interface SetupVaultPayload {
   historyMode?: string | null;
   historyRepo?: string | null;
   historyBranch?: string | null;
+  historyEveryHours?: number;
   /** The history repository has notes and they become the starting point */
   startFromHistory?: boolean;
   syncIntervalMin?: number;
@@ -1183,8 +1184,9 @@ export async function vaultSetupCode(vaultId: string): Promise<string> {
 }
 
 export interface VaultSetupCode {
-  name?: string;
-  mode?: string;
+  v: number;
+  name?: string | null;
+  mode: "r2" | "github";
   github_repo?: string | null;
   github_branch?: string | null;
   r2_account_id?: string | null;
@@ -1200,17 +1202,9 @@ export interface VaultSetupCode {
   github_token?: string | null;
 }
 
-/** Reads a code made by vaultSetupCode; `null` when the text is not one. */
-export function parseVaultSetupCode(text: string): VaultSetupCode | null {
-  const m = text.trim().match(/^nib-vault:([A-Za-z0-9_-]+)$/);
-  if (!m) return null;
-  try {
-    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
-    const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) => c.charCodeAt(0));
-    return JSON.parse(new TextDecoder().decode(bytes)) as VaultSetupCode;
-  } catch {
-    return null;
-  }
+/** Validate a portable vault code using the same decoder as the CLI. */
+export async function parseVaultSetupCode(text: string): Promise<VaultSetupCode> {
+  return invoke<VaultSetupCode>("parse_vault_setup_code", { code: text });
 }
 
 export async function installCli(): Promise<string> {

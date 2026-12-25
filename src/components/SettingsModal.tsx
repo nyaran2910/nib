@@ -851,14 +851,14 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                     data-setting-row
                     class={`nib-setting-row ${rowMatches("open note folder prompt dialog finder explorer cmd o") ? "is-search-match" : ""}`}
                   >
-                    <span>{t("Open Note / Open Folder asks in")}</span>
+                    <span>{t("Path picker")}</span>
                     <select
                       class="nib-input"
                       value={draft().open_picker ?? "prompt"}
                       onChange={(e) => setDraft((p) => ({ ...p, open_picker: e.currentTarget.value }))}
                     >
-                      <option value="prompt" selected={(draft().open_picker ?? "prompt") === "prompt"}>{t("The prompt in the window")}</option>
-                      <option value="dialog" selected={draft().open_picker === "dialog"}>{t("The system file dialog")}</option>
+                      <option value="prompt" selected={(draft().open_picker ?? "prompt") === "prompt"}>{t("In-app prompt")}</option>
+                      <option value="dialog" selected={draft().open_picker === "dialog"}>{t("System dialog")}</option>
                     </select>
                   </div>
                   <Show when={(draft().open_picker ?? "prompt") === "prompt"}>
@@ -866,7 +866,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                       data-setting-row
                       class={`nib-setting-row ${rowMatches("open prompt start home root folder") ? "is-search-match" : ""}`}
                     >
-                      <span>{t("The prompt starts at")}</span>
+                      <span>{t("Starting folder")}</span>
                       <select
                         class="nib-input"
                         value={draft().open_prompt_base ?? "home"}
@@ -1661,7 +1661,7 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                         data-setting-row
                         class={`nib-setting-row ${rowMatches("share vault config .nib bucket") ? "is-search-match" : ""}`}
                       >
-                        <span>{t("Share bucket in vault (.nib/config.toml)")}</span>
+                        <span>{t("Shared bucket (.nib/config.toml)")}</span>
                         <button
                           type="button"
                           class="nib-secondary-btn"

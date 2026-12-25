@@ -924,12 +924,12 @@ body.nib-resizing-row * {
   padding: 6px 13px;
   border-radius: var(--nib-radius-sm);
   cursor: pointer;
-  transition: opacity 110ms ease;
+  transition: background 110ms ease;
 }
 
 @media (hover: hover) {
-  .nib-primary-btn:hover {
-    opacity: 0.88;
+  .nib-primary-btn:hover:not(:disabled) {
+    background: var(--nib-border-strong);
   }
 }
 
@@ -945,8 +945,20 @@ body.nib-resizing-row * {
   cursor: pointer;
 }
 
+.nib-primary-btn:focus-visible,
+.nib-secondary-btn:focus-visible {
+  outline: 1px solid var(--nib-text-secondary);
+  outline-offset: 2px;
+}
+
+.nib-primary-btn:disabled,
+.nib-secondary-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 @media (hover: hover) {
-  .nib-secondary-btn:hover {
+  .nib-secondary-btn:hover:not(:disabled) {
     background: var(--nib-sidebar-hover);
   }
 }
@@ -2097,6 +2109,10 @@ body.nib-resizing-row * {
   justify-content: space-between;
   font-size: 11px;
   color: var(--nib-text-tertiary);
+}
+
+.nib-palette-footer > :only-child {
+  margin-inline-start: auto;
 }
 
 /* --- Two-Column Settings Window --- */

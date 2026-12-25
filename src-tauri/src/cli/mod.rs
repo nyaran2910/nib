@@ -241,6 +241,18 @@ enum VaultCmd {
     Use { vault: String },
     /// Print a setup code that sets up the vault on another device (it contains the keys)
     Code { vault: String },
+    /// Import a vault setup code from stdin (not a command-line argument)
+    ImportCode {
+        /// Override the vault name
+        #[arg(long)]
+        name: Option<String>,
+        /// Local vault folder on this device
+        #[arg(long)]
+        path: Option<String>,
+        /// If R2 is empty, allow replacing it and the local folder from GitHub history
+        #[arg(long)]
+        start_from_history: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -627,6 +639,34 @@ fn vault_cmd(cmd: VaultCmd) -> Result<(), String> {
             Ok(())
         }
         VaultCmd::Add(a) => run_setup(setup_params(a, None, None)?),
+        VaultCmd::ImportCode { name, path, start_from_history } => {
+            // Bounded input; do not print the key-bearing text or put it in shell history.
+            let mut text = String::new();
+            std::io::stdin().take(128 * 1024).read_to_string(&mut text)
+                .map_err(|_| "Could not read setup code from stdin.")?;
+            let c = crate::core::vault_setup_code::VaultSetupCode::decode(&text)?;
+            run_setup(SetupParams {
+                name: name.or(c.name),
+                mode: c.mode,
+                vault_path: path,
+                github_repo: c.github_repo,
+                github_branch: c.github_branch,
+                r2_account_id: c.r2_account_id,
+                r2_endpoint: c.r2_endpoint,
+                r2_bucket: c.r2_bucket,
+                r2_prefix: c.r2_prefix,
+                history_mode: c.history_mode,
+                history_repo: c.history_repo,
+                history_branch: c.history_branch,
+                history_every_hours: c.history_every_hours,
+                r2_access_key_id: c.r2_access_key_id,
+                r2_secret_access_key: c.r2_secret_access_key,
+                github_token: c.github_token,
+                start_from_history,
+                ..Default::default()
+            })
+        }
+
         VaultCmd::Reconfigure { vault, args } => {
             let v = resolve_vault(Some(&vault))?;
             run_setup(setup_params(args, Some(v.id), Some(v.mode))?)

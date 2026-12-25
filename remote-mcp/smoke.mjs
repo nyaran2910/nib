@@ -20,7 +20,7 @@ async function authorize(write) {
  const lang=write ? "en-US,en;q=0.9" : "ja-JP,ja;q=0.9";
  const page=await request("/authorize?"+query,{headers:{"accept-language":lang}});
  const html=await page.text();
- assert.match(html, write ? /Nib connection key/ : /Nib 接続キー/);
+ assert.match(html, write ? /MCP connection key/ : /MCP接続キー/);
  assert.match(html, write ? /creating and editing notes/ : /ノートの作成・編集/);
  const handle=html.match(/name="handle" value="([^"]+)"/)[1];
  const cookie=page.headers.getSetCookie().map(value=>value.split(";")[0]).join("; ");
@@ -28,6 +28,9 @@ async function authorize(write) {
  assert.match(await wrongOrigin.text(),write ? /origin could not be verified/ : /送信元を確認できません/);
  const wrongKey=await request("/authorize",{method:"POST",headers:{origin,cookie,"accept-language":lang},body:new URLSearchParams({handle,key:"wrong",decision:"approve"})},403);
  assert.match(await wrongKey.text(),write ? /connection key does not match/ : /接続キーが一致しません/);
+ const vaultCode=await request("/authorize",{method:"POST",headers:{origin,cookie,"accept-language":lang},body:new URLSearchParams({handle,key:"nib-vault:FAKE_TEST",decision:"approve"})},403);
+ assert.match(await vaultCode.text(),write ? /Copy the MCP connection key instead/ : /MCP接続キーをコピーしてください/);
+
  const consent=await request("/authorize",{method:"POST",headers:{origin,cookie},body:new URLSearchParams({handle,key,decision:"approve",write:write?"yes":"no"})},302);
  const back=new URL(consent.headers.get("location"));
  assert.equal(back.searchParams.get("state"),state);

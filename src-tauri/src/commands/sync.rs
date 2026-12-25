@@ -357,6 +357,11 @@ pub fn vault_setup_code(vault_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn parse_vault_setup_code(code: String) -> Result<crate::core::vault_setup_code::VaultSetupCode, String> {
+    crate::core::vault_setup_code::VaultSetupCode::decode(&code)
+}
+
+#[tauri::command]
 pub fn remote_mcp_endpoint(vault_id: String, copy_key: bool) -> Result<String, String> {
     let state = vault_ops::load_state();
     let vault = state.vault_by_id(&vault_id).ok_or("Unknown vault")?;

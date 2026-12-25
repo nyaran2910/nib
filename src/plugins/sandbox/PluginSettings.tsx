@@ -21,7 +21,7 @@ function PluginRow(props: { manager: PluginManager; plugin: PluginStatus }) {
     const { plugin, manager } = props;
     const problem = plugin.error ?? manager.failures()[plugin.id];
     if (problem) return problem;
-    if (plugin.status === "changed") return t("Changed since you allowed it. Turn on to allow it again");
+    if (plugin.status === "changed") return t("Plugin changed. Approval required again.");
     return plugin.manifest ? summary(plugin.manifest) : "";
   };
   return (
@@ -152,10 +152,10 @@ export function PluginSettings(props: { manager: PluginManager }) {
         </For>
       </Show>
       <div class="nib-plugin-footer">
-        <span class="nib-setting-hint">{t("Your own go into .nib/plugins in your vault")}</span>
+        <span class="nib-setting-hint">{t("Custom plugins: .nib/plugins")}</span>
         <button type="button" class="nib-secondary-btn" onClick={() => void props.manager.refresh()}>
           <RefreshCw size={13} />
-          <span>{t("Look again")}</span>
+          <span>{t("Refresh")}</span>
         </button>
       </div>
     </section>

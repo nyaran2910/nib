@@ -192,7 +192,6 @@ export function CommandPalette(props: { store: WindowStore }) {
           </div>
 
           <div class="nib-palette-footer">
-            <span>{t("Every keybinding is also runnable as a command")}</span>
             <span>{t("Enter: run · Esc: close")}</span>
           </div>
         </div>

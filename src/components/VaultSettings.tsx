@@ -10,6 +10,7 @@ import {
   type VaultSyncState,
 } from "../state/ipc";
 import type { WindowStore } from "../state/store";
+import { copyPreparedText } from "../utils/clipboard";
 
 const MODE_LABELS: Record<string, string> = {
   github: "GitHub Sync",
@@ -218,7 +219,7 @@ export function VaultSettings(props: { store: WindowStore; rowMatches: (text: st
                     <button type="button" class="nib-secondary-btn" onClick={() => void run(async () => {
                       await invoke("remote_mcp_endpoint", { vaultId: v().id, copyKey: true });
                       return t("Paste the key only on the Nib authorization page.");
-                    })}>{t("Copy connection key")}</button>
+                    })}>{t("Copy MCP Connection Key")}</button>
                   </div>,
                 )}
               </Show>
@@ -309,14 +310,14 @@ export function VaultSettings(props: { store: WindowStore; rowMatches: (text: st
             <Show when={v().mode === "github" || v().mode === "r2"}>
               {row(
                 "another device phone iphone setup code copy share",
-                t("Set up on another device"),
+                t("Sync another device"),
                 <button
                   type="button"
                   class="nib-secondary-btn"
                   onClick={() =>
                     void run(async () => {
-                      await navigator.clipboard.writeText(await vaultSetupCode(v().id));
-                      return t("Copied a setup code. Paste it in Nib on the other device; it contains this vault's keys.");
+                      await copyPreparedText(() => vaultSetupCode(v().id));
+                      return t("Setup code copied. Paste into Nib only; contains vault keys.");
                     })
                   }
                 >

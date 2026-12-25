@@ -396,6 +396,7 @@ pub struct SetupParams {
     pub history_mode: Option<String>,
     pub history_repo: Option<String>,
     pub history_branch: Option<String>,
+    pub history_every_hours: Option<u32>,
     /// R2 with a history repository that has files: the user agreed to start from them
     pub start_from_history: bool,
     pub sync_interval_min: Option<u32>,
@@ -426,11 +427,66 @@ fn normalize_mode(raw: &str) -> Result<String, String> {
     .to_string())
 }
 
+fn default_r2_folder(bucket: &str) -> PathBuf {
+    let safe: String = bucket.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    default_local_vault_dir().join(safe)
+}
+
+fn r2_connection_endpoint(account: Option<&str>, endpoint: Option<&str>) -> Option<String> {
+    endpoint.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.trim_end_matches('/').to_string())
+        .or_else(|| account.map(str::trim).filter(|s| !s.is_empty())
+            .map(|s| format!("https://{s}.r2.cloudflarestorage.com")))
+}
+
+/// A first sync can fail after the vault has been registered. A retry of exactly the same
+/// remote and local folder resumes that unfinished setup instead of creating a second vault.
+/// Never reuse a completed vault or a different connection just because its path matches.
+fn unfinished_setup(state: &LocalState, p: &SetupParams, mode: &str) -> Option<VaultSyncState> {
+    let path = clean(&p.vault_path).map(|s| expand_tilde(&s));
+    let (dir, matches_remote): (PathBuf, Box<dyn Fn(&VaultSyncState) -> bool>) = match mode {
+        "r2" => {
+            let bucket = clean(&p.r2_bucket)?;
+            let endpoint = r2_connection_endpoint(p.r2_account_id.as_deref(), p.r2_endpoint.as_deref())?;
+            let prefix = p.r2_prefix.as_deref().map(normalize_r2_prefix).filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "vault".to_string());
+            let dir = path.unwrap_or_else(|| default_r2_folder(&bucket));
+            (dir, Box::new(move |v| {
+                v.r2_bucket.as_deref() == Some(bucket.as_str())
+                    && normalize_r2_prefix(&v.r2_prefix) == prefix
+                    && r2_connection_endpoint(v.r2_account_id.as_deref(), v.r2_endpoint.as_deref()).as_deref()
+                        == Some(endpoint.as_str())
+            }))
+        }
+        "github" => {
+            let (owner, repo) = parse_github_repo(&clean(&p.github_repo)?).ok()?;
+            let full_repo = format!("{owner}/{repo}");
+            let branch = clean(&p.github_branch).unwrap_or_else(|| "main".to_string());
+            let dir = path.unwrap_or_else(|| default_local_vault_dir().join(repo));
+            (dir, Box::new(move |v| {
+                v.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&full_repo))
+                    && v.github_branch == branch
+            }))
+        }
+        _ => return None,
+    };
+    let dir = normalize_dir(&dir);
+    state.vaults.iter().find(|v| {
+        v.mode == mode && v.last_synced_at.is_none()
+            && v.dir().is_some_and(|d| normalize_dir(&d) == dir)
+            && matches_remote(v)
+    }).cloned()
+}
+
 /// Adds a vault or changes one, and syncs it once.
 pub async fn setup_vault(p: SetupParams) -> Result<SetupOutcome, String> {
     let mode = normalize_mode(&p.mode)?;
     let state = load_state();
-    let prev = clean(&p.vault_id).and_then(|id| state.vault_by_id(&id).cloned());
+    let prev = match clean(&p.vault_id) {
+        Some(id) => Some(state.vault_by_id(&id).cloned().ok_or("This vault no longer exists.")?),
+        None => unfinished_setup(&state, &p, &mode),
+    };
     let id = prev.as_ref().map(|v| v.id.clone()).unwrap_or_else(new_vault_id);
     let mut next = prev.clone().unwrap_or_default();
     next.id = id.clone();
@@ -503,15 +559,12 @@ pub async fn setup_vault(p: SetupParams) -> Result<SetupOutcome, String> {
                 next.r2_head_etag = None;
                 next.r2_github_initialized = false;
             }
-            let safe: String = bucket
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-                .collect();
+            let default_dir = default_r2_folder(&bucket);
             next.r2_bucket = Some(bucket);
             next.r2_prefix = prefix;
             path_given
                 .or_else(|| prev.as_ref().and_then(|v| v.dir()))
-                .unwrap_or_else(|| default_local_vault_dir().join(safe))
+                .unwrap_or(default_dir)
         }
         _ => unreachable!(),
     };
@@ -534,6 +587,9 @@ pub async fn setup_vault(p: SetupParams) -> Result<SetupOutcome, String> {
 
     // History settings (R2)
     if mode == "r2" {
+        if let Some(hours) = p.history_every_hours {
+            next.history_every_hours = hours.max(1);
+        }
         if let Some(h) = clean(&p.history_mode) {
             next.history_mode = match h.as_str() {
                 "periodic" | "manual" => h,
@@ -746,31 +802,26 @@ pub fn remove_vault(vault_id: &str) -> Result<(), String> {
 /// A text that sets up the same vault on another device: its connection, history settings and
 /// keys. It holds secrets, so it travels only by the user's own clipboard.
 pub fn setup_code(vault_id: &str) -> Result<String, String> {
-    use base64::Engine;
     let v = load_state().vault_by_id(vault_id).cloned().ok_or_else(|| "This vault no longer exists.".to_string())?;
     let creds = vault_credentials(vault_id);
-    let body = serde_json::json!({
-        "v": 1,
-        "name": v.name,
-        "mode": v.mode,
-        "github_repo": v.github_repo,
-        "github_branch": v.github_branch,
-        "r2_account_id": v.r2_account_id,
-        "r2_endpoint": v.r2_endpoint,
-        "r2_bucket": v.r2_bucket,
-        "r2_prefix": v.r2_prefix,
-        "history_mode": v.history_mode,
-        "history_repo": v.r2_github_repo,
-        "history_branch": v.r2_github_branch,
-        "history_every_hours": v.history_every_hours,
-        "r2_access_key_id": creds.r2_access_key_id,
-        "r2_secret_access_key": creds.r2_secret_access_key,
-        "github_token": creds.github_token,
-    });
-    Ok(format!(
-        "nib-vault:{}",
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.to_string())
-    ))
+    crate::core::vault_setup_code::VaultSetupCode {
+        v: 1,
+        mode: v.mode,
+        name: Some(v.name),
+        github_repo: v.github_repo,
+        github_branch: Some(v.github_branch),
+        r2_account_id: v.r2_account_id,
+        r2_endpoint: v.r2_endpoint,
+        r2_bucket: v.r2_bucket,
+        r2_prefix: Some(v.r2_prefix),
+        history_mode: Some(v.history_mode),
+        history_repo: v.r2_github_repo,
+        history_branch: Some(v.r2_github_branch),
+        history_every_hours: Some(v.history_every_hours),
+        r2_access_key_id: creds.r2_access_key_id,
+        r2_secret_access_key: creds.r2_secret_access_key,
+        github_token: creds.github_token,
+    }.encode()
 }
 
 /// Remembers the vault opened last.
@@ -792,6 +843,41 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_only_an_unfinished_setup_for_the_same_remote_and_folder() {
+        let dir = std::env::temp_dir().join(format!("nib-retry-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.to_string_lossy().to_string();
+        let mut state = LocalState::default();
+        state.vaults.push(VaultSyncState {
+            id: "unfinished".into(),
+            mode: "r2".into(),
+            vault_path: Some(path.clone()),
+            r2_account_id: Some("account".into()),
+            r2_bucket: Some("notes".into()),
+            r2_prefix: "one".into(),
+            ..Default::default()
+        });
+        let mut p = SetupParams {
+            vault_path: Some(path),
+            r2_account_id: Some("account".into()),
+            r2_bucket: Some("notes".into()),
+            r2_prefix: Some("one".into()),
+            ..Default::default()
+        };
+        assert_eq!(unfinished_setup(&state, &p, "r2").unwrap().id, "unfinished");
+        p.r2_prefix = Some("other".into());
+        assert!(unfinished_setup(&state, &p, "r2").is_none());
+        p.r2_prefix = Some("one".into());
+        p.r2_account_id = Some("other-account".into());
+        assert!(unfinished_setup(&state, &p, "r2").is_none());
+        p.r2_account_id = Some("account".into());
+        p.vault_path = Some(dir.join("other").to_string_lossy().into_owned());
+        assert!(unfinished_setup(&state, &p, "r2").is_none());
+        p.vault_path = Some(dir.to_string_lossy().into_owned());
+        state.vaults[0].last_synced_at = Some("2026-01-01T00:00:00Z".into());
+        assert!(unfinished_setup(&state, &p, "r2").is_none());
+    }
 
     #[test]
     fn history_is_due_after_the_chosen_hours() {

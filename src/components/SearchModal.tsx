@@ -240,7 +240,7 @@ export function SearchModal(props: { store: WindowStore }) {
                 <div class="nib-palette-empty">
                   {props.store.rootDir() || props.store.isMobile()
                     ? t("No matching notes found.")
-                    : t("Open a folder (Cmd+O) to index and fuzzy-search your Markdown notes.")}
+                    : t("Open a folder to search notes.")}
                 </div>
               }
             >

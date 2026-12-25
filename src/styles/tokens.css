@@ -1,7 +1,9 @@
 :root {
   color-scheme: light dark;
-  --nib-button-bg: var(--nib-text);
-  --nib-button-text: var(--nib-bg);
+  /* A primary action is a slightly raised surface, not an inverted patch.
+     Resolve against the active palette for both explicit and system themes. */
+  --nib-button-bg: var(--nib-sidebar-active);
+  --nib-button-text: var(--nib-text);
 
   /* Apple HIG Refined System Palette (Light — macOS & iOS) */
   --nib-bg: #ffffff;
@@ -193,15 +195,4 @@
   --nib-sidebar-bg: #1c1c1e;
   --nib-bg-elevated: #232326;
   --nib-glass-bg: rgba(30, 30, 34, 0.82);
-}
-
-:root[data-theme="dark"] {
-  --nib-button-bg: color-mix(in srgb, var(--nib-text) 15%, var(--nib-bg-elevated));
-  --nib-button-text: var(--nib-text);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) {
-    --nib-button-bg: color-mix(in srgb, var(--nib-text) 15%, var(--nib-bg-elevated));
-    --nib-button-text: var(--nib-text);
-  }
 }

@@ -33,6 +33,13 @@ const ERRORS: Array<[pattern: RegExp, text: string]> = [
   [/^This folder is not a vault/, "This folder is not a vault, so it does not sync"],
   [/^“(?<name>.+)” already uses this folder\.$/, "“{name}” already uses this folder"],
   [/^This vault no longer exists/, "This vault no longer exists"],
+  [/^Invalid or incomplete setup code\./, "Invalid or incomplete setup code. Copy it again."],
+  [/^This is an MCP connection key\./, "This is an MCP connection key. Use Copy Setup Code instead."],
+  [/^Unsupported setup code version\./, "Unsupported setup code version. Update Nib."],
+  [/^Setup code is missing R2 settings or keys\./, "Setup code is missing R2 settings or keys."],
+  [/^Setup code is missing the GitHub history repository or token\./, "Setup code is missing the GitHub history repository or token."],
+  [/^Setup code is missing the GitHub repository\./, "Setup code is missing the GitHub repository."],
+
   [/^No history repository is set/, "GitHub repository for the history is required."],
   [/^A GitHub token is needed/, "A GitHub token is needed for the history repository."],
   [/Invalid R2 credentials or insufficient bucket permissions/, "R2 refused the keys. Check them and their access to the bucket"],

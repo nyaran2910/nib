@@ -20,6 +20,7 @@ const englishErrors = {
   "この操作は受け付けられません。": "This action is not supported.",
   "送信元を確認できませんでした。Nibの認可画面からやり直してください。": "The request origin could not be verified. Restart from the Nib authorization page.",
   "接続キーが一致しません。Nibの設定から接続キーをコピーし直してください。": "The connection key does not match. Copy it again from Nib settings.",
+  "これはセットアップコードです。MCP接続キーをコピーしてください。": "This is a vault setup code. Copy the MCP connection key instead.",
 };
 const styles = `<style>
 :root{color-scheme:light dark;--bg:#f7f7f5;--surface:#fff;--text:#20201f;--muted:#74736f;--line:#eaeae7;--soft:#f4f4f2;--button:#20201f;--button-text:#fff;--focus:#b1b1ad}
@@ -75,7 +76,7 @@ const consent = {
 <div class="details"><div class="detail"><span>${ja ? "接続先" : "App"}</span><strong>${name}</strong></div><div class="detail"><span>${ja ? "送信先" : "Redirect to"}</span><strong>${escape(details.redirectHost)}</strong></div><div class="detail"><span>${ja ? "提供元" : "Publisher"}</span><strong>${details.clientDomain ? escape(details.clientDomain) : ja ? "アプリ名は自己申告です" : "Self-reported app"}</strong></div></div>
 <form method="post" action="/authorize"><input type="hidden" name="handle" value="${escape(handle)}">
 <div class="section"><p class="section-title">${ja ? "アクセス権" : "Access"}</p><div class="permission"><span class="symbol" aria-hidden="true">✓</span><span>${ja ? "保管庫内の全Markdownノートとコメントの閲覧" : "Read all Markdown notes and comments in the vault"}</span></div><label class="permission"><input type="checkbox" name="write" value="yes"><span>${ja ? "ノートの作成・編集とコメントの追加も許可" : "Also allow creating and editing notes and adding comments"}</span></label></div>
-<label class="field">${ja ? "Nib 接続キー" : "Nib connection key"}<input type="password" name="key" required autocomplete="current-password"></label>
+<label class="field">${ja ? "MCP接続キー（セットアップコードではありません）" : "MCP connection key (not Setup Code)"}<input type="password" name="key" required pattern="[A-Za-z0-9_-]{43}" autocomplete="off"></label>
 <p class="hint">${details.redirectIsLoopback ? ja ? "この端末上のアプリにアクセスを許可します。" : "Access will be granted to an app on this device. " : ""}${ja ? "自分で接続を開始した場合のみ許可してください。" : "Only allow access if you started this connection."}</p>
 <div class="actions"><button formnovalidate name="decision" value="deny">${ja ? "キャンセル" : "Cancel"}</button><button class="primary" name="decision" value="approve">${ja ? "アクセスを許可" : "Allow access"}</button></div></form>`;
       return new Response(shell(ja ? "ja" : "en", ja ? "アクセスの許可" : "Authorize access", body),{headers});
@@ -88,7 +89,11 @@ const consent = {
       const denied = await oauth.denyConsent(req, handle);
       return new Response(null,{status:302, headers:denied.headers});
     }
-    if (!await owner(env,form.get("key"))) return authError(req, 403, "接続キーが一致しません。Nibの設定から接続キーをコピーし直してください。");
+    const key = form.get("key");
+    if (typeof key === "string" && key.trim().startsWith("nib-vault:")) {
+      return authError(req, 403, "これはセットアップコードです。MCP接続キーをコピーしてください。");
+    }
+    if (!await owner(env, typeof key === "string" ? key.trim() : key)) return authError(req, 403, "接続キーが一致しません。Nibの設定から接続キーをコピーし直してください。");
     const scope = form.get("write")==="yes" ? ["read","write"] : ["read"];
     const approved = await oauth.approveConsent(req, handle, {scope});
     const {redirectTo} = await oauth.completeAuthorization({
