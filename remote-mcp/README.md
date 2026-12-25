@@ -36,3 +36,16 @@ Node.jsとWranglerが使える環境で以下を実行します。既存の接�
 2. wrangler.example.jsonc を wrangler.jsonc にコピーします。JSON形式でWorker名、公開オリジン、KV ID、R2バケット、末尾に / が付いた保管庫プレフィックスを設定します。R2の公開アクセスは不要です。
 3. `node owner.mjs init` で端末にキーを作成します。保存先は ~/.local/state/nib/mcp/credentials.json で権限は0600です。続いて `npm run deploy`、`node owner.mjs publish`、`node owner.mjs link note` の順に実行します。note はローカルの保管庫名に置き換えます。Workerにはハッシュのみを設定します。
 4. `npm test` はローカルテスト、`node smoke.mjs` は実際のOAuthとMCPクライアントの疎通テストです。後者は権限ごとに一時接続を作り、終了時に失効させます。--warm は検索用キャッシュを構築します。--create-test はテストノートを書き込むため、検証後に該当ノートとその履歴を片付けてください。
+
+## 別端末から認可するクライアント（Dot VM など）
+
+ローカルのループバックポートをブラウザから開けない場合は、公開クライアントの登録に `<ORIGIN>/oauth/relay/callback` を HTTPS リダイレクト URI として指定できます。通常の OAuth 認可画面、接続キー、PKCE S256 と権限選択は変更されません。既存クライアントのリダイレクト URI はそのまま使えます。
+
+1. クライアントは state と別のランダムな32バイトの redemption secret（パディングなし base64url）を生成します。
+2. `POST /oauth/relay/start` に JSON で `{state,clientId,challenge,proof}` を送ります。state は32バイトのランダム値、challenge は PKCE S256、proof は redemption secret の ASCII 文字列を SHA-256 でハッシュし base64url にした値です。
+3. 通常の `/authorize` をブラウザで開きます。認可結果はWorker内で直接 Durable Object に格納され、ブラウザにはコードやキーのない完了画面のみを表示します。
+4. クライアントは `POST /oauth/relay/redeem` に `{state,secret}` を3秒程度の間隔で送ります。202 は待機中、200 は一度だけ返る `{code,state}` または拒否時の `{error,state}`、404 は無効・期限切れ、429 はレート制限です。state を検証した後、既存の `/token` で PKCE を使って交換します。認可は開始から8分で失効します。再取得はできないため、失敗時は新しい state で認可をやり直します。
+
+新規・既存の `wrangler.jsonc` にはサンプルの `durable_objects`（OAUTH_RELAY）、`migrations`（oauth-relay-v1 の SQLite クラス）、`ratelimits`（RELAY_RATE_LIMIT、同一アカウント内で未使用の namespace ID）の3項目を追加してください。既存の R2 バケット、KV、オリジン、OWNER_HASH は変更不要です。既存 migration がある環境では末尾に新しい migration を追加します。これらのバインディングがない環境では relay の開始は503になります。認可コード、state、redemption secret、MCP接続キーをログに記録しないでください。
+
+追加のローカル統合テスト: 本番設定ではない有効なダミーの R2/KV 名と ID を用意し、`wrangler deploy --dry-run --config <test-config> --outdir <temp-dir>` でバンドルしてから `node oauth-relay.integration.mjs <temp-dir>/worker.js` を実行します。実際の Workerd 上でダミー認可・拒否・コードの一度限りの取得・PKCE 検証を確認します。本番接続、キー、ノートは使用しません。

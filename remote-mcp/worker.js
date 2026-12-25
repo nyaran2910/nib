@@ -1,6 +1,8 @@
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { makeServer } from "./tools.js";
+import { handleRelay, relayMatches, claimRelay, relayRedirect } from "./oauth-relay.js";
+export { OAuthRelay } from "./oauth-relay.js";
 
 const escape = s => String(s).replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
 const fail = status => new Response(null, {status, headers:{"Cache-Control":"no-store"}});
@@ -59,6 +61,7 @@ const consent = {
       const ja = language(req) === "ja";
       const request = await oauth.parseAuthRequest(req);
       if (!request.codeChallenge || request.codeChallengeMethod !== "S256") return fail(400);
+      if (!await relayMatches(env, request)) return fail(400);
       const details = await oauth.describeConsent(request);
       const {handle, headers} = await oauth.beginConsent(request);
       headers.set("Content-Type", "text/html; charset=UTF-8");
@@ -87,7 +90,8 @@ const consent = {
     const handle = String(form.get("handle"));
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(req, handle);
-      return new Response(null,{status:302, headers:denied.headers});
+      if (!await claimRelay(env, denied.request)) return fail(400);
+      return relayRedirect(env,denied.request,denied.redirectTo,denied.headers);
     }
     const key = form.get("key");
     if (typeof key === "string" && key.trim().startsWith("nib-vault:")) {
@@ -96,11 +100,12 @@ const consent = {
     if (!await owner(env, typeof key === "string" ? key.trim() : key)) return authError(req, 403, "接続キーが一致しません。Nibの設定から接続キーをコピーし直してください。");
     const scope = form.get("write")==="yes" ? ["read","write"] : ["read"];
     const approved = await oauth.approveConsent(req, handle, {scope});
+    if (!await claimRelay(env, approved.request)) return fail(400);
     const {redirectTo} = await oauth.completeAuthorization({
       request:approved.request, userId:"owner", scope, metadata:{}, props:{write:scope.includes("write")},
     });
     approved.headers.set("Location",redirectTo);
-    return new Response(null,{status:302,headers:approved.headers});
+    return relayRedirect(env,approved.request,redirectTo,approved.headers);
   }
 };
 
@@ -121,6 +126,10 @@ export default {
     if (new URL(req.url).pathname === "/authorize" && req.method === "POST" && req.headers.get("origin") !== env.ORIGIN) {
       return authError(req, 403, "送信元を確認できませんでした。Nibの認可画面からやり直してください。");
     }
+    try {
+      const relay = await handleRelay(req,env);
+      if (relay) return relay;
+    } catch { return fail(400); }
     const provider = new OAuthProvider({
       apiRoute:"/mcp", apiHandler:mcp, defaultHandler:consent,
       authorizeEndpoint:"/authorize",tokenEndpoint:"/token",clientRegistrationEndpoint:"/register",

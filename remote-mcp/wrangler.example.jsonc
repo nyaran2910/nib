@@ -1,11 +1,53 @@
 {
-  "name":"nib-r2-mcp",
-  "main":"worker.js",
-  "compatibility_date":"2026-12-01",
-  "compatibility_flags":["nodejs_compat","global_fetch_strictly_public"],
-  "workers_dev":true,
-  "preview_urls":false,
-  "vars":{"ORIGIN":"https://nib-r2-mcp.YOUR_SUBDOMAIN.workers.dev","PREFIX":"vault/"},
-  "r2_buckets":[{"binding":"NOTES","bucket_name":"YOUR_BUCKET"}],
-  "kv_namespaces":[{"binding":"OAUTH_KV","id":"YOUR_KV_ID"}]
+  "name": "nib-r2-mcp",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "global_fetch_strictly_public"
+  ],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "ORIGIN": "https://nib-r2-mcp.YOUR_SUBDOMAIN.workers.dev",
+    "PREFIX": "vault/"
+  },
+  "r2_buckets": [
+    {
+      "binding": "NOTES",
+      "bucket_name": "YOUR_BUCKET"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "YOUR_KV_ID"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OAUTH_RELAY",
+        "class_name": "OAuthRelay"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "oauth-relay-v1",
+      "new_sqlite_classes": [
+        "OAuthRelay"
+      ]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RELAY_RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 40,
+        "period": 60
+      }
+    }
+  ]
 }
