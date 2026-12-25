@@ -20,6 +20,7 @@ export interface EditorConfig {
   font_size: number;
   line_height: number;
   tab_size: number;
+  list_indent_width: number;
   yank_highlight_ms: number;
   auto_save_ms: number;
   show_frontmatter_in_editor: boolean;
@@ -383,6 +384,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     font_size: 16,
     line_height: 1.7,
     tab_size: 2,
+    list_indent_width: 2,
     yank_highlight_ms: 220,
     auto_save_ms: 1200,
     show_frontmatter_in_editor: false,

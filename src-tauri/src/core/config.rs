@@ -174,6 +174,9 @@ pub struct EditorConfig {
     pub font_size: u16,
     pub line_height: f64,
     pub tab_size: u8,
+    /// Visual multiplier for Markdown list indentation; never changes inserted spaces.
+    #[serde(deserialize_with = "deserialize_list_indent_width")]
+    pub list_indent_width: f64,
     pub yank_highlight_ms: u64,
     /// Debounced auto-save interval in ms (0 disables auto-save)
     pub auto_save_ms: u64,
@@ -376,6 +379,8 @@ pub struct EditorConfigOverride {
     pub font_size: Option<u16>,
     pub line_height: Option<f64>,
     pub tab_size: Option<u8>,
+    #[serde(default, deserialize_with = "deserialize_optional_list_indent_width")]
+    pub list_indent_width: Option<f64>,
     pub yank_highlight_ms: Option<u64>,
     pub auto_save_ms: Option<u64>,
     pub show_frontmatter_in_editor: Option<bool>,
@@ -620,6 +625,26 @@ pub struct ConfigPathsInfo {
     pub folder_config_file: Option<String>,
 }
 
+fn validate_list_indent_width<E: serde::de::Error>(width: f64) -> Result<f64, E> {
+    if (0.5..=4.0).contains(&width) {
+        Ok(width)
+    } else {
+        Err(E::custom("List indentation width must be between 0.5 and 4.0"))
+    }
+}
+
+fn deserialize_list_indent_width<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<f64, D::Error> {
+    validate_list_indent_width(f64::deserialize(d)?)
+}
+
+fn deserialize_optional_list_indent_width<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<f64>, D::Error> {
+    Option::<f64>::deserialize(d)?.map(validate_list_indent_width).transpose()
+}
+
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
@@ -637,6 +662,7 @@ impl Default for EditorConfig {
             font_size: 16,
             line_height: 1.7,
             tab_size: 2,
+            list_indent_width: 2.0,
             yank_highlight_ms: 220,
             auto_save_ms: 1200,
             show_frontmatter_in_editor: false,
@@ -1186,6 +1212,9 @@ fn apply_override(base: &mut AppConfig, ov: FolderConfigOverride) {
         if let Some(v) = ed.tab_size {
             base.editor.tab_size = v;
         }
+        if let Some(v) = ed.list_indent_width {
+            base.editor.list_indent_width = v;
+        }
         if let Some(v) = ed.yank_highlight_ms {
             base.editor.yank_highlight_ms = v;
         }
@@ -1323,6 +1352,33 @@ mod tests {
         let chosen = "[storage]\nwebp_mode = \"lossless\"\nwebp_quality = 82";
         assert_eq!(load(chosen), ("lossless".to_string(), 82));
         assert_eq!(load(""), ("lossy".to_string(), 85));
+    }
+
+    #[test]
+    fn list_indent_width_defaults_validates_and_roundtrips() {
+        let legacy: AppConfig = toml::from_str("[editor]\ntab_size = 2").unwrap();
+        assert_eq!(legacy.editor.list_indent_width, 2.0);
+        assert_eq!(legacy.editor.tab_size, 2);
+        let integral: AppConfig = toml::from_str("[editor]\nlist_indent_width = 2").unwrap();
+        assert_eq!(integral.editor.list_indent_width, 2.0);
+
+        let mut chosen: AppConfig =
+            toml::from_str("[editor]\nlist_indent_width = 1.5\ntab_size = 3").unwrap();
+        assert_eq!(chosen.editor.list_indent_width, 1.5);
+        let roundtrip: AppConfig = toml::from_str(&toml::to_string_pretty(&chosen).unwrap()).unwrap();
+        assert_eq!(roundtrip.editor.list_indent_width, 1.5);
+
+        let override_config: FolderConfigOverride =
+            toml::from_str("[editor]\nlist_indent_width = 3.0").unwrap();
+        apply_override(&mut chosen, override_config);
+        assert_eq!(chosen.editor.list_indent_width, 3.0);
+        assert_eq!(chosen.editor.tab_size, 3);
+
+        for invalid in ["0.0", "4.5", "nan", "inf", "-1.0"] {
+            let input = format!("[editor]\nlist_indent_width = {invalid}");
+            assert!(toml::from_str::<AppConfig>(&input).is_err());
+            assert!(toml::from_str::<FolderConfigOverride>(&input).is_err());
+        }
     }
 
     #[test]

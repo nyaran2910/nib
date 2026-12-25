@@ -39,6 +39,7 @@ import { createImagePasteExtension, insertImages } from "./imagePaste";
 import { externalEdit, hiddenEnd, leaveHidden } from "./frontmatter";
 import { createLinkClicks } from "./links";
 import { createRenderMarkdownExtension } from "./renderMarkdown";
+import { createListIndentExtension, refreshListIndentMetrics } from "./listIndent";
 import {
   createMacEmacsInsertKeymap,
   createVimExtension,
@@ -266,6 +267,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   const emacsCompartment = new Compartment();
   const languageCompartment = new Compartment();
   const renderMdCompartment = new Compartment();
+  const listIndentCompartment = new Compartment();
   const lineNumbersCompartment = new Compartment();
   const editorWidthCompartment = new Compartment();
   const mobileBehaviorCompartment = new Compartment();
@@ -287,6 +289,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
   let prevLineNumberMode = params.config.editor.line_number_mode;
   let prevEditorWidth = params.config.editor.editor_width;
   let prevTabSize = params.config.editor.tab_size;
+  let prevListIndentWidth = params.config.editor.list_indent_width;
 
   let prevEmacsKeys = usesEmacsKeys(params.config);
 
@@ -354,6 +357,9 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         )
       : [];
 
+  const makeListIndentExt = (cfg: AppConfig): Extension =>
+    isCurrentMarkdown() ? createListIndentExtension(cfg.editor.list_indent_width) : [];
+
   /** On phones the title scrolls with the page around the editor, elsewhere inside the editor. */
   const placeHead = () => {
     if (isMobileUI()) params.parent.before(params.head);
@@ -371,6 +377,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
         effects: [
           languageCompartment.reconfigure(makeMarkdownLangExt()),
           renderMdCompartment.reconfigure(makeRenderMdExt(currentConfig)),
+          listIndentCompartment.reconfigure(makeListIndentExt(currentConfig)),
           mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
           editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, false)),
         ],
@@ -384,6 +391,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
       effects: [
         languageCompartment.reconfigure([]),
         renderMdCompartment.reconfigure([]),
+        listIndentCompartment.reconfigure([]),
         mobileBehaviorCompartment.reconfigure(makeMobileBehaviorExt()),
         editorWidthCompartment.reconfigure(makeEditorWidthExt(currentConfig.editor.editor_width, true)),
       ],
@@ -419,6 +427,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
     syntaxHighlighting(nibHighlightStyle),
     languageCompartment.of(isCurrentMarkdown() ? makeMarkdownLangExt() : []),
     renderMdCompartment.of(makeRenderMdExt(cfg)),
+    listIndentCompartment.of(makeListIndentExt(cfg)),
     createAutoPairsExtension(isCurrentMarkdown),
     createImagePasteExtension(imageOptions),
     createLinkClicks(params.onOpenLink),
@@ -584,6 +593,10 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
           ),
         );
       }
+      if (config.editor.list_indent_width !== prevListIndentWidth) {
+        prevListIndentWidth = config.editor.list_indent_width;
+        effects.push(listIndentCompartment.reconfigure(makeListIndentExt(config)));
+      }
       if (config.editor.tab_size !== prevTabSize) {
         prevTabSize = config.editor.tab_size;
         effects.push(
@@ -592,6 +605,7 @@ export function createNibEditor(params: CreateEditorParams): NibEditorController
           ),
         );
       }
+      refreshListIndentMetrics(view);
       if (effects.length > 0) {
         view.dispatch({ effects });
         leaveHidden(view);

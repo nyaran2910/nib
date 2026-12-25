@@ -491,6 +491,13 @@ html[data-platform="mobile"] .nib-cm-host .cm-content {
   user-select: none;
 }
 
+/* Only actual list whitespace (in rich, minimal and source modes). The
+   measured space glyph and tab size retain the original text/caret geometry. */
+.cm-rm-list-indent {
+  word-spacing: calc(var(--nib-list-original-word-spacing, 0px) + (var(--nib-list-indent-width, 2) - 1) * var(--nib-list-space-width, 0.25em));
+  tab-size: calc(var(--nib-list-indent-width, 2) * var(--nib-list-space-width, 0.25em) * var(--nib-list-tab-size, 4));
+}
+
 /* --- Constant-Height Inline & Block Elements --- */
 .cm-rm-bullet {
   color: var(--nib-text-tertiary);

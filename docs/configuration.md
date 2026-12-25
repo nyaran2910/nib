@@ -53,8 +53,11 @@
 | `editor.render_mode` | `"rich"` / `"minimal"` / `"raw"` | `"rich"` |
 | `editor.line_number_mode` | `"relative"` / `"absolute"` / `"off"` | `"off"` |
 | `editor.editor_width` | `"centered"` / `"full"` | `"centered"` |
+| `editor.list_indent_width` | `0.5`〜`4.0`（Markdownのリストの表示上の字下げ倍率。タブやスペースの入力数は変えない） | `2.0` |
 | `editor.show_frontmatter_in_editor` | `true` / `false`（隠すときは、すぐ下の空行 1 つも一緒に隠れる） | `false` |
 | `editor.vim_mode` | `true` / `false`（エディタのプリセットを選ぶと合わせて変わる） | `true` |
+
+リストの字下げ幅は Settings → Editor → List indent width (×) または `nib config set editor.list_indent_width 2.0` で変更できます。
 
 ## Panel トグル＆フォーカス仕様
 

@@ -282,6 +282,7 @@ export const ja: Record<string, string> = {
   "Font family": "フォント",
   "Monospace font": "等幅フォント",
   "Font size": "文字サイズ",
+  "List indent width (×)": "リストの字下げ幅（倍）",
   "Show frontmatter in editor": "本文にフロントマターを表示",
   "Auto-save (ms)": "自動保存(ミリ秒)",
   "Obsidian Default (SF Pro / System Sans)": "標準(SF Pro / システム)",

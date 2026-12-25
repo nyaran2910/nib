@@ -87,7 +87,7 @@ const SECTIONS: Array<{ id: SectionId; label: string; keywords: string }> = [
   { id: "general", label: "General", keywords: "general language theme light dark system animations motion transition startup empty last tab directory panel resize step" },
   { id: "sync", label: "Vault & Sync", keywords: "vault sync git github icloud local repo url token pat branch interval commit message startup" },
   { id: "ui", label: "UI", keywords: "ui tabbar topbar statusbar status bar hover command hidden align order left center right sidebar search render vim window settings visibility" },
-  { id: "editor", label: "Editor", keywords: "editor vim render rich minimal raw frontmatter properties font family mono size line numbers relative absolute width centered full auto save" },
+  { id: "editor", label: "Editor", keywords: "editor vim render rich minimal raw frontmatter properties font family mono size line numbers relative absolute width centered full auto save list indentation indent bullet numbered リスト インデント 字下げ" },
   { id: "mobile", label: "Phone", keywords: "phone mobile toolbar panel right" },
   { id: "containers", label: "Containers", keywords: "containers" },
   { id: "plugins", label: "Plugins", keywords: "plugins extensions" },
@@ -1332,6 +1332,33 @@ export function SettingsModal(props: { store: WindowStore; plugins: PluginManage
                           editor: { ...p.editor, font_size: Number(e.currentTarget.value) || 16 },
                         }))
                       }
+                    />
+                  </div>
+                  <div
+                    data-setting-row
+                    class={`nib-setting-row ${rowMatches("list indentation width list indent bullet numbered インデント 字下げ") ? "is-search-match" : ""}`}
+                  >
+                    <span>{t("List indent width (×)")}</span>
+                    <input
+                      class="nib-input"
+                      type="number"
+                      min="0.5"
+                      max="4"
+                      step="any"
+                      style={{ width: "86px" }}
+                      aria-label={t("List indent width (×)")}
+                      value={draft().editor.list_indent_width}
+                      onChange={(e) => {
+                        const width = e.currentTarget.valueAsNumber;
+                        const bounded = Number.isFinite(width)
+                          ? Math.max(0.5, Math.min(4, width))
+                          : draft().editor.list_indent_width;
+                        e.currentTarget.value = String(bounded);
+                        setDraft((p) => ({
+                          ...p,
+                          editor: { ...p.editor, list_indent_width: bounded },
+                        }));
+                      }}
                     />
                   </div>
                   <div

@@ -334,7 +334,7 @@ enum ConfigCmd {
     Path,
     /// Print a setting (dotted, e.g. editor.vim_mode) or all settings
     Get { key: Option<String> },
-    /// Change a setting; the value is read as TOML (true, 16, "text")
+    /// Change a setting as TOML (e.g. nib config set editor.list_indent_width 2.0)
     Set { key: String, value: String },
     /// Remove a setting so its default applies
     Unset { key: String },
