@@ -145,7 +145,11 @@ pub fn spawn_window_with_options(
 
     #[cfg(target_os = "macos")]
     {
+        // AppKit orders a focused window to the front during construction. Do not
+        // make it key twice: the explicit focus after build activates it on the
+        // current Space once the new WebViewWindow exists.
         builder = builder
+            .focused(false)
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true);
     }
